@@ -539,7 +539,12 @@ export class AudioEngine {
     src.stop(startTime + 0.12);
   }
 
-  public updateFlightSound(rpmNorm: number, throttleLoad: number, active: boolean): void {
+  public updateFlightSound(
+    rpmNorm: number,
+    throttleLoad: number,
+    active: boolean,
+    maxPowerNorm = 0
+  ): void {
     if (
       !this.initialized ||
       !this.ctx ||
@@ -553,19 +558,32 @@ export class AudioEngine {
       return;
     }
     const t = this.ctx.currentTime;
-    const clampedRpm = Math.max(0.15, Math.min(1.2, rpmNorm));
+    const clampedRpm = Math.max(0.15, Math.min(1.25, rpmNorm));
+    const power = Math.max(0, Math.min(1, maxPowerNorm));
     const scale = active ? 1 : 0.22;
 
-    const chopFreq = 6.5 + clampedRpm * 11.2 + throttleLoad * 2.4;
+    const chopFreq = 6.5 + clampedRpm * 11.2 + throttleLoad * 2.4 + power * 3.2;
     this.rotorLfo.frequency.setTargetAtTime(chopFreq, t, 0.08);
 
-    const baseVol = (0.055 + clampedRpm * 0.125 + throttleLoad * 0.075) * scale;
+    const baseVol = (0.055 + clampedRpm * 0.125 + throttleLoad * 0.075 + power * 0.028) * scale;
     this.rotorGain.gain.setTargetAtTime(baseVol, t, 0.08);
     this.rotorLfoGain.gain.setTargetAtTime(baseVol * 0.72, t, 0.08);
 
-    this.rotorFilter.frequency.setTargetAtTime(135 + clampedRpm * 165 + throttleLoad * 115, t, 0.08);
-    this.turbineOsc.frequency.setTargetAtTime(240 + clampedRpm * 270 + throttleLoad * 65, t, 0.08);
-    this.turbineGain.gain.setTargetAtTime((0.007 + clampedRpm * 0.015) * scale, t, 0.08);
+    this.rotorFilter.frequency.setTargetAtTime(
+      135 + clampedRpm * 165 + throttleLoad * 115 + power * 95,
+      t,
+      0.08
+    );
+    this.turbineOsc.frequency.setTargetAtTime(
+      240 + clampedRpm * 270 + throttleLoad * 65 + power * 115,
+      t,
+      0.08
+    );
+    this.turbineGain.gain.setTargetAtTime(
+      (0.007 + clampedRpm * 0.015 + power * 0.01) * scale,
+      t,
+      0.08
+    );
   }
 
   public updateWaterSound(mode: 'none' | 'scoop' | 'dump' | 'steam'): void {

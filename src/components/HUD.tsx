@@ -344,7 +344,9 @@ export function HUD({
                 <div className="-mt-2 flex items-center gap-3 text-[10px] font-mono-tech text-emerald-300/85 bg-slate-950/45 px-2 py-0.5 rounded border border-emerald-500/25">
                   <span>HDG {String(telemetry.headingDeg).padStart(3, '0')}°</span>
                   <span>AGL {telemetry.aglFeet} FT</span>
-                  <span>{telemetry.speedKnots} KTS</span>
+                  <span className={telemetry.maxPowerActive ? 'text-amber-300 font-bold' : ''}>
+                    {telemetry.speedKnots} KTS{telemetry.maxPowerActive ? ' · MAX' : ''}
+                  </span>
                 </div>
               </div>
             );
@@ -854,10 +856,25 @@ export function HUD({
       <div className="flex items-end justify-between gap-2">
         {/* BOTTOM-LEFT: Compact Aviation Telemetry */}
         <div className="pointer-events-auto bg-slate-950/65 backdrop-blur-sm border border-slate-700/60 rounded-lg p-2 sm:p-2.5 shadow-md w-[228px] sm:w-[258px] max-w-[52vw]">
-          <div className="grid grid-cols-3 gap-1.5 pb-1.5 border-b border-slate-800/80">
-            <div>
-              <div className="text-[9px] text-slate-400 tracking-wider leading-none">VELOCIDADE</div>
-              <div className="font-mono-tech text-sm sm:text-base font-bold text-slate-50 leading-tight mt-0.5">
+          <div className="grid grid-cols-[1.3fr_0.95fr_0.85fr] gap-1.5 pb-1.5 border-b border-slate-800/80">
+            <div className="min-w-0">
+              <div className="flex items-center gap-1 leading-none">
+                <span className="text-[9px] text-slate-400 tracking-wider">VELOCIDADE</span>
+                {telemetry.maxPowerActive && (
+                  <span className="px-1 py-[1px] rounded bg-amber-500/20 border border-amber-400/60 text-[7px] font-mono-tech font-bold text-amber-300 tracking-tight whitespace-nowrap">
+                    MAX PWR
+                  </span>
+                )}
+              </div>
+              <div
+                className={`font-mono-tech text-sm sm:text-base font-bold leading-tight mt-0.5 transition-colors whitespace-nowrap ${
+                  telemetry.maxPowerActive
+                    ? 'text-amber-300'
+                    : telemetry.speedKnots > 130
+                      ? 'text-sky-200'
+                      : 'text-slate-50'
+                }`}
+              >
                 {telemetry.speedKnots}
                 <span className="text-[9px] font-medium text-slate-400 ml-0.5">KTS</span>
               </div>
@@ -1203,7 +1220,11 @@ export function HUD({
                 </div>
                 <div className="flex items-center justify-between gap-2">
                   <span className="text-slate-400">Subir / Descer</span>
-                  <span className="font-mono-tech text-slate-100 font-semibold">Espaço / Shift</span>
+                  <span className="font-mono-tech text-slate-100 font-semibold">Espaço / Ctrl · ↓</span>
+                </div>
+                <div className="flex items-center justify-between gap-2">
+                  <span className="text-slate-400">Potência Máxima</span>
+                  <span className="font-mono-tech text-amber-300 font-semibold">Shift + W</span>
                 </div>
 
                 <div className="pt-1 mt-1 border-t border-slate-800/70 flex items-center justify-between gap-2">

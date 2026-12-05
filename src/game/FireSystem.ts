@@ -37,7 +37,7 @@ interface FlamePart {
 export function buildFireSiteCatalog(): FireSiteSpec[] {
   const sites: FireSiteSpec[] = [];
 
-  // 1. Forest Fires (2x Dense Eastern Forest hills, Rivers, Reservoir Ridge, Fazenda Vale Verde edge, Central Park)
+  // 1. Forest Fires (10x Amazonian Forest hills, Samaúmas, Rivers, Reservoir Ridge, Fazenda Vale Verde, Central Park)
   const forestCoords: Array<{
     id: string;
     title: string;
@@ -49,50 +49,50 @@ export function buildFireSiteCatalog(): FireSiteSpec[] {
     {
       id: 'fire_forest_ridge',
       title: 'Incêndio Florestal',
-      locationLabel: 'Floresta Densa · Serra Norte',
-      x: 1185,
-      z: -330,
-      reward: 1080,
+      locationLabel: 'Floresta Amazônica · Serra Norte',
+      x: 3180,
+      z: -1180,
+      reward: 1280,
     },
     {
       id: 'fire_forest_valley',
       title: 'Incêndio Florestal',
       locationLabel: 'Vale da Base Florestal',
-      x: 1050,
-      z: 395,
-      reward: 1040,
+      x: 3220,
+      z: 1120,
+      reward: 1220,
     },
     {
       id: 'fire_forest_dam',
       title: 'Incêndio Florestal',
       locationLabel: 'Encosta da Represa & Rio',
-      x: 720,
-      z: -240,
-      reward: 960,
+      x: 2080,
+      z: -340,
+      reward: 1080,
     },
     {
       id: 'fire_forest_east',
       title: 'Incêndio Florestal',
-      locationLabel: 'Mata das Árvores Gigantes',
-      x: 1445,
-      z: 60,
-      reward: 1140,
+      locationLabel: 'Mata das Samaúmas Gigantes',
+      x: 3920,
+      z: 420,
+      reward: 1360,
     },
     {
       id: 'fire_forest_farm_edge',
       title: 'Incêndio Rural',
       locationLabel: 'Borda da Fazenda Vale Verde',
-      x: 925,
-      z: 625,
-      reward: 980,
+      x: 2340,
+      z: 1520,
+      reward: 1120,
     },
     {
       id: 'fire_forest_park',
       title: 'Incêndio no Parque',
       locationLabel: 'Parque Central',
-      x: -10,
-      z: -42,
-      reward: 740,
+      x: -160,
+      z: -80,
+      reward: 820,
     },
   ];
 
@@ -121,12 +121,12 @@ export function buildFireSiteCatalog(): FireSiteSpec[] {
   );
 
   const sectorTargets: Array<{ targetX: number; targetZ: number; locationLabel: string; reward: number }> = [
-    { targetX: -560, targetZ: 180, locationLabel: 'Bairro Oeste', reward: 720 },
-    { targetX: -660, targetZ: -135, locationLabel: 'Distrito do Porto', reward: 740 },
-    { targetX: -110, targetZ: 385, locationLabel: 'Avenida Sul', reward: 710 },
-    { targetX: 215, targetZ: 385, locationLabel: 'Bairro Residencial Sudeste', reward: 750 },
-    { targetX: 325, targetZ: -230, locationLabel: 'Zona Leste', reward: 760 },
-    { targetX: -220, targetZ: -330, locationLabel: 'Distrito Norte', reward: 730 },
+    { targetX: -1680, targetZ: 480, locationLabel: 'Bairro Oeste', reward: 820 },
+    { targetX: -1820, targetZ: -280, locationLabel: 'Distrito do Porto', reward: 840 },
+    { targetX: -420, targetZ: 1080, locationLabel: 'Avenida Sul', reward: 810 },
+    { targetX: 680, targetZ: 960, locationLabel: 'Bairro Residencial Sudeste', reward: 860 },
+    { targetX: 960, targetZ: -480, locationLabel: 'Zona Leste', reward: 880 },
+    { targetX: -640, targetZ: -1040, locationLabel: 'Distrito Norte', reward: 850 },
   ];
 
   const usedIds = new Set<string>();

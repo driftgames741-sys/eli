@@ -89,10 +89,35 @@ export function drawHelipadCanvas(
     ctx.stroke();
   }
 
-  ctx.strokeStyle =
-    variant === 'oilrig'
-      ? '#fb923c'
-      : variant === 'snow'
+  const cx = size / 2;
+  const cy = size / 2;
+
+  if (variant === 'oilrig') {
+    // Octagonal anti-skid offshore helideck markings (no clipped square corners)
+    ctx.strokeStyle = '#facc15';
+    ctx.lineWidth = 10;
+    ctx.beginPath();
+    const octR = 232;
+    for (let k = 0; k < 8; k++) {
+      const a = (k * Math.PI) / 4 + Math.PI / 8;
+      const ox = cx + Math.cos(a) * octR;
+      const oy = cy + Math.sin(a) * octR;
+      if (k === 0) ctx.moveTo(ox, oy);
+      else ctx.lineTo(ox, oy);
+    }
+    ctx.closePath();
+    ctx.stroke();
+
+    ctx.strokeStyle = '#fb923c';
+    ctx.lineWidth = 5;
+    ctx.setLineDash([18, 12]);
+    ctx.beginPath();
+    ctx.arc(cx, cy, 206, 0, Math.PI * 2);
+    ctx.stroke();
+    ctx.setLineDash([]);
+  } else {
+    ctx.strokeStyle =
+      variant === 'snow'
         ? '#7dd3fc'
         : variant === 'forest'
           ? '#4ade80'
@@ -101,16 +126,15 @@ export function drawHelipadCanvas(
             : variant === 'beach'
               ? '#38bdf8'
               : '#facc15';
-  ctx.lineWidth = 10;
-  ctx.setLineDash([28, 18]);
-  ctx.strokeRect(22, 22, size - 44, size - 44);
-  ctx.setLineDash([]);
+    ctx.lineWidth = 10;
+    ctx.setLineDash([28, 18]);
+    ctx.strokeRect(22, 22, size - 44, size - 44);
+    ctx.setLineDash([]);
+  }
 
-  const cx = size / 2;
-  const cy = size / 2;
   ctx.fillStyle =
     variant === 'oilrig'
-      ? '#163b36'
+      ? '#153a35'
       : variant === 'forest'
         ? '#1d3326'
         : variant === 'desert'
@@ -121,7 +145,7 @@ export function drawHelipadCanvas(
               ? '#2c3542'
               : '#28303b';
   ctx.beginPath();
-  ctx.arc(cx, cy, 188, 0, Math.PI * 2);
+  ctx.arc(cx, cy, variant === 'oilrig' ? 182 : 188, 0, Math.PI * 2);
   ctx.fill();
 
   ctx.strokeStyle =
@@ -132,15 +156,15 @@ export function drawHelipadCanvas(
         : variant === 'oilrig'
           ? '#facc15'
           : '#fbbf24';
-  ctx.lineWidth = 24;
+  ctx.lineWidth = variant === 'oilrig' ? 22 : 24;
   ctx.beginPath();
-  ctx.arc(cx, cy, 168, 0, Math.PI * 2);
+  ctx.arc(cx, cy, variant === 'oilrig' ? 162 : 168, 0, Math.PI * 2);
   ctx.stroke();
 
   ctx.strokeStyle = 'rgba(255, 255, 255, 0.85)';
   ctx.lineWidth = 4;
   ctx.beginPath();
-  ctx.arc(cx, cy, 144, 0, Math.PI * 2);
+  ctx.arc(cx, cy, variant === 'oilrig' ? 138 : 144, 0, Math.PI * 2);
   ctx.stroke();
 
   if (variant === 'hospital') {
@@ -169,9 +193,10 @@ export function drawHelipadCanvas(
     ctx.fillText(label, cx, size - 40);
   } else if (variant === 'oilrig') {
     ctx.fillStyle = '#fef08a';
-    ctx.font = '700 24px "Chakra Petch", sans-serif';
+    ctx.font = '700 22px "Chakra Petch", sans-serif';
     ctx.textAlign = 'center';
-    ctx.fillText('OFFSHORE ALPHA', cx, size - 40);
+    ctx.fillText('12.8t  ·  D-22', cx, 66);
+    ctx.fillText('OFFSHORE HELIDECK', cx, size - 48);
   } else if (variant === 'snow') {
     ctx.fillStyle = '#e0f2fe';
     ctx.font = '700 24px "Chakra Petch", sans-serif';
@@ -509,3 +534,613 @@ export function createRotorBlurTexture(maxAnisotropy: number): THREE.CanvasTextu
 
   return finalizeColorTexture(canvas, maxAnisotropy);
 }
+
+/**
+ * Seamless 512x512 organic Amazonian Rainforest floor texture:
+ * rich humid dark soil, emerald moss cushions, fallen dry tropical leaves, twigs & surface roots.
+ */
+export function createAmazonFloorTexture(maxAnisotropy: number): THREE.CanvasTexture {
+  const size = 512;
+  const [canvas, ctx] = makeCanvas(size, size);
+
+  // Deterministic PRNG for seamless repeatable organic detail
+  let seed = 918273645;
+  const rand = (): number => {
+    seed |= 0;
+    seed = (seed + 0x6d2b79f5) | 0;
+    let t = Math.imul(seed ^ (seed >>> 15), 1 | seed);
+    t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
+    return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+  };
+
+  // Helper to draw seamlessly tiled across all 9 wrapped offsets
+  const drawWrapped = (fn: (ox: number, oy: number) => void): void => {
+    for (let dx = -size; dx <= size; dx += size) {
+      for (let dy = -size; dy <= size; dy += size) {
+        fn(dx, dy);
+      }
+    }
+  };
+
+  // 1. Rich humid rainforest loam base
+  ctx.fillStyle = '#2b2217';
+  ctx.fillRect(0, 0, size, size);
+
+  // 2. Soft humus, wet dark earth & rich soil mottling
+  const soilColors = [
+    'rgba(28, 21, 14, 0.55)',
+    'rgba(48, 35, 22, 0.45)',
+    'rgba(34, 46, 23, 0.42)',
+    'rgba(22, 32, 16, 0.48)',
+    'rgba(60, 44, 26, 0.36)',
+  ];
+  for (let i = 0; i < 110; i++) {
+    const cx = rand() * size;
+    const cy = rand() * size;
+    const r = 24 + rand() * 64;
+    const col = soilColors[Math.floor(rand() * soilColors.length)];
+    drawWrapped((ox, oy) => {
+      const gx = cx + ox;
+      const gy = cy + oy;
+      if (gx + r < 0 || gx - r > size || gy + r < 0 || gy - r > size) return;
+      const grad = ctx.createRadialGradient(gx, gy, r * 0.12, gx, gy, r);
+      grad.addColorStop(0, col);
+      grad.addColorStop(1, 'rgba(0,0,0,0)');
+      ctx.fillStyle = grad;
+      ctx.beginPath();
+      ctx.arc(gx, gy, r, 0, Math.PI * 2);
+      ctx.fill();
+    });
+  }
+
+  // 3. Lush emerald & olive tropical moss beds
+  const mossColors = [
+    ['rgba(29, 64, 24, 0.62)', 'rgba(22, 48, 19, 0.0)'],
+    ['rgba(40, 82, 30, 0.55)', 'rgba(28, 56, 22, 0.0)'],
+    ['rgba(50, 94, 34, 0.46)', 'rgba(32, 64, 22, 0.0)'],
+    ['rgba(24, 52, 22, 0.65)', 'rgba(18, 38, 16, 0.0)'],
+  ];
+  for (let i = 0; i < 95; i++) {
+    const cx = rand() * size;
+    const cy = rand() * size;
+    const rx = 18 + rand() * 52;
+    const ry = 14 + rand() * 44;
+    const rot = rand() * Math.PI;
+    const [c0, c1] = mossColors[Math.floor(rand() * mossColors.length)];
+    drawWrapped((ox, oy) => {
+      const gx = cx + ox;
+      const gy = cy + oy;
+      const mr = Math.max(rx, ry);
+      if (gx + mr < 0 || gx - mr > size || gy + mr < 0 || gy - mr > size) return;
+      ctx.save();
+      ctx.translate(gx, gy);
+      ctx.rotate(rot);
+      ctx.scale(1, ry / rx);
+      const grad = ctx.createRadialGradient(0, 0, rx * 0.15, 0, 0, rx);
+      grad.addColorStop(0, c0);
+      grad.addColorStop(1, c1);
+      ctx.fillStyle = grad;
+      ctx.beginPath();
+      ctx.arc(0, 0, rx, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.restore();
+    });
+  }
+
+  // 4. Tangled dark surface roots & fallen twigs
+  ctx.lineCap = 'round';
+  for (let i = 0; i < 62; i++) {
+    const x0 = rand() * size;
+    const y0 = rand() * size;
+    const ang = rand() * Math.PI * 2;
+    const len = 28 + rand() * 88;
+    const mx = x0 + Math.cos(ang + (rand() - 0.5) * 0.6) * len * 0.52;
+    const my = y0 + Math.sin(ang + (rand() - 0.5) * 0.6) * len * 0.52;
+    const x1 = x0 + Math.cos(ang) * len;
+    const y1 = y0 + Math.sin(ang) * len;
+    const lw = 1.6 + rand() * 4.2;
+    const rootTone = rand() > 0.45 ? 'rgba(54, 37, 22, 0.72)' : 'rgba(35, 24, 14, 0.78)';
+    const hiTone = 'rgba(84, 62, 38, 0.34)';
+    drawWrapped((ox, oy) => {
+      const minX = Math.min(x0, mx, x1) + ox;
+      const maxX = Math.max(x0, mx, x1) + ox;
+      const minY = Math.min(y0, my, y1) + oy;
+      const maxY = Math.max(y0, my, y1) + oy;
+      if (maxX < -8 || minX > size + 8 || maxY < -8 || minY > size + 8) return;
+      ctx.strokeStyle = rootTone;
+      ctx.lineWidth = lw;
+      ctx.beginPath();
+      ctx.moveTo(x0 + ox, y0 + oy);
+      ctx.quadraticCurveTo(mx + ox, my + oy, x1 + ox, y1 + oy);
+      ctx.stroke();
+
+      ctx.strokeStyle = hiTone;
+      ctx.lineWidth = Math.max(0.8, lw * 0.38);
+      ctx.beginPath();
+      ctx.moveTo(x0 + ox - 0.8, y0 + oy - 0.8);
+      ctx.quadraticCurveTo(mx + ox - 0.8, my + oy - 0.8, x1 + ox - 0.8, y1 + oy - 0.8);
+      ctx.stroke();
+    });
+  }
+
+  // 5. Dense carpet of fallen dry ochre/brown leaves & decomposing rainforest litter
+  const leafColors = [
+    '#5e4022',
+    '#734f29',
+    '#4c331a',
+    '#3e4f21',
+    '#855d2e',
+    '#664825',
+    '#2f5924',
+    '#49371e',
+  ];
+  for (let i = 0; i < 680; i++) {
+    const lx = rand() * size;
+    const ly = rand() * size;
+    const lw = 3.5 + rand() * 7.5;
+    const lh = 1.8 + rand() * 3.8;
+    const rot = rand() * Math.PI * 2;
+    const col = leafColors[Math.floor(rand() * leafColors.length)];
+    drawWrapped((ox, oy) => {
+      const gx = lx + ox;
+      const gy = ly + oy;
+      if (gx < -12 || gx > size + 12 || gy < -12 || gy > size + 12) return;
+      ctx.save();
+      ctx.translate(gx, gy);
+      ctx.rotate(rot);
+      ctx.fillStyle = col;
+      ctx.beginPath();
+      ctx.ellipse(0, 0, lw, lh, 0, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.restore();
+    });
+  }
+
+  // 6. Fine organic micro-grain & damp pebbles/moss specks
+  for (let i = 0; i < 1200; i++) {
+    const px = rand() * size;
+    const py = rand() * size;
+    const pr = 0.8 + rand() * 2.1;
+    const pick = rand();
+    ctx.fillStyle =
+      pick < 0.35
+        ? 'rgba(18, 14, 9, 0.42)'
+        : pick < 0.7
+          ? 'rgba(64, 108, 42, 0.38)'
+          : 'rgba(128, 92, 50, 0.32)';
+    ctx.fillRect(px, py, pr, pr);
+  }
+
+  const tex = finalizeColorTexture(canvas, maxAnisotropy, 1, 1, false);
+  tex.wrapS = THREE.RepeatWrapping;
+  tex.wrapT = THREE.RepeatWrapping;
+  return tex;
+}
+
+/**
+ * Woven offshore helideck perimeter safety net texture (alpha-tested diamond rope grid)
+ */
+export function createHelideckNetTexture(maxAnisotropy: number): THREE.CanvasTexture {
+  const size = 128;
+  const [canvas, ctx] = makeCanvas(size, size);
+  ctx.clearRect(0, 0, size, size);
+
+  ctx.strokeStyle = '#94a3b8';
+  ctx.lineWidth = 5;
+  const step = 32;
+  for (let i = -size; i <= size * 2; i += step) {
+    ctx.beginPath();
+    ctx.moveTo(i, 0);
+    ctx.lineTo(i + size, size);
+    ctx.stroke();
+
+    ctx.beginPath();
+    ctx.moveTo(i + size, 0);
+    ctx.lineTo(i, size);
+    ctx.stroke();
+  }
+
+  // Outer frame ropes
+  ctx.fillStyle = '#eab308';
+  ctx.fillRect(0, 0, size, 8);
+  ctx.fillRect(0, size - 8, size, 8);
+
+  return finalizeColorTexture(canvas, maxAnisotropy, 24, 1, true);
+}
+
+function makeTexSeededRand(seed: number): () => number {
+  let s = seed >>> 0;
+  return () => {
+    s = (s * 1664525 + 1013904223) >>> 0;
+    return s / 4294967296;
+  };
+}
+
+function paintAsphaltGrain(
+  ctx: CanvasRenderingContext2D,
+  size: number,
+  baseHex: string,
+  seed: number,
+  laneWearCenters: number[]
+): void {
+  const rand = makeTexSeededRand(seed);
+  ctx.fillStyle = baseHex;
+  ctx.fillRect(0, 0, size, size);
+
+  // Subtle longitudinal tire-wear tracks along active lanes
+  for (const cx of laneWearCenters) {
+    const grad = ctx.createLinearGradient(cx - 26, 0, cx + 26, 0);
+    grad.addColorStop(0, 'rgba(15, 20, 28, 0)');
+    grad.addColorStop(0.5, 'rgba(12, 16, 23, 0.24)');
+    grad.addColorStop(1, 'rgba(15, 20, 28, 0)');
+    ctx.fillStyle = grad;
+    ctx.fillRect(cx - 26, 0, 52, size);
+  }
+
+  // Fine mineral aggregate speckle (wrapped vertically for seamless tiling)
+  for (let i = 0; i < 4200; i++) {
+    const x = rand() * size;
+    const y = rand() * size;
+    const w = 1 + rand() * 1.8;
+    const bright = rand();
+    ctx.fillStyle =
+      bright > 0.6
+        ? 'rgba(165, 178, 196, 0.11)'
+        : bright > 0.28
+          ? 'rgba(105, 118, 136, 0.09)'
+          : 'rgba(12, 16, 22, 0.20)';
+    ctx.fillRect(x, y, w, w);
+  }
+}
+
+/**
+ * Crisp seamless asphalt textures for urban main avenues (2-3 lanes/dir),
+ * neighborhood secondary streets (2-way), and inter-biome highways.
+ * U = across road width [0..1], V = along road length (RepeatWrapping).
+ */
+export function createRoadSurfaceTexture(
+  maxAnisotropy: number,
+  variant: 'avenue' | 'street' | 'highway'
+): THREE.CanvasTexture {
+  const size = 512;
+  const [canvas, ctx] = makeCanvas(size, size);
+
+  if (variant === 'avenue') {
+    // 6-lane metropolitan avenue (3 lanes per direction, double yellow centerline)
+    paintAsphaltGrain(
+      ctx,
+      size,
+      '#28303b',
+      9011,
+      [78, 146, 212, 300, 366, 434]
+    );
+
+    // Asphalt curb gutter shadow on edges
+    ctx.fillStyle = 'rgba(12, 16, 22, 0.35)';
+    ctx.fillRect(0, 0, 14, size);
+    ctx.fillRect(size - 14, 0, 14, size);
+
+    // Crisp outer white edge lines
+    ctx.fillStyle = '#e8eef5';
+    ctx.fillRect(16, 0, 7, size);
+    ctx.fillRect(size - 23, 0, 7, size);
+
+    // Double continuous yellow centerline
+    ctx.fillStyle = '#facc15';
+    ctx.fillRect(size * 0.5 - 10, 0, 7, size);
+    ctx.fillRect(size * 0.5 + 3, 0, 7, size);
+
+    // Dashed white lane dividers (2 dividers per side -> 3 lanes per direction)
+    ctx.fillStyle = '#e2e8f0';
+    const laneDividers = [104, 180, 332, 408];
+    const dashStep = size / 4;
+    for (const lx of laneDividers) {
+      for (let d = 0; d < 4; d++) {
+        ctx.fillRect(lx - 3, d * dashStep + 14, 6, dashStep * 0.48);
+      }
+    }
+  } else if (variant === 'street') {
+    // Secondary two-way neighborhood street with dashed yellow centerline
+    paintAsphaltGrain(ctx, size, '#2c3542', 9022, [155, 357]);
+
+    ctx.fillStyle = 'rgba(12, 16, 22, 0.30)';
+    ctx.fillRect(0, 0, 14, size);
+    ctx.fillRect(size - 14, 0, 14, size);
+
+    // Crisp outer white edge lines
+    ctx.fillStyle = '#e2e8f0';
+    ctx.fillRect(16, 0, 8, size);
+    ctx.fillRect(size - 24, 0, 8, size);
+
+    // Dashed yellow center divider
+    ctx.fillStyle = '#fde047';
+    const dashStep = size / 4;
+    for (let d = 0; d < 4; d++) {
+      ctx.fillRect(size * 0.5 - 4, d * dashStep + 16, 8, dashStep * 0.5);
+    }
+  } else {
+    // Inter-biome highway: weathered asphalt shoulders + double yellow center + crisp white shoulder lines
+    paintAsphaltGrain(ctx, size, '#262e39', 9033, [150, 362]);
+
+    // Slightly lighter paved shoulder strips outside edge lines
+    ctx.fillStyle = 'rgba(71, 85, 105, 0.25)';
+    ctx.fillRect(0, 0, 32, size);
+    ctx.fillRect(size - 32, 0, 32, size);
+
+    // Solid white shoulder lines
+    ctx.fillStyle = '#f1f5f9';
+    ctx.fillRect(32, 0, 10, size);
+    ctx.fillRect(size - 42, 0, 10, size);
+
+    // Double yellow highway centerline (1 continuous + 1 dashed or clean double line)
+    ctx.fillStyle = '#facc15';
+    ctx.fillRect(size * 0.5 - 11, 0, 8, size);
+    const dashStep = size / 4;
+    for (let d = 0; d < 4; d++) {
+      ctx.fillRect(size * 0.5 + 3, d * dashStep + 14, 8, dashStep * 0.54);
+    }
+  }
+
+  const tex = finalizeColorTexture(canvas, maxAnisotropy, 1, 1, false);
+  tex.wrapS = THREE.RepeatWrapping;
+  tex.wrapT = THREE.RepeatWrapping;
+  return tex;
+}
+
+/**
+ * Urban intersection pad with dark asphalt core, 4-way white pedestrian zebra
+ * crosswalks, and crisp stop lines (PARE) on incoming right-hand lanes.
+ */
+export function createIntersectionTexture(maxAnisotropy: number): THREE.CanvasTexture {
+  const size = 512;
+  const [canvas, ctx] = makeCanvas(size, size);
+  paintAsphaltGrain(ctx, size, '#272f3a', 9101, [160, 352]);
+
+  const zebraDepth = 64;
+  const edgePad = 14;
+  const stripeW = 20;
+  const stripeGap = 20;
+
+  // Zebra pedestrian crosswalks on all 4 sides
+  ctx.fillStyle = '#f1f5f9';
+  for (let x = edgePad + 44; x <= size - edgePad - 64; x += stripeW + stripeGap) {
+    // North & South crosswalks
+    ctx.fillRect(x, edgePad, stripeW, zebraDepth);
+    ctx.fillRect(x, size - edgePad - zebraDepth, stripeW, zebraDepth);
+  }
+  for (let y = edgePad + 44; y <= size - edgePad - 64; y += stripeW + stripeGap) {
+    // West & East crosswalks
+    ctx.fillRect(edgePad, y, zebraDepth, stripeW);
+    ctx.fillRect(size - edgePad - zebraDepth, y, zebraDepth, stripeW);
+  }
+
+  // Stop bars (right-hand approaching lane half on each side)
+  ctx.fillStyle = '#f8fafc';
+  const barThick = 9;
+  // North incoming (right half from driver perspective -> left side x < 250)
+  ctx.fillRect(36, 4, size * 0.5 - 42, barThick);
+  // South incoming (right side x > 262)
+  ctx.fillRect(size * 0.5 + 6, size - 4 - barThick, size * 0.5 - 42, barThick);
+  // West incoming (bottom half y > 262)
+  ctx.fillRect(4, size * 0.5 + 6, barThick, size * 0.5 - 42);
+  // East incoming (top half y < 250)
+  ctx.fillRect(size - 4 - barThick, 36, barThick, size * 0.5 - 42);
+
+  return finalizeColorTexture(canvas, maxAnisotropy);
+}
+
+/**
+ * Circular roundabout (rotatória) asphalt texture mapped in planar XZ [0..1]
+ * onto a RingGeometry with 2 curved lanes, dashed lane ring, and edge stripes.
+ */
+export function createRoundaboutTexture(maxAnisotropy: number): THREE.CanvasTexture {
+  const size = 512;
+  const [canvas, ctx] = makeCanvas(size, size);
+  paintAsphaltGrain(ctx, size, '#262e39', 9202, []);
+
+  const cx = size * 0.5;
+  const cy = size * 0.5;
+
+  // Outer white edge arcs ONLY along the 4 curved sidewalk corners (leaving N/S/E/W road entrances 100% open!)
+  const outerR = size * 0.47;
+  const mouthHalfAngle = 0.365; // ~21 deg clears 22m avenue width cleanly on 34m roundabout radius
+  ctx.strokeStyle = '#f1f5f9';
+  ctx.lineWidth = 7;
+  for (let q = 0; q < 4; q++) {
+    const a0 = q * (Math.PI * 0.5) + mouthHalfAngle;
+    const a1 = (q + 1) * (Math.PI * 0.5) - mouthHalfAngle;
+    ctx.beginPath();
+    ctx.arc(cx, cy, outerR, a0, a1);
+    ctx.stroke();
+  }
+
+  // Subtle dashed yield lines across the 4 cardinal road entrances
+  ctx.save();
+  ctx.strokeStyle = 'rgba(241, 245, 249, 0.78)';
+  ctx.lineWidth = 5;
+  ctx.setLineDash([10, 10]);
+  for (let q = 0; q < 4; q++) {
+    const cAng = q * (Math.PI * 0.5);
+    ctx.beginPath();
+    ctx.arc(cx, cy, outerR * 0.96, cAng - mouthHalfAngle * 0.82, cAng + mouthHalfAngle * 0.82);
+    ctx.stroke();
+  }
+  ctx.restore();
+
+  // Middle dashed lane divider ring
+  ctx.save();
+  ctx.strokeStyle = '#e2e8f0';
+  ctx.lineWidth = 5;
+  ctx.setLineDash([22, 18]);
+  ctx.beginPath();
+  ctx.arc(cx, cy, size * 0.34, 0, Math.PI * 2);
+  ctx.stroke();
+  ctx.restore();
+
+  // Inner yellow safety ring bordering the central landscaped island
+  ctx.strokeStyle = '#facc15';
+  ctx.lineWidth = 7;
+  ctx.beginPath();
+  ctx.arc(cx, cy, size * 0.21, 0, Math.PI * 2);
+  ctx.stroke();
+
+  return finalizeColorTexture(canvas, maxAnisotropy);
+}
+
+/**
+ * Light architectural concrete sidewalk paver tiles (+0.25m raised urban blocks).
+ */
+export function createSidewalkTexture(maxAnisotropy: number): THREE.CanvasTexture {
+  const size = 512;
+  const [canvas, ctx] = makeCanvas(size, size);
+  const rand = makeTexSeededRand(9303);
+
+  ctx.fillStyle = '#c2cbd6';
+  ctx.fillRect(0, 0, size, size);
+
+  const tiles = 8;
+  const tile = size / tiles;
+  for (let ty = 0; ty < tiles; ty++) {
+    for (let tx = 0; tx < tiles; tx++) {
+      const shade = Math.round((rand() - 0.5) * 14);
+      const r = 194 + shade;
+      const g = 202 + shade;
+      const b = 212 + shade;
+      ctx.fillStyle = `rgb(${r}, ${g}, ${b})`;
+      ctx.fillRect(tx * tile + 2, ty * tile + 2, tile - 4, tile - 4);
+    }
+  }
+
+  // Subtle concrete micro-grain
+  for (let i = 0; i < 1600; i++) {
+    ctx.fillStyle = rand() > 0.5 ? 'rgba(255,255,255,0.08)' : 'rgba(15,23,42,0.06)';
+    ctx.fillRect(rand() * size, rand() * size, 2, 2);
+  }
+
+  // Crisp paver joint grid
+  ctx.strokeStyle = 'rgba(71, 85, 105, 0.28)';
+  ctx.lineWidth = 2;
+  for (let i = 0; i <= tiles; i++) {
+    const p = i * tile;
+    ctx.beginPath();
+    ctx.moveTo(p, 0);
+    ctx.lineTo(p, size);
+    ctx.stroke();
+    ctx.beginPath();
+    ctx.moveTo(0, p);
+    ctx.lineTo(size, p);
+    ctx.stroke();
+  }
+
+  const tex = finalizeColorTexture(canvas, maxAnisotropy, 1, 1, false);
+  tex.wrapS = THREE.RepeatWrapping;
+  tex.wrapT = THREE.RepeatWrapping;
+  return tex;
+}
+
+/**
+ * Marked asphalt parking lot surface with crisp white parking stalls,
+ * central driving aisle, and accessible bay accents.
+ */
+export function createParkingLotTexture(maxAnisotropy: number): THREE.CanvasTexture {
+  const size = 512;
+  const [canvas, ctx] = makeCanvas(size, size);
+  paintAsphaltGrain(ctx, size, '#2a333f', 9404, [256]);
+
+  // Yellow perimeter frame border
+  ctx.strokeStyle = '#facc15';
+  ctx.lineWidth = 7;
+  ctx.strokeRect(8, 8, size - 16, size - 16);
+
+  // Double parking stall bays on left & right halves separated by center driving lane
+  ctx.fillStyle = '#f1f5f9';
+  const rows = 6;
+  const padY = 26;
+  const rowStep = (size - padY * 2) / rows;
+  for (let r = 0; r <= rows; r++) {
+    const y = padY + r * rowStep;
+    // Left bays
+    ctx.fillRect(18, y - 2, 138, 4);
+    // Right bays
+    ctx.fillRect(size - 156, y - 2, 138, 4);
+  }
+  // Vertical bay backstop lines
+  ctx.fillRect(18, padY, 5, size - padY * 2);
+  ctx.fillRect(size - 23, padY, 5, size - padY * 2);
+
+  // Accessible parking blue accent stall
+  ctx.fillStyle = 'rgba(37, 99, 235, 0.55)';
+  ctx.fillRect(24, padY + 4, 130, rowStep - 8);
+  ctx.fillStyle = '#e0f2fe';
+  ctx.fillRect(78, padY + rowStep * 0.35, 22, rowStep * 0.3);
+
+  // Central aisle dashed yellow guide line
+  ctx.fillStyle = 'rgba(250, 204, 21, 0.72)';
+  for (let y = 38; y < size - 48; y += 52) {
+    ctx.fillRect(size * 0.5 - 3, y, 6, 26);
+  }
+
+  const tex = finalizeColorTexture(canvas, maxAnisotropy, 1, 1, false);
+  tex.wrapS = THREE.RepeatWrapping;
+  tex.wrapT = THREE.RepeatWrapping;
+  return tex;
+}
+
+/**
+ * Coastal boardwalk (Calçadão da Orla) stone mosaic paver texture with sunlit cream
+ * center paving and dark basalt wave/edge borders.
+ */
+export function createBoardwalkTexture(maxAnisotropy: number): THREE.CanvasTexture {
+  const size = 512;
+  const [canvas, ctx] = makeCanvas(size, size);
+  const rand = makeTexSeededRand(9505);
+
+  ctx.fillStyle = '#dfd9ce';
+  ctx.fillRect(0, 0, size, size);
+
+  // Granite edge curbs on left & right of boardwalk
+  ctx.fillStyle = '#9aa5b1';
+  ctx.fillRect(0, 0, 28, size);
+  ctx.fillRect(size - 28, 0, 28, size);
+
+  // Decorative dark basalt wave band along coastal promenade
+  ctx.fillStyle = '#2d3748';
+  ctx.beginPath();
+  for (let y = 0; y <= size; y += 8) {
+    const x = 110 + Math.sin((y / size) * Math.PI * 4) * 32;
+    if (y === 0) ctx.moveTo(x, y);
+    else ctx.lineTo(x, y);
+  }
+  for (let y = size; y >= 0; y -= 8) {
+    const x = 166 + Math.sin((y / size) * Math.PI * 4) * 32;
+    ctx.lineTo(x, y);
+  }
+  ctx.closePath();
+  ctx.fill();
+
+  // Mirror subtle band on inland side
+  ctx.beginPath();
+  for (let y = 0; y <= size; y += 8) {
+    const x = size - 166 + Math.sin((y / size) * Math.PI * 4) * 32;
+    if (y === 0) ctx.moveTo(x, y);
+    else ctx.lineTo(x, y);
+  }
+  for (let y = size; y >= 0; y -= 8) {
+    const x = size - 110 + Math.sin((y / size) * Math.PI * 4) * 32;
+    ctx.lineTo(x, y);
+  }
+  ctx.closePath();
+  ctx.fill();
+
+  // Subtle Portuguese-stone micro-speckle
+  for (let i = 0; i < 2400; i++) {
+    ctx.fillStyle = rand() > 0.5 ? 'rgba(255,255,255,0.12)' : 'rgba(30,41,59,0.08)';
+    ctx.fillRect(rand() * size, rand() * size, 2.5, 2.5);
+  }
+
+  const tex = finalizeColorTexture(canvas, maxAnisotropy, 1, 1, false);
+  tex.wrapS = THREE.RepeatWrapping;
+  tex.wrapT = THREE.RepeatWrapping;
+  return tex;
+}
+

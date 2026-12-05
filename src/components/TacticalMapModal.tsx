@@ -9,11 +9,11 @@ interface TacticalMapModalProps {
   onClose: () => void;
 }
 
-// World bounds framing the entire 2x 5-biome Mega Island, all 3 far offshore Oil Rigs, and open-sea perimeter
-const WORLD_MIN_X = -3350;
-const WORLD_MAX_X = 3450;
-const WORLD_MIN_Z = -2850;
-const WORLD_MAX_Z = 2700;
+// World bounds framing the entire 10x Continental World, all 5 Biomes, and 3 far offshore Oil Rigs
+const WORLD_MIN_X = -7200;
+const WORLD_MAX_X = 6800;
+const WORLD_MIN_Z = -6400;
+const WORLD_MAX_Z = 6000;
 
 function formatDistance(meters: number): string {
   const m = Math.max(0, Math.round(meters));
@@ -75,7 +75,9 @@ function getPadLabelOffset(pad: HelipadData): { dx: number; dy: number; align: C
     case 'pad_pine_peak':
       return { dx: 10, dy: -8, align: 'left' };
     case 'pad_ski_base':
-      return { dx: -10, dy: 4, align: 'right' };
+      return { dx: 10, dy: 8, align: 'left' };
+    case 'pad_snow_plains':
+      return { dx: -10, dy: -6, align: 'right' };
     case 'pad_desert_canyon':
       return { dx: -10, dy: 10, align: 'right' };
     case 'pad_desert_solar':
@@ -230,17 +232,17 @@ export function TacticalMapModal({ staticData, telemetry, onClose }: TacticalMap
     ctx.fillStyle = oceanGrad;
     ctx.fillRect(0, 0, w, h);
 
-    // 2. Subtle tactical coordinate grid (500m spacing for 2x Mega Map + Oil Rigs)
+    // 2. Subtle tactical coordinate grid (2 km spacing for 10x Continental Map + Oil Rigs)
     ctx.strokeStyle = 'rgba(148, 210, 255, 0.08)';
     ctx.lineWidth = 1;
-    for (let gx = -3500; gx <= 3500; gx += 500) {
+    for (let gx = -8000; gx <= 8000; gx += 2000) {
       const sx = Math.round(toScreenX(gx)) + 0.5;
       ctx.beginPath();
       ctx.moveTo(sx, 0);
       ctx.lineTo(sx, h);
       ctx.stroke();
     }
-    for (let gz = -3000; gz <= 3000; gz += 500) {
+    for (let gz = -8000; gz <= 8000; gz += 2000) {
       const sy = Math.round(toScreenY(gz)) + 0.5;
       ctx.beginPath();
       ctx.moveTo(0, sy);
@@ -588,6 +590,32 @@ export function TacticalMapModal({ staticData, telemetry, onClose }: TacticalMap
         );
       }
 
+      // 6A. Inter-Biome Paved Highways (connecting City to Beach, Amazon Forest, Snow Plains, Desert & Airbase)
+      if (staticData.highways && staticData.highways.length > 0) {
+        ctx.save();
+        ctx.lineCap = 'round';
+        ctx.lineJoin = 'round';
+        for (const hw of staticData.highways) {
+          if (hw.points.length < 2) continue;
+          ctx.beginPath();
+          hw.points.forEach((pt, idx) => {
+            const sx = toScreenX(pt.x);
+            const sy = toScreenY(pt.z);
+            if (idx === 0) ctx.moveTo(sx, sy);
+            else ctx.lineTo(sx, sy);
+          });
+          ctx.strokeStyle = '#1e293b';
+          ctx.lineWidth = Math.max(2.6, hw.width * 1.45 * scale);
+          ctx.stroke();
+          ctx.strokeStyle = 'rgba(250, 204, 21, 0.65)';
+          ctx.lineWidth = 0.85;
+          ctx.setLineDash([4, 3]);
+          ctx.stroke();
+          ctx.setLineDash([]);
+        }
+        ctx.restore();
+      }
+
       ctx.restore(); // End island clip
 
       // Varied Coastline Border Strokes (Beach sand ONLY at Costa do Sol; cliffs & concrete seawall elsewhere)
@@ -656,14 +684,14 @@ export function TacticalMapModal({ staticData, telemetry, onClose }: TacticalMap
     ctx.font = '700 8px "JetBrains Mono", monospace';
     ctx.textAlign = 'center';
     ctx.textBaseline = 'middle';
-    ctx.fillStyle = 'rgba(15, 23, 42, 0.56)';
-    ctx.fillText('CORDILHEIRA NEVADA', toScreenX(staticData.snowRegion.x - 10), toScreenY(staticData.snowRegion.z - 220));
-    ctx.fillStyle = 'rgba(226, 232, 240, 0.48)';
-    ctx.fillText('FLORESTA & RIOS', toScreenX(staticData.forestRegion.x + 220), toScreenY(staticData.forestRegion.z - 25));
-    ctx.fillStyle = 'rgba(255, 247, 237, 0.58)';
-    ctx.fillText('DESERTO & SOLAR', toScreenX(staticData.desertRegion.x - 40), toScreenY(staticData.desertRegion.z + 215));
-    ctx.fillStyle = 'rgba(15, 23, 42, 0.58)';
-    ctx.fillText('COSTA DO SOL', toScreenX(staticData.beachRegion.x - 10), toScreenY(staticData.beachRegion.z + 120));
+    ctx.fillStyle = 'rgba(15, 23, 42, 0.62)';
+    ctx.fillText('CORDILHEIRA & PLANÍCIES DE NEVE', toScreenX(staticData.snowRegion.x), toScreenY(staticData.snowRegion.z - 680));
+    ctx.fillStyle = 'rgba(226, 232, 240, 0.56)';
+    ctx.fillText('FLORESTA AMAZÔNICA & RIOS', toScreenX(staticData.forestRegion.x + 480), toScreenY(staticData.forestRegion.z - 120));
+    ctx.fillStyle = 'rgba(255, 247, 237, 0.62)';
+    ctx.fillText('DESERTO & CÂNIONS', toScreenX(staticData.desertRegion.x - 160), toScreenY(staticData.desertRegion.z + 560));
+    ctx.fillStyle = 'rgba(15, 23, 42, 0.62)';
+    ctx.fillText('COSTA DO SOL', toScreenX(staticData.beachRegion.x + 80), toScreenY(staticData.beachRegion.z + 320));
     ctx.restore();
 
     // 7. All 3 Far Offshore Oil Rig Platforms (Alpha SE, Bravo NE, Charlie W/SW — >1.5 km offshore)
@@ -986,8 +1014,8 @@ export function TacticalMapModal({ staticData, telemetry, onClose }: TacticalMap
     ctx.fillText('O', compX - 9.5, compY + 0.5);
     ctx.restore();
 
-    // Scale bar (1 km reference for 2x Mega World + 3 far Oil Rigs)
-    const barPx = Math.max(44, 1000 * scale);
+    // Scale bar (2 km reference for 10x Continental World + 3 far Oil Rigs)
+    const barPx = Math.max(48, 2000 * scale);
     ctx.save();
     ctx.fillStyle = 'rgba(9, 18, 32, 0.72)';
     ctx.strokeStyle = 'rgba(148, 163, 184, 0.4)';
@@ -1010,7 +1038,7 @@ export function TacticalMapModal({ staticData, telemetry, onClose }: TacticalMap
     ctx.fillStyle = '#cbd5e1';
     ctx.font = '600 8.5px "JetBrains Mono", monospace';
     ctx.textAlign = 'center';
-    ctx.fillText('1 km', 20 + barPx * 0.5, h - 22);
+    ctx.fillText('2 km', 20 + barPx * 0.5, h - 22);
     ctx.restore();
 
     ctx.restore();

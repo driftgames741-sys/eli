@@ -150,7 +150,8 @@ export const FLEET_CATALOG: HelicopterSpec[] = [
       durability: 50,
     },
     physics: {
-      maxSpeed: 44,
+      normalSpeed: 38.6, // 75 KTS normal flight
+      maxSpeed: 60.7, // 118 KTS Shift Max Power
       forwardAccel: 98,
       strafeAccel: 28,
       climbSpeed: 14.8,
@@ -185,7 +186,8 @@ export const FLEET_CATALOG: HelicopterSpec[] = [
       durability: 80,
     },
     physics: {
-      maxSpeed: 54,
+      normalSpeed: 43.75, // 85 KTS normal flight
+      maxSpeed: 81.3, // 158 KTS AS365 N3 Dauphin real cruise/max
       forwardAccel: 116,
       strafeAccel: 34,
       climbSpeed: 16.8,
@@ -209,9 +211,9 @@ export const FLEET_CATALOG: HelicopterSpec[] = [
     price: 2500,
     tagline: 'Bimotora executiva de alta velocidade projetada para rotas longas até a Oil Rig.',
     perkSummary: '+35% em Transporte & Oil Rig · Autonomia estendida',
-    liveryPrimary: '#1d4ed8',
+    liveryPrimary: '#cc0e18',
     liverySecondary: '#f8fafc',
-    liveryAccent: '#38bdf8',
+    liveryAccent: '#facc15',
     stats: {
       speed: 84,
       fuel: 86,
@@ -219,7 +221,8 @@ export const FLEET_CATALOG: HelicopterSpec[] = [
       durability: 64,
     },
     physics: {
-      maxSpeed: 58,
+      normalSpeed: 45.3, // 88 KTS normal flight
+      maxSpeed: 83.35, // 162 KTS AS365 N3 Executive real cruise/max
       forwardAccel: 124,
       strafeAccel: 32,
       climbSpeed: 16.2,
@@ -253,7 +256,8 @@ export const FLEET_CATALOG: HelicopterSpec[] = [
       durability: 80,
     },
     physics: {
-      maxSpeed: 48,
+      normalSpeed: 40.15, // 78 KTS normal flight
+      maxSpeed: 64.85, // 126 KTS heavy utility max power
       forwardAccel: 104,
       strafeAccel: 28,
       climbSpeed: 15.8,
@@ -287,7 +291,8 @@ export const FLEET_CATALOG: HelicopterSpec[] = [
       durability: 86,
     },
     physics: {
-      maxSpeed: 54,
+      normalSpeed: 42.2, // 82 KTS normal flight
+      maxSpeed: 69.45, // 135 KTS heavy fire bomber max power
       forwardAccel: 116,
       strafeAccel: 31,
       climbSpeed: 17.2,
@@ -321,7 +326,8 @@ export const FLEET_CATALOG: HelicopterSpec[] = [
       durability: 100,
     },
     physics: {
-      maxSpeed: 66,
+      normalSpeed: 46.3, // 90 KTS normal flight
+      maxSpeed: 84.9, // 165 KTS twin-engine flagship max cruise
       forwardAccel: 140,
       strafeAccel: 38,
       climbSpeed: 19.2,

@@ -1,6 +1,14 @@
 import * as THREE from 'three';
 import { SEARCHLIGHT_SPOT_ANGLE } from './HelicopterModel';
-import { getTerrainHeight, OCEAN_LEVEL, URBAN_ROAD_NODES } from './WorldData';
+import {
+  getTerrainHeight,
+  isPointOnValidPavedRoad,
+  OCEAN_LEVEL,
+  PAVED_URBAN_GRAPH,
+  URBAN_ROAD_SURFACE_Y,
+  URBAN_ROUNDABOUT_SURFACE_Y,
+  URBAN_ROUNDABOUTS,
+} from './WorldData';
 import type {
   ActivePolicePursuitState,
   ActiveWinchRescueState,
@@ -8,31 +16,11 @@ import type {
   WinchStatus,
 } from './types';
 
-interface RoadNode {
-  id: number;
-  x: number;
-  z: number;
-  neighbors: number[];
-  district: string;
-}
+const CITY_ROAD_NODES = PAVED_URBAN_GRAPH.nodes;
 
-function getUrbanDistrictLabel(x: number, z: number): string {
-  if (x <= -480) return 'Zona Portuária';
-  if (x >= 165) return 'Centro Financeiro';
-  if (z <= -150) return 'Parque Norte';
-  if (z >= 240) return 'Distrito Sul';
-  if (x <= -220) return 'Setor Médico';
-  return 'Avenida Central';
-}
-
-// Shared validated flat urban avenue intersections (9x8 expanded avenues, y = 3.04m)
-const CITY_ROAD_NODES: RoadNode[] = URBAN_ROAD_NODES.map((n, id) => ({
-  id,
-  x: n.x,
-  z: n.z,
-  neighbors: n.neighbors,
-  district: getUrbanDistrictLabel(n.x, n.z),
-}));
+const VALID_PURSUIT_NODE_IDS: number[] = CITY_ROAD_NODES.filter((n) => n.neighbors.length > 0).map(
+  (n) => n.id
+);
 
 interface WinchSiteSpec {
   id: string;
@@ -51,80 +39,80 @@ const WINCH_RESCUE_SITES: WinchSiteSpec[] = [
     kind: 'sea',
     title: 'Resgate no Mar — Bote à Deriva',
     locationLabel: 'Oceano · Costa do Sol',
-    x: 1120,
-    z: 1740,
-    reward: 1120,
-    xpReward: 155,
+    x: 2680,
+    z: 4550,
+    reward: 1320,
+    xpReward: 175,
   },
   {
     id: 'winch_mountain_east',
     kind: 'mountain',
     title: 'Resgate Alpino — Esquiador Ferido',
     locationLabel: 'Cordilheira · Encosta Leste',
-    x: 420,
-    z: -1290,
-    reward: 1260,
-    xpReward: 175,
+    x: 1180,
+    z: -3680,
+    reward: 1460,
+    xpReward: 195,
   },
   {
     id: 'winch_sea_west',
     kind: 'sea',
     title: 'Resgate no Mar — Náufrago',
     locationLabel: 'Alto-Mar · Baía do Porto',
-    x: -1460,
-    z: 40,
-    reward: 1160,
-    xpReward: 160,
+    x: -3480,
+    z: -80,
+    reward: 1340,
+    xpReward: 180,
   },
   {
     id: 'winch_mountain_west',
     kind: 'mountain',
     title: 'Resgate Alpino — Alpinista Preso',
     locationLabel: 'Cordilheira · Crista Oeste',
-    x: -360,
-    z: -1240,
-    reward: 1290,
-    xpReward: 180,
+    x: -1080,
+    z: -3720,
+    reward: 1490,
+    xpReward: 200,
   },
   {
     id: 'winch_sea_rig_alpha',
     kind: 'sea',
     title: 'Resgate Offshore — Tripulante no Mar',
-    locationLabel: 'Alto-Mar · Setor Oil Rig Alpha (>1.5 km)',
-    x: 2420,
-    z: 1860,
-    reward: 1840,
-    xpReward: 245,
+    locationLabel: 'Alto-Mar · Setor Oil Rig Alpha (>1.7 km)',
+    x: 4680,
+    z: 4220,
+    reward: 2140,
+    xpReward: 275,
   },
   {
     id: 'winch_desert_canyon',
     kind: 'mountain',
     title: 'Resgate no Cânion — Explorador Ferido',
     locationLabel: 'Deserto & Cânion · Sudoeste',
-    x: -690,
-    z: 1190,
-    reward: 1180,
-    xpReward: 165,
+    x: -2420,
+    z: 3420,
+    reward: 1380,
+    xpReward: 185,
   },
   {
     id: 'winch_sea_rig_bravo',
     kind: 'sea',
     title: 'Resgate Offshore — Mergulhador à Deriva',
-    locationLabel: 'Alto-Mar · Setor Oil Rig Bravo (>1.5 km)',
-    x: 2140,
-    z: -1960,
-    reward: 1880,
-    xpReward: 250,
+    locationLabel: 'Alto-Mar · Setor Oil Rig Bravo (>1.7 km)',
+    x: 4780,
+    z: -4920,
+    reward: 2180,
+    xpReward: 280,
   },
   {
     id: 'winch_sea_rig_charlie',
     kind: 'sea',
     title: 'Resgate Offshore — Balsa de Emergência',
-    locationLabel: 'Alto-Mar · Setor Oil Rig Charlie (>1.5 km)',
-    x: -2340,
-    z: 860,
-    reward: 1860,
-    xpReward: 245,
+    locationLabel: 'Alto-Mar · Setor Oil Rig Charlie (>1.7 km)',
+    x: -5760,
+    z: 1680,
+    reward: 2160,
+    xpReward: 275,
   },
 ];
 
@@ -977,7 +965,8 @@ export class SpecialMissionsSystem {
     xpReward: number;
   } {
     this.clearAll();
-    const startIdx = Math.floor(Math.random() * CITY_ROAD_NODES.length);
+    const startIdx =
+      VALID_PURSUIT_NODE_IDS[Math.floor(Math.random() * VALID_PURSUIT_NODE_IDS.length)];
     const startNode = CITY_ROAD_NODES[startIdx];
     const nextIdx = startNode.neighbors[Math.floor(Math.random() * startNode.neighbors.length)];
     const nextNode = CITY_ROAD_NODES[nextIdx];
@@ -996,12 +985,18 @@ export class SpecialMissionsSystem {
     this.pursuitReward = Math.round(780 * rewardMult);
     this.pursuitXp = 120;
 
+    const dx0 = nextNode.x - startNode.x;
+    const dz0 = nextNode.z - startNode.z;
+    const len0 = Math.max(1, Math.hypot(dx0, dz0));
+    const rightX0 = -dz0 / len0;
+    const rightZ0 = dx0 / len0;
+    const pursuitLane = 2.45;
     this.pursuitCarPos.set(
-      THREE.MathUtils.lerp(startNode.x, nextNode.x, this.pursuitSegProgress),
-      3.06,
-      THREE.MathUtils.lerp(startNode.z, nextNode.z, this.pursuitSegProgress)
+      THREE.MathUtils.lerp(startNode.x, nextNode.x, this.pursuitSegProgress) + rightX0 * pursuitLane,
+      URBAN_ROAD_SURFACE_Y,
+      THREE.MathUtils.lerp(startNode.z, nextNode.z, this.pursuitSegProgress) + rightZ0 * pursuitLane
     );
-    this.pursuitCarYaw = Math.atan2(nextNode.x - startNode.x, nextNode.z - startNode.z);
+    this.pursuitCarYaw = Math.atan2(dx0, dz0);
 
     this.suspectCarGroup.position.copy(this.pursuitCarPos);
     this.suspectCarGroup.rotation.set(0, this.pursuitCarYaw, 0);
@@ -1258,13 +1253,51 @@ export class SpecialMissionsSystem {
 
     const curFrom = CITY_ROAD_NODES[this.pursuitFromNode];
     const curTo = CITY_ROAD_NODES[this.pursuitToNode];
-    const targetX = THREE.MathUtils.lerp(curFrom.x, curTo.x, this.pursuitSegProgress);
-    const targetZ = THREE.MathUtils.lerp(curFrom.z, curTo.z, this.pursuitSegProgress);
-    this.pursuitCarPos.set(targetX, 3.06, targetZ);
+    const dxP = curTo.x - curFrom.x;
+    const dzP = curTo.z - curFrom.z;
+    const lenP = Math.max(1, Math.hypot(dxP, dzP));
+    const dirXP = dxP / lenP;
+    const dirZP = dzP / lenP;
+    const rightXP = -dirZP;
+    const rightZP = dirXP;
+    const pursuitLane = 2.45;
+    let targetX = THREE.MathUtils.lerp(curFrom.x, curTo.x, this.pursuitSegProgress) + rightXP * pursuitLane;
+    let targetZ = THREE.MathUtils.lerp(curFrom.z, curTo.z, this.pursuitSegProgress) + rightZP * pursuitLane;
+    let targetY = URBAN_ROAD_SURFACE_Y;
+    let desiredYaw = Math.atan2(dxP, dzP);
 
-    const desiredYaw = Math.atan2(curTo.x - curFrom.x, curTo.z - curFrom.z);
+    // Keep pursuit car out of roundabout central islands by curving counter-clockwise around the paved ring
+    for (let r = 0; r < URBAN_ROUNDABOUTS.length; r++) {
+      const rb = URBAN_ROUNDABOUTS[r];
+      const dRb = Math.hypot(targetX - rb.x, targetZ - rb.z);
+      if (dRb < rb.innerRadius + 4.5) {
+        const pushR = rb.innerRadius + 8.5;
+        const ang = Math.atan2(targetZ - rb.z, targetX - rb.x);
+        const sideAng = ang - Math.PI * 0.18;
+        targetX = rb.x + Math.cos(sideAng) * pushR;
+        targetZ = rb.z + Math.sin(sideAng) * pushR;
+        targetY = URBAN_ROUNDABOUT_SURFACE_Y;
+        desiredYaw = Math.atan2(Math.sin(sideAng), -Math.cos(sideAng));
+        break;
+      }
+    }
+
+    if (!isPointOnValidPavedRoad(targetX, targetZ, 0.15)) {
+      const safeFrom = CITY_ROAD_NODES[VALID_PURSUIT_NODE_IDS[0]];
+      const safeTo = CITY_ROAD_NODES[safeFrom.neighbors[0]];
+      this.pursuitFromNode = safeFrom.id;
+      this.pursuitToNode = safeTo.id;
+      this.pursuitSegProgress = 0.25;
+      targetX = THREE.MathUtils.lerp(safeFrom.x, safeTo.x, 0.25);
+      targetZ = THREE.MathUtils.lerp(safeFrom.z, safeTo.z, 0.25);
+      targetY = URBAN_ROAD_SURFACE_Y;
+      desiredYaw = Math.atan2(safeTo.x - safeFrom.x, safeTo.z - safeFrom.z);
+    }
+
+    this.pursuitCarPos.set(targetX, targetY, targetZ);
+
     const yawDiff = shortestAngleDiff(this.pursuitCarYaw, desiredYaw);
-    this.pursuitCarYaw += yawDiff * (1 - Math.exp(-8.5 * dt));
+    this.pursuitCarYaw += yawDiff * (1 - Math.exp(-10.5 * dt));
 
     this.suspectCarGroup.position.copy(this.pursuitCarPos);
     this.suspectCarGroup.rotation.set(0, this.pursuitCarYaw, 0);
@@ -1345,7 +1378,7 @@ export class SpecialMissionsSystem {
       const sideZ = -Math.sin(this.pursuitCarYaw);
       this.policeCruiserGroup.position.set(
         this.pursuitCarPos.x + backX * 6.4 + sideX * 2.1,
-        3.06,
+        URBAN_ROAD_SURFACE_Y,
         this.pursuitCarPos.z + backZ * 6.4 + sideZ * 2.1
       );
       this.policeCruiserGroup.rotation.set(0, this.pursuitCarYaw - 0.28, 0);

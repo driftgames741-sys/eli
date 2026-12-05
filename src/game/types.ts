@@ -115,6 +115,7 @@ export interface CareerStats {
 }
 
 export interface HelicopterPhysicsConfig {
+  normalSpeed: number;
   maxSpeed: number;
   forwardAccel: number;
   strafeAccel: number;
@@ -290,6 +291,7 @@ export interface HudNotification {
 export interface TelemetryState {
   // Flight instruments
   speedKnots: number;
+  maxPowerActive: boolean;
   altitudeFeet: number;
   aglFeet: number;
   verticalSpeedFpm: number;
@@ -391,5 +393,7 @@ export interface MinimapStaticData {
   parkRect: { minX: number; maxX: number; minZ: number; maxZ: number };
   stadiumRect: { x: number; z: number; rx: number; rz: number };
   cityBlocks: Array<{ x: number; z: number; w: number; d: number }>;
+  highways?: Array<{ id: string; name: string; width: number; points: Array<{ x: number; z: number }> }>;
+  worldBounds?: { minX: number; maxX: number; minZ: number; maxZ: number };
   helipads: HelipadData[];
 }

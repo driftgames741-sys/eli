@@ -1,5 +1,6 @@
 import * as THREE from 'three';
 import { createDauphinAS365Rig, mergeStaticGroupByMaterial } from './DauphinModel';
+import { createMakoDauphinRig } from './MakoDauphinModel';
 import { createLandingMarkerTexture, createRotorBlurTexture } from './ProceduralTextures';
 import type { HelicopterId } from './types';
 
@@ -176,6 +177,9 @@ export function createHelicopterRig(
   if (helicopterId === 'wren') {
     return createDauphinAS365Rig(maxAnisotropy);
   }
+  if (helicopterId === 'mako') {
+    return createMakoDauphinRig(maxAnisotropy);
+  }
   const spec = HELI_PALETTES[helicopterId] ?? HELI_PALETTES.mayfly;
   const root = new THREE.Group();
   const bodyGroup = new THREE.Group();
@@ -288,7 +292,7 @@ export function createHelicopterRig(
   const bellyY = spec.hasIntegratedTank ? 1.24 : 1.06;
   const bellyMesh = new THREE.Mesh(
     trackGeo(new THREE.BoxGeometry(w, bellyHeight, len)),
-    helicopterId === 'mako' || helicopterId === 'resolute' ? primaryMat : primaryMat
+    primaryMat
   );
   bellyMesh.position.set(0, bellyY, -0.05);
   bellyMesh.castShadow = true;
@@ -305,7 +309,7 @@ export function createHelicopterRig(
   bodyGroup.add(upperCabin);
 
   // Nose geometry differs by archetype (pointed executive/stealth vs blunt heavy utility)
-  const noseDepth = helicopterId === 'mako' || helicopterId === 'resolute' ? 1.55 : 1.15;
+  const noseDepth = helicopterId === 'resolute' ? 1.55 : 1.15;
   const noseLower = new THREE.Mesh(
     trackGeo(new THREE.BoxGeometry(w * 0.86, 0.66, noseDepth)),
     primaryMat
@@ -315,7 +319,7 @@ export function createHelicopterRig(
   noseLower.castShadow = true;
   bodyGroup.add(noseLower);
 
-  const noseTipWidth = helicopterId === 'mako' || helicopterId === 'resolute' ? w * 0.54 : w * 0.72;
+  const noseTipWidth = helicopterId === 'resolute' ? w * 0.54 : w * 0.72;
   const noseTip = new THREE.Mesh(
     trackGeo(new THREE.BoxGeometry(noseTipWidth, 0.46, 0.78)),
     helicopterId === 'firekite' ? accentMat : secondaryMat
@@ -333,7 +337,7 @@ export function createHelicopterRig(
   doorStripe.position.set(0, bellyY + 0.56, 0.25);
   bodyGroup.add(doorStripe);
 
-  if (helicopterId === 'resolute' || helicopterId === 'mako') {
+  if (helicopterId === 'resolute') {
     const goldTrim = new THREE.Mesh(
       trackGeo(new THREE.BoxGeometry(w * 1.02, 0.1, len * 0.82)),
       accentMat
@@ -364,7 +368,7 @@ export function createHelicopterRig(
     cockpitHideOnFirstPerson.push(seat);
   }
 
-  const windshieldTilt = helicopterId === 'mako' || helicopterId === 'resolute' ? 0.62 : 0.48;
+  const windshieldTilt = helicopterId === 'resolute' ? 0.62 : 0.48;
   const windshield = new THREE.Mesh(
     trackGeo(new THREE.BoxGeometry(w * 0.88, 0.94, 1.55)),
     cockpitGlassMat
@@ -837,7 +841,7 @@ export function createHelicopterRig(
     helicopterId === 'resolute' ? primaryMat : primaryMat
   );
   vFin.position.set(0, bellyY + 1.5, tailTipZ - 0.12);
-  vFin.rotation.x = helicopterId === 'mako' || helicopterId === 'resolute' ? -0.48 : -0.34;
+  vFin.rotation.x = helicopterId === 'resolute' ? -0.48 : -0.34;
   vFin.castShadow = true;
   bodyGroup.add(vFin);
 

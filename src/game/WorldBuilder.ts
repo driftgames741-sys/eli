@@ -16,6 +16,7 @@ import {
   FARM_PAD_POS,
   FARM_REGION,
   FOREST_CAMP_POS,
+  FOREST_HILLS,
   FOREST_OUTPOST_CABINS,
   FOREST_PAD_POS,
   FOREST_REGION,
@@ -25,12 +26,16 @@ import {
   getDesertWeight,
   getFarmWeight,
   getForestWeight,
+  getHighwaySample,
   getIslandCoastRadius,
   getLakeDistanceFactor,
   getLakeWobble,
   getRiverSample,
   getSnowWeight,
   getTerrainHeight,
+  getUrbanAxisHalfWidth,
+  isMainAvenueAxis,
+  isValidUrbanRoadPoint,
   LAKE_CENTER_X,
   LAKE_CENTER_Z,
   LAKE_RADIUS_X,
@@ -41,24 +46,37 @@ import {
   OIL_RIGS,
   PARK_POND_POS,
   PARK_RECT,
+  PAVED_HIGHWAYS,
+  PAVED_URBAN_GRAPH,
   PORT_QUAY_POS,
   RADAR_PEAK_POS,
   RESORT_HOTELS,
   SKI_BASE_POS,
   SNOW_PEAK_POS,
   SNOW_PEAKS,
+  SNOW_PLAINS_PAD_POS,
   SOLAR_PAD_POS,
   SOLAR_STATION_POS,
   STADIUM_POS,
+  URBAN_BLOCK_LAYOUT,
   URBAN_BOUNDS,
   URBAN_EW_AXES,
   URBAN_NS_AXES,
+  URBAN_ROUNDABOUTS,
   WIND_TURBINES,
 } from './WorldData';
 import {
+  createAmazonFloorTexture,
+  createBoardwalkTexture,
   createFacadeTextures,
   createHangarSignTexture,
+  createHelideckNetTexture,
   createHelipadTexture,
+  createIntersectionTexture,
+  createParkingLotTexture,
+  createRoadSurfaceTexture,
+  createRoundaboutTexture,
+  createSidewalkTexture,
   drawHangarSignCanvas,
   drawHelipadCanvas,
 } from './ProceduralTextures';
@@ -235,152 +253,31 @@ export function buildCoastalIslandWorld(
     })
   );
 
-  // === 1. 2x MEGA-EXPANDED TERRAIN MESH (5-Biome Giant Island + Rivers + Farm + Varied Coastlines) ===
-  const terrainSize = 5400;
-  const terrainSegs = 280;
-  const terrainGeo = trackGeo(
-    new THREE.PlaneGeometry(terrainSize, terrainSize, terrainSegs, terrainSegs)
-  );
-  terrainGeo.rotateX(-Math.PI / 2);
-
-  const posAttr = terrainGeo.attributes.position as THREE.BufferAttribute;
-  const colors = new Float32Array(posAttr.count * 3);
-
+  // === 1. 10x CONTINENTAL CHUNKED TERRAIN (6x6 Frustum-Culled Sectors, Skipping Pure Seabed) ===
   // Calibrated matte biome colors (no daytime blow-out)
   const cBeachSand = new THREE.Color(0xd7b77c);
   const cMeadow = new THREE.Color(0x427f38);
   const cFarmPasture = new THREE.Color(0x558a3a);
   const cFarmSoil = new THREE.Color(0x7c5c3b);
   const cPark = new THREE.Color(0x397f36);
-  const cForestDeep = new THREE.Color(0x23542b);
-  const cForestHill = new THREE.Color(0x2f6835);
-  const cRiverBank = new THREE.Color(0x4f6845);
+  const cForestDeep = new THREE.Color(0x1b3619);
+  const cForestHill = new THREE.Color(0x284b22);
+  const cRiverBank = new THREE.Color(0x362a1d);
   const cCliffRock = new THREE.Color(0x525d66);
   const cSeawallSlate = new THREE.Color(0x596573);
   const cAlpineRock = new THREE.Color(0x47576b);
-  const cSnow = new THREE.Color(0xdce6f0);
+  const cSnow = new THREE.Color(0xdde7f2);
   const cSnowBlue = new THREE.Color(0xb8d0ea);
   const cDesertSand = new THREE.Color(0xc8894c);
   const cDesertOchre = new THREE.Color(0xb8723a);
   const cMesaRed = new THREE.Color(0x9e4b2c);
   const cMesaTop = new THREE.Color(0xb3643b);
-  const cBed = new THREE.Color(0x2b5f6a);
+  const cBed = new THREE.Color(0x1b3c54);
   const cUrban = new THREE.Color(0x5c6874);
   const tmpColor = new THREE.Color();
 
-  for (let i = 0; i < posAttr.count; i++) {
-    const x = posAttr.getX(i);
-    const z = posAttr.getZ(i);
-    const y = getTerrainHeight(x, z);
-    posAttr.setY(i, y);
-
-    const dist = Math.hypot(x, z);
-    const angle = Math.atan2(z, x);
-    const coastR = getIslandCoastRadius(angle);
-    const coastBiome = getCoastBiome(angle);
-    const beachW = getBeachSectorWeight(angle);
-    const snowW = getSnowWeight(x, z);
-    const desertW = getDesertWeight(x, z);
-    const forestW = getForestWeight(x, z);
-    const farmW = getFarmWeight(x, z);
-    const lakeFactor = getLakeDistanceFactor(x, z);
-    const riverSample = getRiverSample(x, z);
-
-    const inPark =
-      x >= PARK_RECT.minX - 6 &&
-      x <= PARK_RECT.maxX + 6 &&
-      z >= PARK_RECT.minZ - 6 &&
-      z <= PARK_RECT.maxZ + 6;
-    const inUrban =
-      x > URBAN_BOUNDS.minX - 24 &&
-      x < URBAN_BOUNDS.maxX + 24 &&
-      z > URBAN_BOUNDS.minZ - 24 &&
-      z < URBAN_BOUNDS.maxZ + 24 &&
-      y > 2.4 &&
-      y < 3.8;
-    const inPortApron = x > -1045 && x < -775 && z > -335 && z < 320 && y > 2.0 && y < 4.5;
-
-    const nearCoast = dist > coastR - 58;
-
-    if (lakeFactor < 1.0 && y < LAKE_WATER_LEVEL + 0.5) {
-      tmpColor.copy(cBed);
-    } else if (riverSample.inside && y < riverSample.waterY + 0.6) {
-      tmpColor.copy(cBed);
-    } else if (riverSample.carveFactor > 0.25 && y < riverSample.waterY + 3.2) {
-      tmpColor.copy(cRiverBank);
-    } else if (y < -0.5) {
-      // Submerged seabed
-      tmpColor.copy(beachW > 0.35 ? cBeachSand : cBed).lerp(cBed, beachW > 0.35 ? 0.45 : 1.0);
-    } else if (beachW > 0.32 && dist > coastR - 415 && y < 6.4) {
-      // ONLY Costa do Sol South-East bay gets golden beach sand
-      const sandPurity = THREE.MathUtils.clamp(beachW * (1 - (y - 1.5) / 5.5), 0, 1);
-      tmpColor.copy(cMeadow).lerp(cBeachSand, Math.max(0.55, sandPurity));
-    } else if (nearCoast && coastBiome === 'port') {
-      // Gray concrete/slate harbor edge next to city
-      tmpColor.copy(cSeawallSlate);
-    } else if (nearCoast && coastBiome === 'snow') {
-      // Steep dark rocky alpine sea cliffs with snow dusting higher up
-      tmpColor.copy(y > 22 ? cSnowBlue : cAlpineRock);
-    } else if (nearCoast && coastBiome === 'desert') {
-      // Steep terracotta / sandstone desert coastal cliffs
-      tmpColor.copy(cMesaRed).lerp(cDesertOchre, 0.35);
-    } else if (nearCoast && coastBiome === 'forest') {
-      // Steep dark gray rocky coastal cliffs below dense forest
-      tmpColor.copy(y > 14 ? cForestDeep : cCliffRock);
-    } else if (snowW > 0.22 && y > 32.0) {
-      const snowBlend = THREE.MathUtils.clamp((y - 32.0) / 18, 0, 1);
-      tmpColor.copy(cSnowBlue).lerp(cSnow, snowBlend);
-    } else if (snowW > 0.22 && y > 18.0) {
-      const frost = THREE.MathUtils.clamp((y - 18.0) / 14, 0, 1);
-      tmpColor.copy(cAlpineRock).lerp(cSnowBlue, frost * 0.78);
-    } else if (inPark) {
-      tmpColor.copy(cPark);
-    } else if (inUrban || inPortApron) {
-      tmpColor.copy(cUrban);
-    } else if (farmW > 0.35) {
-      // Fertile Fazenda Vale Verde pasture & tilled plantation beds
-      const inCropPlot =
-        x > FARM_REGION.x - 10 &&
-        x < FARM_REGION.x + 125 &&
-        z > FARM_REGION.z - 90 &&
-        z < FARM_REGION.z + 90;
-      tmpColor.copy(inCropPlot ? cFarmSoil : cFarmPasture);
-      if (farmW < 0.75) {
-        tmpColor.lerp(cForestHill, 1 - (farmW - 0.35) / 0.4);
-      }
-    } else if (desertW > 0.22) {
-      // Arid orange/ochre sand dunes & reddish sandstone canyon mesas
-      const mesaFactor = THREE.MathUtils.clamp((y - 22.0) / 12.0, 0, 1);
-      const duneTint = 0.5 + 0.5 * Math.sin(x * 0.018 + z * 0.012);
-      tmpColor.copy(cDesertSand).lerp(cDesertOchre, duneTint * 0.65);
-      if (mesaFactor > 0.05) {
-        const isMesaCap = y > 32.0;
-        tmpColor.lerp(isMesaCap ? cMesaTop : cMesaRed, mesaFactor * 0.88);
-      }
-      if (desertW < 0.65) {
-        tmpColor.lerp(cMeadow, 1 - (desertW - 0.22) / 0.43);
-      }
-    } else if (forestW > 0.2) {
-      // Dense eastern forest rich dark green over rolling hills & ridges
-      const hillShade = THREE.MathUtils.clamp((y - 10) / 34, 0, 1);
-      tmpColor.copy(cForestHill).lerp(cForestDeep, hillShade * 0.78 + 0.18);
-      if (y > 46) tmpColor.lerp(cCliffRock, 0.26);
-    } else if (y > 32) {
-      tmpColor.copy(cCliffRock).lerp(cForestHill, 0.35);
-    } else if (y > 12) {
-      tmpColor.copy(cForestHill);
-    } else {
-      tmpColor.copy(cMeadow);
-    }
-
-    const jitter = Math.sin(x * 0.08) * Math.cos(z * 0.09) * 0.026;
-    colors[i * 3] = THREE.MathUtils.clamp(tmpColor.r + jitter, 0, 1);
-    colors[i * 3 + 1] = THREE.MathUtils.clamp(tmpColor.g + jitter, 0, 1);
-    colors[i * 3 + 2] = THREE.MathUtils.clamp(tmpColor.b + jitter, 0, 1);
-  }
-
-  terrainGeo.setAttribute('color', new THREE.BufferAttribute(colors, 3));
-  terrainGeo.computeVertexNormals();
+  // Procedural 512x512 seamless Amazonian rainforest floor texture (humid dark earth, moss, fallen dry leaves & roots)
+  const amazonFloorTex = trackTex(createAmazonFloorTexture(maxAnisotropy));
 
   const terrainMat = trackMat(
     new THREE.MeshLambertMaterial({
@@ -388,27 +285,304 @@ export function buildCoastalIslandWorld(
       flatShading: true,
     })
   );
-  const terrainMesh = new THREE.Mesh(terrainGeo, terrainMat);
-  terrainMesh.receiveShadow = true;
-  root.add(terrainMesh);
+  terrainMat.onBeforeCompile = (shader) => {
+    shader.uniforms.uAmazonFloorMap = { value: amazonFloorTex };
+    shader.vertexShader = shader.vertexShader
+      .replace(
+        '#include <common>',
+        `#include <common>
+        attribute float aForestMask;
+        varying float vForestMask;
+        varying vec2 vWorldXZ;`
+      )
+      .replace(
+        '#include <begin_vertex>',
+        `#include <begin_vertex>
+        vForestMask = aForestMask;
+        vec4 amazonWp = modelMatrix * vec4(transformed, 1.0);
+        vWorldXZ = amazonWp.xz;`
+      );
+    shader.fragmentShader = shader.fragmentShader
+      .replace(
+        '#include <common>',
+        `#include <common>
+        uniform sampler2D uAmazonFloorMap;
+        varying float vForestMask;
+        varying vec2 vWorldXZ;`
+      )
+      .replace(
+        '#include <color_fragment>',
+        `#include <color_fragment>
+        if (vForestMask > 0.01) {
+          vec3 floorNear = texture2D(uAmazonFloorMap, vWorldXZ * 0.024).rgb;
+          vec3 floorFar = texture2D(uAmazonFloorMap, vWorldXZ * 0.0056 + vec2(0.37, 0.71)).rgb;
+          vec3 amazonSoil = mix(floorNear, floorFar, 0.40);
+          vec3 shadedSoil = amazonSoil * (0.96 + diffuseColor.rgb * 1.55);
+          diffuseColor.rgb = mix(diffuseColor.rgb, shadedSoil, clamp(vForestMask * 0.90, 0.0, 0.90));
+        }`
+      );
+  };
+  terrainMat.customProgramCacheKey = () => 'continental-terrain-amazon-floor';
 
-  // === 2. STYLIZED ANIMATED SPECULAR OCEAN (Expanded 36000m Infinite Horizon beyond Oil Rigs) + COASTLINE FOAM ===
+  const terrainGrid = 6;
+  const terrainTotalSpan = 14400;
+  const chunkSpan = terrainTotalSpan / terrainGrid; // 2400m per chunk
+  const chunkSegs = 80; // 30m vertex resolution (~22 active land chunks, all frustum-culled)
+  const terrainChunks = new Set<THREE.Object3D>();
+
+  for (let gx = 0; gx < terrainGrid; gx++) {
+    for (let gz = 0; gz < terrainGrid; gz++) {
+      const cx = -terrainTotalSpan * 0.5 + (gx + 0.5) * chunkSpan;
+      const cz = -terrainTotalSpan * 0.5 + (gz + 0.5) * chunkSpan;
+
+      // Fast check: skip chunks completely out in deep ocean
+      const cornerDist = Math.max(0, Math.hypot(cx, cz) - chunkSpan * 0.78);
+      if (cornerDist > 6800) continue;
+
+      const chunkGeo = new THREE.PlaneGeometry(chunkSpan, chunkSpan, chunkSegs, chunkSegs);
+      chunkGeo.rotateX(-Math.PI / 2);
+      const posAttr = chunkGeo.attributes.position as THREE.BufferAttribute;
+      const colors = new Float32Array(posAttr.count * 3);
+      const forestMasks = new Float32Array(posAttr.count);
+      let maxChunkY = -999;
+
+      for (let i = 0; i < posAttr.count; i++) {
+        const x = posAttr.getX(i) + cx;
+        const z = posAttr.getZ(i) + cz;
+        const y = getTerrainHeight(x, z);
+        if (y > maxChunkY) maxChunkY = y;
+        posAttr.setY(i, y);
+
+        const dist = Math.hypot(x, z);
+        const angle = Math.atan2(z, x);
+        const coastR = getIslandCoastRadius(angle);
+        const coastBiome = getCoastBiome(angle);
+        const beachW = getBeachSectorWeight(angle);
+        const snowW = getSnowWeight(x, z);
+        const desertW = getDesertWeight(x, z);
+        const forestW = getForestWeight(x, z);
+        const farmW = getFarmWeight(x, z);
+        const lakeFactor = getLakeDistanceFactor(x, z);
+        const riverSample = getRiverSample(x, z);
+
+        const inPark =
+          x >= PARK_RECT.minX - 2 &&
+          x <= PARK_RECT.maxX + 2 &&
+          z >= PARK_RECT.minZ - 2 &&
+          z <= PARK_RECT.maxZ + 2;
+        const inUrban =
+          x > -1998 &&
+          x < 1158 &&
+          z > -1178 &&
+          z < 1338 &&
+          y > 2.2 &&
+          y < 4.4;
+        const inPortApron =
+          x > PORT_QUAY_POS.x - 45 &&
+          x < URBAN_BOUNDS.minX + 80 &&
+          Math.abs(z - PORT_QUAY_POS.z) < 420 &&
+          y > 1.8 &&
+          y < 5.0;
+
+        const nearCoast = dist > coastR - 140;
+        const riverMouthFade = THREE.MathUtils.smoothstep(riverSample.waterY, 0.35, 2.2);
+
+        if (lakeFactor < 1.0 && y < LAKE_WATER_LEVEL + 0.5) {
+          tmpColor.copy(cBed);
+        } else if (riverSample.inside && y < riverSample.waterY + 0.8) {
+          tmpColor.copy(cRiverBank).lerp(cBed, 0.55);
+          if (riverMouthFade < 0.99) tmpColor.lerp(cBeachSand, (1 - riverMouthFade) * 0.7);
+        } else if (riverSample.dist < riverSample.halfWidth * 1.65 && y < riverSample.waterY + 2.8) {
+          const bankT = THREE.MathUtils.clamp((y - riverSample.waterY) / 2.8, 0, 1);
+          tmpColor.copy(cRiverBank).lerp(cForestDeep, bankT * 0.72 * riverMouthFade);
+          if (riverMouthFade < 0.99) tmpColor.lerp(cBeachSand, 1 - riverMouthFade);
+        } else if (beachW > 0.04 && dist > coastR - 720 && y < 12.5) {
+          if (y < 0.4) {
+            const subDepth = THREE.MathUtils.clamp(-y / 14.0, 0, 1);
+            tmpColor.copy(cBeachSand).multiplyScalar(0.92).lerp(cBed, subDepth * 0.78);
+          } else {
+            const inlandGreen = THREE.MathUtils.smoothstep(y, 6.2, 12.2) * (1 - beachW * 0.45);
+            tmpColor.copy(cBeachSand).lerp(cMeadow, inlandGreen);
+          }
+        } else if (y < -0.3) {
+          tmpColor.copy(cBed);
+        } else if (nearCoast && coastBiome === 'port') {
+          tmpColor.copy(cSeawallSlate);
+        } else if (nearCoast && coastBiome === 'snow') {
+          tmpColor.copy(y > 24 ? cSnowBlue : cAlpineRock);
+        } else if (nearCoast && coastBiome === 'desert') {
+          tmpColor.copy(cMesaRed).lerp(cDesertOchre, 0.35);
+        } else if (nearCoast && coastBiome === 'forest') {
+          tmpColor.copy(y > 16 ? cBeachSand.clone().lerp(cCliffRock, 0.6) : cBeachSand);
+        } else if (snowW > 0.2 && y > 18.0) {
+          // Vast snowy plains + steep rocky alpine ridges + bright snow-capped high peaks (200m–342m)
+          if (y > 215) {
+            const capBlend = THREE.MathUtils.clamp((y - 215) / 55, 0, 1);
+            tmpColor.copy(cSnowBlue).lerp(cSnow, 0.45 + capBlend * 0.55);
+          } else if (y > 115) {
+            const rockBand = Math.sin(x * 0.015 + z * 0.013) * 0.5 + 0.5;
+            tmpColor.copy(cSnow).lerp(cAlpineRock, rockBand * 0.42);
+          } else {
+            const snowPlainMix = THREE.MathUtils.clamp((y - 18.0) / 14.0, 0, 1);
+            tmpColor.copy(cSnowBlue).lerp(cSnow, 0.35 + snowPlainMix * 0.65);
+          }
+        } else if (inPark) {
+          tmpColor.copy(cPark);
+        } else if (inUrban || inPortApron) {
+          tmpColor.copy(cUrban);
+        } else if (farmW > 0.32) {
+          const inCropPlot =
+            x > FARM_REGION.x - 160 &&
+            x < FARM_REGION.x + 220 &&
+            z > FARM_REGION.z - 160 &&
+            z < FARM_REGION.z + 160;
+          tmpColor.copy(inCropPlot ? cFarmSoil : cFarmPasture);
+          if (farmW < 0.75) {
+            tmpColor.lerp(cForestHill, 1 - (farmW - 0.32) / 0.43);
+          }
+        } else if (desertW > 0.2) {
+          const mesaFactor = THREE.MathUtils.clamp((y - 36.0) / 26.0, 0, 1);
+          const duneTint = 0.5 + 0.5 * Math.sin(x * 0.009 + z * 0.006);
+          tmpColor.copy(cDesertSand).lerp(cDesertOchre, duneTint * 0.65);
+          if (mesaFactor > 0.05) {
+            const isMesaCap = y > 68.0;
+            tmpColor.lerp(isMesaCap ? cMesaTop : cMesaRed, mesaFactor * 0.9);
+          }
+          if (desertW < 0.6) {
+            tmpColor.lerp(cMeadow, 1 - (desertW - 0.2) / 0.4);
+          }
+        } else if (forestW > 0.18) {
+          // Lush Amazonian plains & forested hills up to 160m (textured with humid earth/moss/leaves)
+          const hillShade = THREE.MathUtils.clamp((y - 12) / 95, 0, 1);
+          tmpColor.copy(cForestHill).lerp(cForestDeep, hillShade * 0.68 + 0.18);
+          if (y > 130) tmpColor.lerp(cCliffRock, 0.22);
+          const fMask = THREE.MathUtils.smoothstep(forestW, 0.18, 0.48) * (1 - THREE.MathUtils.smoothstep(y, 132, 165) * 0.45);
+          forestMasks[i] = fMask;
+        } else if (y > 68) {
+          tmpColor.copy(cCliffRock).lerp(cForestHill, 0.38);
+        } else if (y > 14) {
+          tmpColor.copy(cForestHill);
+          if (forestW > 0.08 && !inUrban && !inPark && snowW < 0.15 && desertW < 0.15) {
+            forestMasks[i] = THREE.MathUtils.smoothstep(forestW, 0.08, 0.25) * 0.55;
+          }
+        } else if (y < 2.2 && dist > coastR - 260) {
+          tmpColor.copy(cBeachSand);
+        } else {
+          tmpColor.copy(cMeadow);
+        }
+
+        // Also blend organic muddy-moss floor gently onto humid INLAND Amazonian riverbanks
+        if (
+          riverSample.carveFactor > 0.18 &&
+          y >= riverSample.waterY + 0.45 &&
+          y < riverSample.waterY + 4.8 &&
+          forestW > 0.12 &&
+          dist < coastR - 220
+        ) {
+          forestMasks[i] = Math.max(forestMasks[i], 0.68 * riverMouthFade);
+        }
+
+        // Global coastal beach-sand shield: prevent ANY green biome/triangle from reaching the shoreline or sea!
+        if (!inPortApron && !inUrban && lakeFactor > 1.08 && (!riverSample.inRiver || riverSample.waterY < 1.2)) {
+          if (y < 1.2) {
+            const subDepth = THREE.MathUtils.clamp((-y - 0.1) / 13.0, 0, 1);
+            tmpColor.copy(cBeachSand).lerp(cBed, subDepth * 0.85);
+          } else if (dist > coastR - 260 && y < 7.2 && !(coastBiome === 'snow' && y > 6.5)) {
+            const shoreElevT = THREE.MathUtils.smoothstep(y, 3.6, 7.2);
+            const shoreDistT = THREE.MathUtils.smoothstep(coastR - dist, 120, 260);
+            const inlandT = Math.max(shoreElevT, shoreDistT * THREE.MathUtils.smoothstep(y, 2.0, 5.2));
+            const sandWeight = 1 - inlandT;
+            if (sandWeight > 0.001) {
+              tmpColor.lerp(cBeachSand, sandWeight);
+            }
+          }
+        }
+
+        // Keep coastal strip, beach sand & ocean seabed 100% free of forest floor moss
+        if (y < 4.8 || dist > coastR - 210 || (beachW > 0.04 && y < 9.5)) {
+          forestMasks[i] = 0;
+        }
+
+        const jitter = Math.sin(x * 0.05) * Math.cos(z * 0.055) * 0.024;
+        colors[i * 3] = THREE.MathUtils.clamp(tmpColor.r + jitter, 0, 1);
+        colors[i * 3 + 1] = THREE.MathUtils.clamp(tmpColor.g + jitter, 0, 1);
+        colors[i * 3 + 2] = THREE.MathUtils.clamp(tmpColor.b + jitter, 0, 1);
+      }
+
+      if (maxChunkY < -2.5) {
+        chunkGeo.dispose();
+        continue;
+      }
+
+      chunkGeo.setAttribute('color', new THREE.BufferAttribute(colors, 3));
+      chunkGeo.setAttribute('aForestMask', new THREE.BufferAttribute(forestMasks, 1));
+      chunkGeo.computeVertexNormals();
+      chunkGeo.computeBoundingBox();
+      chunkGeo.computeBoundingSphere();
+      trackGeo(chunkGeo);
+
+      const chunkMesh = new THREE.Mesh(chunkGeo, terrainMat);
+      chunkMesh.position.set(cx, 0, cz);
+      chunkMesh.receiveShadow = true;
+      chunkMesh.castShadow = false;
+      chunkMesh.frustumCulled = true;
+      root.add(chunkMesh);
+      terrainChunks.add(chunkMesh);
+      raycastTargets.push(chunkMesh);
+    }
+  }
+
+  // === 2. LIGHTWEIGHT INFINITE WORLD-LOCKED DEPTH-GRADED OCEAN (1 Draw Call, Follows Player X/Z) ===
+  // Bake lightweight 384x384 bathymetry/shore lookup texture once (~37.5m/texel, bilinear filtered)
+  const coastTexSize = 384;
+  const coastTexBytes = new Uint8Array(coastTexSize * coastTexSize * 4);
+  for (let tz = 0; tz < coastTexSize; tz++) {
+    const wz = ((tz + 0.5) / coastTexSize - 0.5) * terrainTotalSpan;
+    for (let tx = 0; tx < coastTexSize; tx++) {
+      const wx = ((tx + 0.5) / coastTexSize - 0.5) * terrainTotalSpan;
+      const th = getTerrainHeight(wx, wz);
+      const bw = getBeachSectorWeight(Math.atan2(wz, wx));
+      const idx = (tz * coastTexSize + tx) * 4;
+      coastTexBytes[idx] = Math.round(THREE.MathUtils.clamp((th + 16.0) / 32.0, 0, 1) * 255);
+      coastTexBytes[idx + 1] = Math.round(THREE.MathUtils.clamp(bw, 0, 1) * 255);
+      coastTexBytes[idx + 2] = 255;
+      coastTexBytes[idx + 3] = 255;
+    }
+  }
+  const coastDataTex = trackTex(
+    new THREE.DataTexture(coastTexBytes, coastTexSize, coastTexSize, THREE.RGBAFormat)
+  );
+  coastDataTex.colorSpace = THREE.NoColorSpace;
+  coastDataTex.magFilter = THREE.LinearFilter;
+  coastDataTex.minFilter = THREE.LinearFilter;
+  coastDataTex.wrapS = THREE.ClampToEdgeWrapping;
+  coastDataTex.wrapT = THREE.ClampToEdgeWrapping;
+  coastDataTex.generateMipmaps = false;
+  coastDataTex.needsUpdate = true;
+
   const oceanUniforms = {
     uTime: { value: 0 },
     uWaveAmp: { value: 1.0 },
     uSunDir: { value: new THREE.Vector3(0.5, 0.72, 0.48).normalize() },
     uSunGlintStrength: { value: 1.0 },
     uSunGlintColor: { value: new THREE.Color(0xfff5e0) },
+    uCoastDataTex: { value: coastDataTex },
+    uOceanMapSpan: { value: terrainTotalSpan },
   };
-  const oceanGeo = trackGeo(new THREE.PlaneGeometry(36000, 36000, 192, 192));
+  const oceanSpan = 52000;
+  const oceanSegs = 184;
+  const oceanSnap = oceanSpan / oceanSegs;
+  const oceanGeo = trackGeo(new THREE.PlaneGeometry(oceanSpan, oceanSpan, oceanSegs, oceanSegs));
   oceanGeo.rotateX(-Math.PI / 2);
 
   const oceanMat = trackMat(
     new THREE.MeshStandardMaterial({
-      color: 0x0b96cf,
+      color: 0x0b8ec9,
       roughness: 0.08,
-      metalness: 0.22,
-      flatShading: true,
+      metalness: 0.20,
+      flatShading: false,
+      transparent: true,
+      depthWrite: true,
     })
   );
   oceanMat.onBeforeCompile = (shader) => {
@@ -417,22 +591,31 @@ export function buildCoastalIslandWorld(
     shader.uniforms.uSunDir = oceanUniforms.uSunDir;
     shader.uniforms.uSunGlintStrength = oceanUniforms.uSunGlintStrength;
     shader.uniforms.uSunGlintColor = oceanUniforms.uSunGlintColor;
+    shader.uniforms.uCoastDataTex = oceanUniforms.uCoastDataTex;
+    shader.uniforms.uOceanMapSpan = oceanUniforms.uOceanMapSpan;
     shader.vertexShader = shader.vertexShader.replace(
       '#include <common>',
       `#include <common>
       uniform float uTime;
       uniform float uWaveAmp;
+      uniform sampler2D uCoastDataTex;
+      uniform float uOceanMapSpan;
       varying vec3 vOceanWorldPos;`
     );
     shader.vertexShader = shader.vertexShader.replace(
       '#include <begin_vertex>',
       `#include <begin_vertex>
+      vec3 wPos0 = (modelMatrix * vec4(position, 1.0)).xyz;
+      vec2 coastUV0 = wPos0.xz / uOceanMapSpan + 0.5;
+      float inBounds0 = step(0.002, coastUV0.x) * step(coastUV0.x, 0.998) * step(0.002, coastUV0.y) * step(coastUV0.y, 0.998);
+      float terrainY0 = mix(-16.0, texture2D(uCoastDataTex, clamp(coastUV0, 0.001, 0.999)).r * 32.0 - 16.0, inBounds0);
+      float shoreDamp = smoothstep(2.2, 11.0, max(0.0, -terrainY0));
       float waveSpeed = 1.0 + (uWaveAmp - 1.0) * 0.85;
       float t = uTime * waveSpeed;
-      float w1 = sin(position.x * 0.022 + t * 1.25) * cos(position.z * 0.019 + t * 0.95);
-      float w2 = sin((position.x - position.z) * 0.015 - t * 0.92);
-      float w3 = cos((position.x + position.z) * 0.038 + t * 1.85) * 0.44;
-      transformed.y += (w1 * 0.52 + w2 * 0.34 + w3 * 0.24) * uWaveAmp;
+      float w1 = sin(wPos0.x * 0.022 + t * 1.25) * cos(wPos0.z * 0.019 + t * 0.95);
+      float w2 = sin((wPos0.x - wPos0.z) * 0.015 - t * 0.92);
+      float w3 = cos((wPos0.x + wPos0.z) * 0.038 + t * 1.85) * 0.44;
+      transformed.y += (w1 * 0.48 + w2 * 0.32 + w3 * 0.22) * uWaveAmp * shoreDamp + 0.04 * (1.0 - shoreDamp) * step(terrainY0, 0.15);
       vOceanWorldPos = (modelMatrix * vec4(transformed, 1.0)).xyz;`
     );
     shader.fragmentShader = shader.fragmentShader.replace(
@@ -442,11 +625,46 @@ export function buildCoastalIslandWorld(
       uniform vec3 uSunDir;
       uniform float uSunGlintStrength;
       uniform vec3 uSunGlintColor;
+      uniform sampler2D uCoastDataTex;
+      uniform float uOceanMapSpan;
       varying vec3 vOceanWorldPos;`
+    );
+    shader.fragmentShader = shader.fragmentShader.replace(
+      '#include <color_fragment>',
+      `#include <color_fragment>
+      vec2 coastUV = vOceanWorldPos.xz / uOceanMapSpan + 0.5;
+      float inBounds = step(0.002, coastUV.x) * step(coastUV.x, 0.998) * step(0.002, coastUV.y) * step(coastUV.y, 0.998);
+      vec4 coastInfo = texture2D(uCoastDataTex, clamp(coastUV, 0.001, 0.999));
+      float terrainY = mix(-16.0, coastInfo.r * 32.0 - 16.0, inBounds);
+      float beachW = coastInfo.g * inBounds;
+      float waterDepth = max(0.0, -terrainY);
+      float shoreAlpha = smoothstep(0.02, 0.52, -terrainY);
+      if (shoreAlpha <= 0.004) discard;
+
+      // Smooth continuous turquoise-to-deep-blue bathymetric gradient (zero green stripes!)
+      float shallowTurquoise = 1.0 - smoothstep(0.15, 5.8, waterDepth);
+      float coastalAzure = 1.0 - smoothstep(3.2, 13.5, waterDepth);
+      vec3 deepOceanCol = diffuseColor.rgb * vec3(0.62, 0.82, 1.08);
+      vec3 midAzureCol = diffuseColor.rgb * vec3(0.92, 1.12, 1.16);
+      vec3 shallowCrystalCol = diffuseColor.rgb * vec3(1.06, 1.32, 1.42) + vec3(0.03, 0.12, 0.16) * clamp(diffuseColor.b * 1.4, 0.0, 1.0);
+      vec3 oceanGrad = mix(deepOceanCol, midAzureCol, coastalAzure);
+      oceanGrad = mix(oceanGrad, shallowCrystalCol, shallowTurquoise * (0.45 + beachW * 0.55));
+
+      // Organic animated shoreline surf lapping gently at the water edge
+      float surfWave = 0.5 + 0.5 * sin(vOceanWorldPos.x * 0.045 + vOceanWorldPos.z * 0.038 - uTime * 2.1);
+      float surfBand = smoothstep(0.02, 0.18, waterDepth) * (1.0 - smoothstep(0.22, 0.72 + surfWave * 0.35, waterDepth));
+      float surfStrength = surfBand * (0.24 + beachW * 0.42) * (0.65 + 0.35 * surfWave);
+      vec3 foamTint = mix(diffuseColor.rgb * 1.35 + vec3(0.25), vec3(0.88, 0.97, 1.0), 0.72);
+      diffuseColor.rgb = mix(oceanGrad, foamTint, clamp(surfStrength, 0.0, 0.72));
+      diffuseColor.a = shoreAlpha;`
     );
     shader.fragmentShader = shader.fragmentShader.replace(
       '#include <opaque_fragment>',
       `if (uSunGlintStrength > 0.01) {
+        vec2 cUVg = vOceanWorldPos.xz / uOceanMapSpan + 0.5;
+        float inBg = step(0.002, cUVg.x) * step(cUVg.x, 0.998) * step(0.002, cUVg.y) * step(cUVg.y, 0.998);
+        float tYg = mix(-16.0, texture2D(uCoastDataTex, clamp(cUVg, 0.001, 0.999)).r * 32.0 - 16.0, inBg);
+        float glintMask = smoothstep(0.05, 1.4, max(0.0, -tYg));
         vec3 viewDirW = normalize(cameraPosition - vOceanWorldPos);
         float nx = cos(vOceanWorldPos.x * 0.13 + uTime * 1.85) * 0.095 + sin((vOceanWorldPos.x - vOceanWorldPos.z) * 0.26 - uTime * 2.35) * 0.06;
         float nz = sin(vOceanWorldPos.z * 0.15 - uTime * 1.6) * 0.095 + cos((vOceanWorldPos.x + vOceanWorldPos.z) * 0.22 + uTime * 2.05) * 0.06;
@@ -458,48 +676,21 @@ export function buildCoastalIslandWorld(
         float tightGlint = pow(ndh, 175.0) * 2.4;
         float broadGlint = pow(ndh, 26.0) * 0.36;
         float shimmer = 0.72 + 0.28 * sin(vOceanWorldPos.x * 0.34 + vOceanWorldPos.z * 0.28 + uTime * 4.1);
-        outgoingLight += uSunGlintColor * (tightGlint * shimmer + broadGlint) * (0.48 + fresnel * 0.85) * uSunGlintStrength;
+        outgoingLight += uSunGlintColor * (tightGlint * shimmer + broadGlint) * (0.48 + fresnel * 0.85) * uSunGlintStrength * glintMask;
       }
       #include <opaque_fragment>`
     );
   };
+  oceanMat.customProgramCacheKey = () => 'continental-ocean-depth-v2';
 
   const oceanMesh = new THREE.Mesh(oceanGeo, oceanMat);
   oceanMesh.position.y = OCEAN_LEVEL;
+  oceanMesh.renderOrder = -1;
   oceanMesh.receiveShadow = true;
+  oceanMesh.frustumCulled = false;
   root.add(oceanMesh);
 
-  // Subtle animated white coastal surf foam ribbon (wider surf on Costa do Sol beach, tighter on rocky cliffs)
-  const coastFoamSegs = 280;
-  const coastFoamPositions = new Float32Array((coastFoamSegs + 1) * 2 * 3);
-  const coastFoamIndices: number[] = [];
-  for (let i = 0; i <= coastFoamSegs; i++) {
-    const theta = -Math.PI + (i / coastFoamSegs) * Math.PI * 2;
-    const baseR = getIslandCoastRadius(theta);
-    const bw = getBeachSectorWeight(theta);
-    const cosT = Math.cos(theta);
-    const sinT = Math.sin(theta);
-    const rInner = baseR - (3.5 + bw * 5.5);
-    const rOuter = baseR + (4.5 + bw * 4.5);
-
-    const v0 = i * 2;
-    const v1 = v0 + 1;
-    coastFoamPositions[v0 * 3] = cosT * rInner;
-    coastFoamPositions[v0 * 3 + 1] = 0;
-    coastFoamPositions[v0 * 3 + 2] = sinT * rInner;
-    coastFoamPositions[v1 * 3] = cosT * rOuter;
-    coastFoamPositions[v1 * 3 + 1] = 0;
-    coastFoamPositions[v1 * 3 + 2] = sinT * rOuter;
-
-    if (i < coastFoamSegs) {
-      coastFoamIndices.push(v0, v1, v0 + 2, v1, v1 + 2, v0 + 2);
-    }
-  }
-  const coastFoamGeo = trackGeo(new THREE.BufferGeometry());
-  coastFoamGeo.setAttribute('position', new THREE.BufferAttribute(coastFoamPositions, 3));
-  coastFoamGeo.setIndex(coastFoamIndices);
-  coastFoamGeo.computeVertexNormals();
-
+  // Material reused for interior reservoir lake foam ring
   const shorelineFoamMat = trackMat(
     new THREE.MeshBasicMaterial({
       color: 0xe6f7ff,
@@ -509,9 +700,6 @@ export function buildCoastalIslandWorld(
       side: THREE.DoubleSide,
     })
   );
-  const coastFoamMesh = new THREE.Mesh(coastFoamGeo, shorelineFoamMat);
-  coastFoamMesh.position.y = OCEAN_LEVEL + 0.2;
-  root.add(coastFoamMesh);
 
   // === 3. ANIMATED INTERIOR RESERVOIR LAKE (Eastern Forest Highlands, 360° Closed Basin) ===
   const lakeRings = 9;
@@ -645,14 +833,17 @@ export function buildCoastalIslandWorld(
   lakeFoamMesh.position.set(LAKE_CENTER_X, LAKE_WATER_LEVEL + 0.08, LAKE_CENTER_Z);
   root.add(lakeFoamMesh);
 
-  // === 3A. TWO SINUOUS ANIMATED FOREST RIVERS (Usable for Bambi Bucket & Firekite Water Scooping!) ===
+  // === 3A. TWO LIVING SINUOUS AMAZONIAN RIVERS + WET HUMUS/MOSS BANK SKIRTS ===
+  const riverReflectUniform = { value: 1.0 };
   const riverMat = trackMat(
     new THREE.MeshStandardMaterial({
-      color: 0x16a8bf,
-      roughness: 0.08,
-      metalness: 0.22,
+      color: 0x1b4736,
+      roughness: 0.11,
+      metalness: 0.15,
       flatShading: false,
       side: THREE.DoubleSide,
+      transparent: true,
+      depthWrite: true,
     })
   );
   riverMat.onBeforeCompile = (shader) => {
@@ -660,14 +851,17 @@ export function buildCoastalIslandWorld(
     shader.uniforms.uSunDir = oceanUniforms.uSunDir;
     shader.uniforms.uSunGlintStrength = oceanUniforms.uSunGlintStrength;
     shader.uniforms.uSunGlintColor = oceanUniforms.uSunGlintColor;
+    shader.uniforms.uRiverReflect = riverReflectUniform;
     shader.vertexShader = shader.vertexShader.replace(
       '#include <common>',
       `#include <common>
-      varying vec3 vRiverWorldPos;`
+      varying vec3 vRiverWorldPos;
+      varying vec2 vRiverUV;`
     );
     shader.vertexShader = shader.vertexShader.replace(
       '#include <begin_vertex>',
       `#include <begin_vertex>
+      vRiverUV = uv;
       vRiverWorldPos = (modelMatrix * vec4(transformed, 1.0)).xyz;`
     );
     shader.fragmentShader = shader.fragmentShader.replace(
@@ -677,69 +871,225 @@ export function buildCoastalIslandWorld(
       uniform vec3 uSunDir;
       uniform float uSunGlintStrength;
       uniform vec3 uSunGlintColor;
-      varying vec3 vRiverWorldPos;`
+      uniform float uRiverReflect;
+      varying vec3 vRiverWorldPos;
+      varying vec2 vRiverUV;`
+    );
+    shader.fragmentShader = shader.fragmentShader.replace(
+      '#include <color_fragment>',
+      `#include <color_fragment>
+      float bankDist = abs(vRiverUV.x);
+      float shallowEdge = smoothstep(0.42, 0.96, bankDist);
+      float flowPattern = sin(vRiverUV.y * 0.065 - uTime * 2.1 + vRiverUV.x * 2.5) * 0.5 + 0.5;
+      float eddyPattern = cos(vRiverUV.y * 0.14 - uTime * 3.1 - vRiverUV.x * 4.2) * 0.5 + 0.5;
+      vec3 deepChannelCol = diffuseColor.rgb * (0.82 + 0.14 * flowPattern);
+      vec3 bankShallowCol = diffuseColor.rgb * vec3(1.22, 1.08, 0.72);
+      diffuseColor.rgb = mix(deepChannelCol, bankShallowCol, shallowEdge * 0.62);
+      diffuseColor.rgb *= (0.94 + 0.10 * eddyPattern);
+      float estuaryFade = smoothstep(-0.02, 0.28, vRiverWorldPos.y);
+      diffuseColor.a = (1.0 - smoothstep(0.84, 1.0, bankDist)) * estuaryFade;`
     );
     shader.fragmentShader = shader.fragmentShader.replace(
       '#include <opaque_fragment>',
-      `if (uSunGlintStrength > 0.01) {
+      `{
         vec3 viewDirW = normalize(cameraPosition - vRiverWorldPos);
-        float flow = uTime * 2.8;
-        float nx = cos(vRiverWorldPos.x * 0.24 - flow) * 0.085 + sin(vRiverWorldPos.z * 0.31 + flow * 0.8) * 0.05;
-        float nz = sin(vRiverWorldPos.z * 0.24 - flow) * 0.085;
+        float flow = uTime * 3.8;
+        float ripplePhase = vRiverUV.y * 0.24 - flow;
+        float nx = cos(ripplePhase + vRiverUV.x * 3.6) * 0.075 + sin(vRiverWorldPos.x * 0.26 - flow * 0.7) * 0.045;
+        float nz = sin(ripplePhase * 1.15 - vRiverUV.x * 2.9) * 0.075 + cos(vRiverWorldPos.z * 0.24 - flow * 0.65) * 0.045;
         vec3 waveN = normalize(vec3(nx, 1.0, nz));
-        vec3 halfV = normalize(normalize(uSunDir) + viewDirW);
-        float ndh = max(dot(waveN, halfV), 0.0);
-        outgoingLight += uSunGlintColor * (pow(ndh, 145.0) * 1.9 + pow(ndh, 24.0) * 0.24) * uSunGlintStrength;
+        float fresnel = pow(1.0 - max(dot(waveN, viewDirW), 0.0), 3.2);
+        float edgeMask = smoothstep(0.35, 0.95, abs(vRiverUV.x));
+        vec3 skyCanopyTint = mix(vec3(0.11, 0.24, 0.30), vec3(0.06, 0.19, 0.07), edgeMask);
+        outgoingLight = mix(outgoingLight, skyCanopyTint, clamp(fresnel * 0.58 * uRiverReflect, 0.0, 0.48));
+        if (uSunGlintStrength > 0.01) {
+          vec3 halfV = normalize(normalize(uSunDir) + viewDirW);
+          float ndh = max(dot(waveN, halfV), 0.0);
+          float bankFade = 1.0 - smoothstep(0.72, 0.98, abs(vRiverUV.x));
+          outgoingLight += uSunGlintColor * (pow(ndh, 130.0) * 1.65 + pow(ndh, 22.0) * 0.22) * uSunGlintStrength * bankFade;
+        }
       }
       #include <opaque_fragment>`
     );
   };
+  riverMat.customProgramCacheKey = () => 'amazon-living-river-v1';
 
   const mergedRiverGeos: THREE.BufferGeometry[] = [];
+  const mergedRiverBankGeos: THREE.BufferGeometry[] = [];
+  const bankMudColor = new THREE.Color(0x2d2217);
+  const bankMossColor = new THREE.Color(0x2a4820);
+
   for (const river of FOREST_RIVERS) {
-    const pts = river.points;
-    const halfW = river.width * 0.64; // slightly wider than carved bed so water tucks seamlessly into banks
-    const rPos = new Float32Array(pts.length * 2 * 3);
+    // Subdivide points smoothly (~22m spacing) so meanders and banks flow naturally
+    const densePts: Array<{ x: number; z: number; waterY: number }> = [];
+    for (let i = 0; i < river.points.length - 1; i++) {
+      const a = river.points[i];
+      const b = river.points[i + 1];
+      const segLen = Math.hypot(b.x - a.x, b.z - a.z);
+      const sub = Math.max(1, Math.ceil(segLen / 22));
+      for (let s = 0; s < sub; s++) {
+        const t = s / sub;
+        densePts.push({
+          x: a.x + (b.x - a.x) * t,
+          z: a.z + (b.z - a.z) * t,
+          waterY: a.waterY + (b.waterY - a.waterY) * t,
+        });
+      }
+    }
+    densePts.push(river.points[river.points.length - 1]);
+
+    const baseHalfW = river.width * 0.56;
+    const rPos = new Float32Array(densePts.length * 2 * 3);
+    const rUV = new Float32Array(densePts.length * 2 * 2);
     const rIndices: number[] = [];
 
-    for (let i = 0; i < pts.length; i++) {
-      const prev = pts[Math.max(0, i - 1)];
-      const next = pts[Math.min(pts.length - 1, i + 1)];
+    // Riverbank transition skirt (3 verts per side per step: under-water bed -> bank lip -> outer terrain blend)
+    const bPos = new Float32Array(densePts.length * 6 * 3);
+    const bCol = new Float32Array(densePts.length * 6 * 3);
+    const bIndices: number[] = [];
+
+    let cumLen = 0;
+    for (let i = 0; i < densePts.length; i++) {
+      if (i > 0) {
+        cumLen += Math.hypot(densePts[i].x - densePts[i - 1].x, densePts[i].z - densePts[i - 1].z);
+      }
+      const prev = densePts[Math.max(0, i - 1)];
+      const next = densePts[Math.min(densePts.length - 1, i + 1)];
       let tx = next.x - prev.x;
       let tz = next.z - prev.z;
       const tLen = Math.hypot(tx, tz) || 1;
       tx /= tLen;
       tz /= tLen;
-      // Perpendicular normal in XZ plane
       const nx = -tz;
       const nz = tx;
 
+      const prog = i / Math.max(1, densePts.length - 1);
+      const halfW = baseHalfW * (0.90 + 0.10 * Math.sin(cumLen * 0.012) + 0.24 * THREE.MathUtils.smoothstep(prog, 0.72, 1.0));
+
       const v0 = i * 2;
       const v1 = v0 + 1;
-      rPos[v0 * 3] = pts[i].x - nx * halfW;
-      rPos[v0 * 3 + 1] = pts[i].waterY;
-      rPos[v0 * 3 + 2] = pts[i].z - nz * halfW;
-      rPos[v1 * 3] = pts[i].x + nx * halfW;
-      rPos[v1 * 3 + 1] = pts[i].waterY;
-      rPos[v1 * 3 + 2] = pts[i].z + nz * halfW;
+      const lx = densePts[i].x - nx * halfW;
+      const lz = densePts[i].z - nz * halfW;
+      const rx = densePts[i].x + nx * halfW;
+      const rz = densePts[i].z + nz * halfW;
 
-      if (i < pts.length - 1) {
+      rPos[v0 * 3] = lx;
+      rPos[v0 * 3 + 1] = densePts[i].waterY;
+      rPos[v0 * 3 + 2] = lz;
+      rPos[v1 * 3] = rx;
+      rPos[v1 * 3 + 1] = densePts[i].waterY;
+      rPos[v1 * 3 + 2] = rz;
+
+      rUV[v0 * 2] = -1;
+      rUV[v0 * 2 + 1] = cumLen;
+      rUV[v1 * 2] = 1;
+      rUV[v1 * 2 + 1] = cumLen;
+
+      if (i < densePts.length - 1) {
         rIndices.push(v0, v1, v0 + 2, v1, v1 + 2, v0 + 2);
+      }
+
+      // Build left (-1) and right (+1) organic wet mud-to-moss bank skirts
+      for (let side = 0; side < 2; side++) {
+        const sgn = side === 0 ? -1 : 1;
+        const innerR = halfW * 0.78;
+        const lipR = halfW * 1.12;
+        const outerR = halfW * 1.88;
+
+        const ix = densePts[i].x + nx * sgn * innerR;
+        const iz = densePts[i].z + nz * sgn * innerR;
+        const px = densePts[i].x + nx * sgn * lipR;
+        const pz = densePts[i].z + nz * sgn * lipR;
+        const ox = densePts[i].x + nx * sgn * outerR;
+        const oz = densePts[i].z + nz * sgn * outerR;
+
+        const mouthSandT = 1 - THREE.MathUtils.smoothstep(densePts[i].waterY, 0.25, 1.8);
+        const estuarySink = (1 - THREE.MathUtils.smoothstep(densePts[i].waterY, 0.15, 0.85)) * 1.25;
+        const iy = densePts[i].waterY - 2.3;
+        const py = Math.max(densePts[i].waterY + 0.35, getTerrainHeight(px, pz) + 0.10) - estuarySink;
+        const oy = getTerrainHeight(ox, oz) - 0.18 - estuarySink;
+
+        const baseIdx = i * 6 + side * 3;
+        bPos[baseIdx * 3] = ix;
+        bPos[baseIdx * 3 + 1] = iy;
+        bPos[baseIdx * 3 + 2] = iz;
+        bPos[(baseIdx + 1) * 3] = px;
+        bPos[(baseIdx + 1) * 3 + 1] = py;
+        bPos[(baseIdx + 1) * 3 + 2] = pz;
+        bPos[(baseIdx + 2) * 3] = ox;
+        bPos[(baseIdx + 2) * 3 + 1] = oy;
+        bPos[(baseIdx + 2) * 3 + 2] = oz;
+
+        const lipRCol = THREE.MathUtils.lerp(bankMudColor.r, cBeachSand.r, mouthSandT);
+        const lipGCol = THREE.MathUtils.lerp(bankMudColor.g, cBeachSand.g, mouthSandT);
+        const lipBCol = THREE.MathUtils.lerp(bankMudColor.b, cBeachSand.b, mouthSandT);
+        const outRCol = THREE.MathUtils.lerp(bankMossColor.r, cBeachSand.r, mouthSandT);
+        const outGCol = THREE.MathUtils.lerp(bankMossColor.g, cBeachSand.g, mouthSandT);
+        const outBCol = THREE.MathUtils.lerp(bankMossColor.b, cBeachSand.b, mouthSandT);
+
+        bCol[baseIdx * 3] = lipRCol * 0.75;
+        bCol[baseIdx * 3 + 1] = lipGCol * 0.75;
+        bCol[baseIdx * 3 + 2] = lipBCol * 0.75;
+        bCol[(baseIdx + 1) * 3] = lipRCol;
+        bCol[(baseIdx + 1) * 3 + 1] = lipGCol;
+        bCol[(baseIdx + 1) * 3 + 2] = lipBCol;
+        bCol[(baseIdx + 2) * 3] = outRCol;
+        bCol[(baseIdx + 2) * 3 + 1] = outGCol;
+        bCol[(baseIdx + 2) * 3 + 2] = outBCol;
+
+        if (i < densePts.length - 1) {
+          const nextBase = (i + 1) * 6 + side * 3;
+          if (side === 0) {
+            bIndices.push(
+              baseIdx, nextBase, baseIdx + 1,
+              baseIdx + 1, nextBase, nextBase + 1,
+              baseIdx + 1, nextBase + 1, baseIdx + 2,
+              baseIdx + 2, nextBase + 1, nextBase + 2
+            );
+          } else {
+            bIndices.push(
+              baseIdx, baseIdx + 1, nextBase,
+              baseIdx + 1, nextBase + 1, nextBase,
+              baseIdx + 1, baseIdx + 2, nextBase + 1,
+              baseIdx + 2, nextBase + 2, nextBase + 1
+            );
+          }
+        }
       }
     }
     const riverGeo = new THREE.BufferGeometry();
     riverGeo.setAttribute('position', new THREE.BufferAttribute(rPos, 3));
+    riverGeo.setAttribute('uv', new THREE.BufferAttribute(rUV, 2));
     riverGeo.setIndex(rIndices);
     riverGeo.computeVertexNormals();
     mergedRiverGeos.push(riverGeo);
+
+    const bankGeo = new THREE.BufferGeometry();
+    bankGeo.setAttribute('position', new THREE.BufferAttribute(bPos, 3));
+    bankGeo.setAttribute('color', new THREE.BufferAttribute(bCol, 3));
+    bankGeo.setIndex(bIndices);
+    bankGeo.computeVertexNormals();
+    mergedRiverBankGeos.push(bankGeo);
   }
   const allRiversGeo = mergeNormalizedGeos(mergedRiverGeos);
   let riverMesh: THREE.Mesh | null = null;
   if (allRiversGeo) {
     riverMesh = new THREE.Mesh(allRiversGeo, riverMat);
+    riverMesh.renderOrder = -1;
     riverMesh.receiveShadow = true;
     riverMesh.castShadow = false;
     root.add(riverMesh);
+  }
+  const allRiverBanksGeo = mergeNormalizedGeos(mergedRiverBankGeos, true);
+  let riverBankMesh: THREE.Mesh | null = null;
+  if (allRiverBanksGeo) {
+    const riverBankMat = trackMat(
+      new THREE.MeshLambertMaterial({ color: 0xffffff, vertexColors: true, flatShading: false })
+    );
+    riverBankMesh = new THREE.Mesh(allRiverBanksGeo, riverBankMat);
+    riverBankMesh.receiveShadow = true;
+    riverBankMesh.castShadow = false;
+    root.add(riverBankMesh);
   }
 
   // Shared Architectural Materials (lightweight MeshLambertMaterial for maximum GPU FPS)
@@ -907,14 +1257,14 @@ export function buildCoastalIslandWorld(
     0xeab308
   );
 
-  // Two Large Port Logistics Warehouses (North & South Terminal)
-  for (const wz of [-155, 135]) {
+  // Two Large Port Logistics Warehouses (North & South Terminal, relative to PORT_QUAY_POS)
+  for (const wz of [-145, 145]) {
     pushTransformedGeo(
       portStaticGeos,
       new THREE.BoxGeometry(44, 12.5, 80),
-      -926,
-      3.0 + 6.25,
-      wz,
+      PORT_QUAY_POS.x + 124,
+      PORT_QUAY_POS.dockY + 6.25,
+      PORT_QUAY_POS.z + wz,
       0,
       0,
       0,
@@ -988,21 +1338,21 @@ export function buildCoastalIslandWorld(
     raycastTargets.push(portUnifiedMesh);
   }
 
-  // Instanced Colorful Stacked Shipping Containers on the 2x Port Apron (1 lightweight Lambert draw call)
+  // Instanced Colorful Stacked Shipping Containers on the Port Apron (1 lightweight Lambert draw call)
   const containerGeo = trackGeo(new THREE.BoxGeometry(4.2, 3.2, 11.5));
   const containerInstMat = trackMat(new THREE.MeshLambertMaterial({ color: 0xffffff }));
   const containerPalette = [0x2b6cb0, 0xc53030, 0xd69e2e, 0x2f855a, 0xdd6b20, 0x4a5568, 0x0e7490];
   const containerPlacements: Array<{ x: number; y: number; z: number; color: number }> = [];
   let cIdx = 0;
-  for (const cx of [-994, -985, -976, -967, -958]) {
-    for (let cz = -205; cz <= 185; cz += 17) {
-      if (Math.abs(cz + 20) < 16) continue; // central access lane
+  for (const dx of [26, 35, 44, 53, 62]) {
+    for (let dz = -195; dz <= 195; dz += 17) {
+      if (Math.abs(dz) < 16) continue; // central access lane
       const stackH = 1 + ((cIdx * 3) % 3);
       for (let tier = 0; tier < stackH; tier++) {
         containerPlacements.push({
-          x: cx,
+          x: PORT_QUAY_POS.x + dx,
           y: PORT_QUAY_POS.dockY + 1.6 + tier * 3.24,
-          z: cz,
+          z: PORT_QUAY_POS.z + dz,
           color: containerPalette[(cIdx + tier) % containerPalette.length],
         });
       }
@@ -1262,16 +1612,40 @@ export function buildCoastalIslandWorld(
   windsock.add(sockCone);
   airbaseGroup.add(windsock);
 
-  // === 5. EXPANDED URBAN ROAD GRID (6x5 Avenues) & CENTRAL PARK (LIGHTWEIGHT LAMBERT) ===
+  // === 5. METROPOLITAN ROAD NETWORK, CROSSWALK INTERSECTIONS, 5 ROUNDABOUTS, RAISED SIDEWALKS & HIGHWAYS ===
   const urbanY = 3.04;
-  const roadMat = trackMat(
-    new THREE.MeshLambertMaterial({
-      color: 0x2b3646,
-      polygonOffset: true,
-      polygonOffsetFactor: -1,
-      polygonOffsetUnits: -1,
-    })
-  );
+  const cityFixedMeshes = new Set<THREE.Object3D>();
+  const cityUnifiedSolidsGeos: THREE.BufferGeometry[] = [];
+  const cityEmissiveGeos: THREE.BufferGeometry[] = [];
+
+  const mainAvenueTex = trackTex(createRoadSurfaceTexture(maxAnisotropy, 'avenue'));
+  const secStreetTex = trackTex(createRoadSurfaceTexture(maxAnisotropy, 'street'));
+  const highwayTex = trackTex(createRoadSurfaceTexture(maxAnisotropy, 'highway'));
+  const intersectionTex = trackTex(createIntersectionTexture(maxAnisotropy));
+  const roundaboutTex = trackTex(createRoundaboutTexture(maxAnisotropy));
+  const sidewalkTex = trackTex(createSidewalkTexture(maxAnisotropy));
+  const parkingLotTex = trackTex(createParkingLotTexture(maxAnisotropy));
+  const boardwalkTex = trackTex(createBoardwalkTexture(maxAnisotropy));
+
+  const makeRoadMat = (tex: THREE.CanvasTexture, offsetFactor = -1) =>
+    trackMat(
+      new THREE.MeshLambertMaterial({
+        map: tex,
+        polygonOffset: true,
+        polygonOffsetFactor: offsetFactor,
+        polygonOffsetUnits: offsetFactor,
+      })
+    );
+
+  const mainAvenueMat = makeRoadMat(mainAvenueTex, -1);
+  const secStreetMat = makeRoadMat(secStreetTex, -1);
+  const highwayMat = makeRoadMat(highwayTex, -1);
+  const intersectionMat = makeRoadMat(intersectionTex, -2);
+  const roundaboutMat = makeRoadMat(roundaboutTex, -2);
+  const sidewalkTopMat = makeRoadMat(sidewalkTex, -1);
+  const parkingLotMat = makeRoadMat(parkingLotTex, -2);
+  const boardwalkMat = makeRoadMat(boardwalkTex, -1);
+
   const stripeMat = trackMat(
     new THREE.MeshBasicMaterial({
       color: 0xfef08a,
@@ -1281,125 +1655,495 @@ export function buildCoastalIslandWorld(
     })
   );
 
-  const isValidUrbanRoadSample = (x: number, z: number, halfW: number): boolean => {
-    if (
-      x < URBAN_BOUNDS.minX + 4 ||
-      x > URBAN_BOUNDS.maxX - 4 ||
-      z < URBAN_BOUNDS.minZ + 4 ||
-      z > URBAN_BOUNDS.maxZ - 4
-    ) {
-      return false;
-    }
-    if (getLakeDistanceFactor(x, z) < 1.52) return false;
-    if (Math.hypot(x - DAM_X, z - DAM_Z) < 42) return false;
-    if (
-      x >= PARK_RECT.minX - 1 &&
-      x <= PARK_RECT.maxX + 1 &&
-      z >= PARK_RECT.minZ - 1 &&
-      z <= PARK_RECT.maxZ + 1
-    ) {
-      return false;
-    }
-
-    const hCenter = getTerrainHeight(x, z);
-    const h1 = getTerrainHeight(x - halfW, z - halfW);
-    const h2 = getTerrainHeight(x + halfW, z - halfW);
-    const h3 = getTerrainHeight(x - halfW, z + halfW);
-    const h4 = getTerrainHeight(x + halfW, z + halfW);
-
-    const minH = Math.min(hCenter, h1, h2, h3, h4);
-    const maxH = Math.max(hCenter, h1, h2, h3, h4);
-
-    if (minH < 2.72 || maxH > 3.32) return false;
-    if (maxH - minH > 0.25) return false;
-    return true;
-  };
-
-  const mergedRoadGeos: THREE.BufferGeometry[] = [];
-  const mergedStripeGeos: THREE.BufferGeometry[] = [];
-
-  const addValidatedRoadAxis = (
+  const makeUVRoadQuad = (
+    cx: number,
+    y: number,
+    cz: number,
+    widthAcross: number,
+    lengthAlong: number,
     axis: 'ns' | 'ew',
-    fixedCoord: number,
-    rangeMin: number,
-    rangeMax: number,
-    yOffset: number
-  ) => {
-    const step = 4;
-    const roadWidth = 11;
-    const halfW = roadWidth * 0.5;
-    let spanStart: number | null = null;
-
-    const flushSpan = (spanEnd: number) => {
-      if (spanStart === null) return;
-      const spanLen = spanEnd - spanStart;
-      if (spanLen >= 10) {
-        const mid = (spanStart + spanEnd) * 0.5;
-        const w = axis === 'ns' ? roadWidth : spanLen;
-        const d = axis === 'ns' ? spanLen : roadWidth;
-        pushTransformedGeo(
-          mergedRoadGeos,
-          new THREE.PlaneGeometry(w, d),
-          axis === 'ns' ? fixedCoord : mid,
-          urbanY + yOffset,
-          axis === 'ns' ? mid : fixedCoord,
-          -Math.PI / 2,
-          0,
-          0
-        );
-
-        const stripeLen = Math.max(2, spanLen - 4);
-        const sw = axis === 'ns' ? 0.45 : stripeLen;
-        const sd = axis === 'ns' ? stripeLen : 0.45;
-        pushTransformedGeo(
-          mergedStripeGeos,
-          new THREE.PlaneGeometry(sw, sd),
-          axis === 'ns' ? fixedCoord : mid,
-          urbanY + yOffset + 0.03,
-          axis === 'ns' ? mid : fixedCoord,
-          -Math.PI / 2,
-          0,
-          0
-        );
-      }
-      spanStart = null;
-    };
-
-    for (let pos = rangeMin; pos <= rangeMax; pos += step) {
-      const sampleX = axis === 'ns' ? fixedCoord : pos;
-      const sampleZ = axis === 'ns' ? pos : fixedCoord;
-      if (isValidUrbanRoadSample(sampleX, sampleZ, halfW)) {
-        if (spanStart === null) spanStart = pos;
-      } else {
-        flushSpan(pos - step);
-      }
+    tileMeters: number
+  ): THREE.BufferGeometry => {
+    const geo = new THREE.PlaneGeometry(widthAcross, lengthAlong);
+    const uv = geo.attributes.uv as THREE.BufferAttribute;
+    const vScale = lengthAlong / tileMeters;
+    for (let i = 0; i < uv.count; i++) {
+      uv.setY(i, uv.getY(i) * vScale);
     }
-    flushSpan(rangeMax);
+    geo.rotateX(-Math.PI / 2);
+    if (axis === 'ew') {
+      geo.rotateY(Math.PI / 2);
+    }
+    geo.translate(cx, y, cz);
+    return geo;
   };
+
+  const mainAvenueGeos: THREE.BufferGeometry[] = [];
+  const secStreetGeos: THREE.BufferGeometry[] = [];
+  const intersectionGeos: THREE.BufferGeometry[] = [];
+  const roundaboutGeos: THREE.BufferGeometry[] = [];
+  const highwayGeos: THREE.BufferGeometry[] = [];
+  const sidewalkTopGeos: THREE.BufferGeometry[] = [];
+  const parkingLotGeos: THREE.BufferGeometry[] = [];
+  const mergedStripeGeos: THREE.BufferGeometry[] = [];
 
   const roadMinX = URBAN_NS_AXES[0] - 8;
   const roadMaxX = URBAN_NS_AXES[URBAN_NS_AXES.length - 1] + 8;
   const roadMinZ = URBAN_EW_AXES[0] - 8;
   const roadMaxZ = URBAN_EW_AXES[URBAN_EW_AXES.length - 1] + 8;
 
-  for (const ax of URBAN_NS_AXES) {
-    addValidatedRoadAxis('ns', ax, roadMinZ, roadMaxZ, 0);
-  }
-  for (const sz of URBAN_EW_AXES) {
-    addValidatedRoadAxis('ew', sz, roadMinX, roadMaxX, 0.01);
+  // Build valid intersection crosswalk pads & traffic signal positions from Single Source of Truth (PAVED_URBAN_GRAPH)
+  const majorSignalNodes: Array<{ x: number; z: number; hwX: number; hwZ: number }> = [];
+  for (const ix of PAVED_URBAN_GRAPH.intersections) {
+    const padGeo = new THREE.PlaneGeometry(ix.padW, ix.padD);
+    padGeo.rotateX(-Math.PI / 2);
+    padGeo.translate(ix.x, ix.surfaceY, ix.z);
+    intersectionGeos.push(padGeo);
+
+    if (ix.isMajorSignal) {
+      majorSignalNodes.push({ x: ix.x, z: ix.z, hwX: ix.hwX, hwZ: ix.hwZ });
+    }
   }
 
-  const allRoadsGeo = mergeNormalizedGeos(mergedRoadGeos);
-  if (allRoadsGeo) {
-    const allRoadsMesh = new THREE.Mesh(allRoadsGeo, roadMat);
-    allRoadsMesh.receiveShadow = true;
-    allRoadsMesh.castShadow = false;
-    root.add(allRoadsMesh);
+  // Emit exact paved urban avenue & street spans matching LivingWorldSystem & SpecialMissionsSystem 1:1
+  for (const edge of PAVED_URBAN_GRAPH.edges) {
+    const len = edge.endS - edge.startS;
+    if (len < 5) continue;
+    const mid = (edge.startS + edge.endS) * 0.5;
+    const targetBucket = edge.isMainAvenue ? mainAvenueGeos : secStreetGeos;
+    targetBucket.push(
+      makeUVRoadQuad(
+        edge.axis === 'ns' ? edge.coord : mid,
+        edge.surfaceY,
+        edge.axis === 'ns' ? mid : edge.coord,
+        edge.width,
+        len,
+        edge.axis,
+        edge.tileMeters
+      )
+    );
   }
 
-  // === 5A. GRAND URBAN PARK + ARENA CENTRAL STADIUM + CITY SOLIDS (MERGED INTO 1 SINGLE LAMBERT DRAW CALL!) ===
-  const cityUnifiedSolidsGeos: THREE.BufferGeometry[] = [];
-  const cityEmissiveGeos: THREE.BufferGeometry[] = [];
+  // Emit Mid-Block Local Neighborhood Cross-Streets & their Intersection Crosswalk Pads
+  const localByCell = new Map<string, { ns?: typeof URBAN_BLOCK_LAYOUT.localStreets[number]; ew?: typeof URBAN_BLOCK_LAYOUT.localStreets[number] }>();
+  for (const ls of URBAN_BLOCK_LAYOUT.localStreets) {
+    const key =
+      ls.axis === 'ns'
+        ? `${Math.round(ls.coord)}_${Math.round((ls.start + ls.end) * 0.5)}`
+        : `${Math.round((ls.start + ls.end) * 0.5)}_${Math.round(ls.coord)}`;
+    let entry = localByCell.get(key);
+    if (!entry) {
+      entry = {};
+      localByCell.set(key, entry);
+    }
+    if (ls.axis === 'ns') entry.ns = ls;
+    else entry.ew = ls;
+  }
+  localByCell.forEach(({ ns, ew }) => {
+    if (ns && ew) {
+      const padW = ns.halfWidth * 2 + 1.6;
+      const padD = ew.halfWidth * 2 + 1.6;
+      const pad = new THREE.PlaneGeometry(padW, padD);
+      pad.rotateX(-Math.PI / 2);
+      pad.translate(ns.coord, urbanY + 0.012, ew.coord);
+      intersectionGeos.push(pad);
+
+      const hwE = ew.halfWidth + 0.8;
+      if (ew.coord - hwE - ns.start >= 4) {
+        const len = ew.coord - hwE - ns.start;
+        secStreetGeos.push(
+          makeUVRoadQuad(ns.coord, urbanY, ns.start + len * 0.5, ns.halfWidth * 2, len, 'ns', 18)
+        );
+      }
+      if (ns.end - (ew.coord + hwE) >= 4) {
+        const len = ns.end - (ew.coord + hwE);
+        secStreetGeos.push(
+          makeUVRoadQuad(ns.coord, urbanY, ew.coord + hwE + len * 0.5, ns.halfWidth * 2, len, 'ns', 18)
+        );
+      }
+
+      const hwN = ns.halfWidth + 0.8;
+      if (ns.coord - hwN - ew.start >= 4) {
+        const len = ns.coord - hwN - ew.start;
+        secStreetGeos.push(
+          makeUVRoadQuad(ew.start + len * 0.5, urbanY, ew.coord, ew.halfWidth * 2, len, 'ew', 18)
+        );
+      }
+      if (ew.end - (ns.coord + hwN) >= 4) {
+        const len = ew.end - (ns.coord + hwN);
+        secStreetGeos.push(
+          makeUVRoadQuad(ns.coord + hwN + len * 0.5, urbanY, ew.coord, ew.halfWidth * 2, len, 'ew', 18)
+        );
+      }
+    } else if (ns) {
+      const len = ns.end - ns.start;
+      if (len >= 6) {
+        secStreetGeos.push(
+          makeUVRoadQuad(ns.coord, urbanY, (ns.start + ns.end) * 0.5, ns.halfWidth * 2, len, 'ns', 18)
+        );
+      }
+    } else if (ew) {
+      const len = ew.end - ew.start;
+      if (len >= 6) {
+        secStreetGeos.push(
+          makeUVRoadQuad((ew.start + ew.end) * 0.5, urbanY, ew.coord, ew.halfWidth * 2, len, 'ew', 18)
+        );
+      }
+    }
+  });
+
+  // 5 Highway Interchange Roundabouts (Rotatórias) with Landscaped Center Islands
+  const urbanTreePositions: Array<{ x: number; y: number; z: number; scale: number; yaw: number }> = [];
+  for (const rb of URBAN_ROUNDABOUTS) {
+    const ringGeo = new THREE.RingGeometry(rb.innerRadius, rb.outerRadius, 40);
+    ringGeo.rotateX(-Math.PI / 2);
+    const posAttr = ringGeo.attributes.position as THREE.BufferAttribute;
+    const uvAttr = ringGeo.attributes.uv as THREE.BufferAttribute;
+    const invDia = 1 / (rb.outerRadius * 2);
+    for (let i = 0; i < posAttr.count; i++) {
+      uvAttr.setXY(i, 0.5 + posAttr.getX(i) * invDia, 0.5 + posAttr.getZ(i) * invDia);
+    }
+    ringGeo.translate(rb.x, urbanY + 0.018, rb.z);
+    roundaboutGeos.push(ringGeo);
+
+    // Raised concrete curb ring + green landscaped island + sculptural centerpiece
+    pushTransformedGeo(
+      cityUnifiedSolidsGeos,
+      new THREE.CylinderGeometry(rb.innerRadius + 0.2, rb.innerRadius + 0.45, 0.34, 24),
+      rb.x,
+      urbanY + 0.16,
+      rb.z,
+      0,
+      0,
+      0,
+      1,
+      1,
+      1,
+      0xb6c0cc
+    );
+    pushTransformedGeo(
+      cityUnifiedSolidsGeos,
+      new THREE.CylinderGeometry(rb.innerRadius - 0.55, rb.innerRadius - 0.4, 0.4, 24),
+      rb.x,
+      urbanY + 0.19,
+      rb.z,
+      0,
+      0,
+      0,
+      1,
+      1,
+      1,
+      0x3b8238
+    );
+    pushTransformedGeo(
+      cityUnifiedSolidsGeos,
+      new THREE.CylinderGeometry(1.8, 2.5, 1.35, 10),
+      rb.x,
+      urbanY + 0.9,
+      rb.z,
+      0,
+      0,
+      0,
+      1,
+      1,
+      1,
+      0xcbd5e1
+    );
+    pushTransformedGeo(
+      cityUnifiedSolidsGeos,
+      new THREE.CylinderGeometry(0.42, 0.75, 4.8, 8),
+      rb.x,
+      urbanY + 3.6,
+      rb.z,
+      0,
+      0,
+      0,
+      1,
+      1,
+      1,
+      0xe2e8f0
+    );
+    for (let k = 0; k < 4; k++) {
+      const ka = (k / 4) * Math.PI * 2 + 0.4;
+      urbanTreePositions.push({
+        x: rb.x + Math.cos(ka) * (rb.innerRadius * 0.58),
+        y: urbanY + 0.36,
+        z: rb.z + Math.sin(ka) * (rb.innerRadius * 0.58),
+        scale: 0.92,
+        yaw: ka,
+      });
+    }
+  }
+
+  // === 5-HW. TEXTURED INTER-BIOME CONTINENTAL HIGHWAYS (City <-> Beach, Amazon, Snow & Desert) ===
+  const makeUVRibbonGeo = (
+    pts: Array<{ x: number; z: number }>,
+    halfW: number,
+    yLift: number,
+    tileMeters: number,
+    startTrim = 0
+  ): THREE.BufferGeometry => {
+    const positions: number[] = [];
+    const uvs: number[] = [];
+    const indices: number[] = [];
+    let vertCursor = 0;
+    let cumDist = 0;
+    for (let i = 0; i < pts.length - 1; i++) {
+      const a = pts[i];
+      const b = pts[i + 1];
+      const dx = b.x - a.x;
+      const dz = b.z - a.z;
+      const len = Math.hypot(dx, dz) || 1;
+      const prevDist = cumDist;
+      cumDist += len;
+      if (cumDist <= startTrim) continue;
+
+      const nx = -dz / len;
+      const nz = dx / len;
+      let ax = a.x;
+      let az = a.z;
+      let segLen = len;
+      if (prevDist < startTrim) {
+        const clipT = (startTrim - prevDist) / len;
+        ax = a.x + dx * clipT;
+        az = a.z + dz * clipT;
+        segLen = len * (1 - clipT);
+      }
+
+      const rA = getRiverSample(ax, az);
+      const rB = getRiverSample(b.x, b.z);
+      const bridgeLiftA =
+        rA.dist < rA.halfWidth * 1.9
+          ? rA.waterY + 1.85 * (1 - THREE.MathUtils.smoothstep(rA.dist, rA.halfWidth * 0.9, rA.halfWidth * 1.9))
+          : -999;
+      const bridgeLiftB =
+        rB.dist < rB.halfWidth * 1.9
+          ? rB.waterY + 1.85 * (1 - THREE.MathUtils.smoothstep(rB.dist, rB.halfWidth * 0.9, rB.halfWidth * 1.9))
+          : -999;
+      const ay = Math.max(2.6, getTerrainHeight(ax, az), bridgeLiftA) + yLift;
+      const by = Math.max(2.6, getTerrainHeight(b.x, b.z), bridgeLiftB) + yLift;
+
+      const v0 = (cumDist - segLen) / tileMeters;
+      const v1 = cumDist / tileMeters;
+
+      positions.push(
+        ax - nx * halfW, ay, az - nz * halfW,
+        ax + nx * halfW, ay, az + nz * halfW,
+        b.x - nx * halfW, by, b.z - nz * halfW,
+        b.x + nx * halfW, by, b.z + nz * halfW
+      );
+      uvs.push(0, v0, 1, v0, 0, v1, 1, v1);
+      indices.push(
+        vertCursor, vertCursor + 2, vertCursor + 1,
+        vertCursor + 1, vertCursor + 2, vertCursor + 3
+      );
+      vertCursor += 4;
+    }
+    const geo = new THREE.BufferGeometry();
+    geo.setAttribute('position', new THREE.Float32BufferAttribute(positions, 3));
+    geo.setAttribute('uv', new THREE.Float32BufferAttribute(uvs, 2));
+    geo.setIndex(indices);
+    geo.computeVertexNormals();
+    return geo;
+  };
+
+  for (const hw of PAVED_HIGHWAYS) {
+    const pts = hw.pts;
+    if (pts.length < 2) continue;
+    const positions: number[] = [];
+    const uvs: number[] = [];
+    const indices: number[] = [];
+    let vertCursor = 0;
+    for (let i = 0; i < pts.length - 1; i++) {
+      const a = pts[i];
+      const b = pts[i + 1];
+      const v0 = a.cumDist / hw.tileMeters;
+      const v1 = (a.cumDist + a.segLen) / hw.tileMeters;
+      positions.push(
+        a.x - a.nx * hw.halfWidth, a.y, a.z - a.nz * hw.halfWidth,
+        a.x + a.nx * hw.halfWidth, a.y, a.z + a.nz * hw.halfWidth,
+        b.x - b.nx * hw.halfWidth, b.y, b.z - b.nz * hw.halfWidth,
+        b.x + b.nx * hw.halfWidth, b.y, b.z + b.nz * hw.halfWidth
+      );
+      uvs.push(0, v0, 1, v0, 0, v1, 1, v1);
+      indices.push(
+        vertCursor, vertCursor + 2, vertCursor + 1,
+        vertCursor + 1, vertCursor + 2, vertCursor + 3
+      );
+      vertCursor += 4;
+    }
+    const hwGeo = new THREE.BufferGeometry();
+    hwGeo.setAttribute('position', new THREE.Float32BufferAttribute(positions, 3));
+    hwGeo.setAttribute('uv', new THREE.Float32BufferAttribute(uvs, 2));
+    hwGeo.setIndex(indices);
+    hwGeo.computeVertexNormals();
+    highwayGeos.push(hwGeo);
+  }
+
+  // === 5-SW. RAISED CONCRETE SIDEWALKS (+0.25m ABOVE ASPHALT WITH CURBS & CURVED ROUNDABOUT CORNERS) ===
+  const buildSidewalkShape = (
+    minX: number,
+    maxX: number,
+    minZ: number,
+    maxZ: number
+  ): THREE.Shape | null => {
+    const corners: Array<{ x: number; z: number }> = [
+      { x: minX, z: maxZ }, // SW
+      { x: maxX, z: maxZ }, // SE
+      { x: maxX, z: minZ }, // NE
+      { x: minX, z: minZ }, // NW
+    ];
+    let clippedCornerIdx = -1;
+    let clipRb: (typeof URBAN_ROUNDABOUTS)[number] | null = null;
+    for (let ci = 0; ci < 4; ci++) {
+      const c = corners[ci];
+      for (const rb of URBAN_ROUNDABOUTS) {
+        if (Math.hypot(c.x - rb.x, c.z - rb.z) < rb.outerRadius + 1.0) {
+          clippedCornerIdx = ci;
+          clipRb = rb;
+          break;
+        }
+      }
+      if (clipRb) break;
+    }
+
+    const shape = new THREE.Shape();
+    if (!clipRb || clippedCornerIdx === -1) {
+      shape.moveTo(minX, -maxZ);
+      shape.lineTo(maxX, -maxZ);
+      shape.lineTo(maxX, -minZ);
+      shape.lineTo(minX, -minZ);
+      shape.closePath();
+      return shape;
+    }
+
+    const R = clipRb.outerRadius;
+    const pts2d: Array<[number, number]> = [];
+    for (let ci = 0; ci < 4; ci++) {
+      const c = corners[ci];
+      if (ci !== clippedCornerIdx) {
+        pts2d.push([c.x, -c.z]);
+        continue;
+      }
+      const prev = corners[(ci + 3) % 4];
+      const next = corners[(ci + 1) % 4];
+      // Find circle intersection along prev->c edge and c->next edge
+      const intersectSeg = (a: { x: number; z: number }, b: { x: number; z: number }) => {
+        const dx = b.x - a.x;
+        const dz = b.z - a.z;
+        const fx = a.x - clipRb!.x;
+        const fz = a.z - clipRb!.z;
+        const A = dx * dx + dz * dz;
+        const B = 2 * (fx * dx + fz * dz);
+        const C = fx * fx + fz * fz - R * R;
+        const disc = Math.max(0, B * B - 4 * A * C);
+        const sqrtD = Math.sqrt(disc);
+        const t1 = (-B - sqrtD) / (2 * A);
+        const t2 = (-B + sqrtD) / (2 * A);
+        const t = t1 >= 0 && t1 <= 1 ? t1 : Math.max(0, Math.min(1, t2));
+        return { x: a.x + dx * t, z: a.z + dz * t };
+      };
+      const pIn = intersectSeg(prev, c);
+      const pOut = intersectSeg(c, next);
+      let aStart = Math.atan2(pIn.z - clipRb.z, pIn.x - clipRb.x);
+      let aEnd = Math.atan2(pOut.z - clipRb.z, pOut.x - clipRb.x);
+      let diff = aEnd - aStart;
+      while (diff > Math.PI) diff -= Math.PI * 2;
+      while (diff < -Math.PI) diff += Math.PI * 2;
+      const steps = 8;
+      for (let s = 0; s <= steps; s++) {
+        const ang = aStart + diff * (s / steps);
+        pts2d.push([clipRb.x + Math.cos(ang) * R, -(clipRb.z + Math.sin(ang) * R)]);
+      }
+    }
+    shape.moveTo(pts2d[0][0], pts2d[0][1]);
+    for (let i = 1; i < pts2d.length; i++) {
+      shape.lineTo(pts2d[i][0], pts2d[i][1]);
+    }
+    shape.closePath();
+    return shape;
+  };
+
+  for (const sr of URBAN_BLOCK_LAYOUT.sidewalkRects) {
+    const w = sr.maxX - sr.minX;
+    const d = sr.maxZ - sr.minZ;
+    let hasClip = false;
+    for (const rb of URBAN_ROUNDABOUTS) {
+      if (
+        sr.minX < rb.x + rb.outerRadius + 2 &&
+        sr.maxX > rb.x - rb.outerRadius - 2 &&
+        sr.minZ < rb.z + rb.outerRadius + 2 &&
+        sr.maxZ > rb.z - rb.outerRadius - 2
+      ) {
+        hasClip = true;
+        break;
+      }
+    }
+
+    if (!hasClip) {
+      const cx = (sr.minX + sr.maxX) * 0.5;
+      const cz = (sr.minZ + sr.maxZ) * 0.5;
+      // Concrete curb slab (+0.25m above road surface)
+      pushTransformedGeo(
+        cityUnifiedSolidsGeos,
+        new THREE.BoxGeometry(w, 0.25, d),
+        cx,
+        urbanY + 0.115,
+        cz,
+        0,
+        0,
+        0,
+        1,
+        1,
+        1,
+        0x99a5b4
+      );
+      // Tiled light-concrete top paving
+      const topQuad = new THREE.PlaneGeometry(w, d);
+      const uv = topQuad.attributes.uv as THREE.BufferAttribute;
+      for (let i = 0; i < uv.count; i++) {
+        uv.setXY(i, uv.getX(i) * (w / 18), uv.getY(i) * (d / 18));
+      }
+      topQuad.rotateX(-Math.PI / 2);
+      topQuad.translate(cx, urbanY + 0.25, cz);
+      sidewalkTopGeos.push(topQuad);
+    } else {
+      const shape = buildSidewalkShape(sr.minX, sr.maxX, sr.minZ, sr.maxZ);
+      if (!shape) continue;
+      const extrude = new THREE.ExtrudeGeometry(shape, { depth: 0.25, bevelEnabled: false, steps: 1 });
+      extrude.rotateX(-Math.PI / 2);
+      pushTransformedGeo(cityUnifiedSolidsGeos, extrude, 0, urbanY - 0.01, 0, 0, 0, 0, 1, 1, 1, 0x99a5b4);
+
+      const topShape = new THREE.ShapeGeometry(shape);
+      topShape.rotateX(-Math.PI / 2);
+      const pos = topShape.attributes.position as THREE.BufferAttribute;
+      const uv = topShape.attributes.uv as THREE.BufferAttribute;
+      for (let i = 0; i < pos.count; i++) {
+        uv.setXY(i, pos.getX(i) / 18, pos.getZ(i) / 18);
+      }
+      topShape.translate(0, urbanY + 0.25, 0);
+      sidewalkTopGeos.push(topShape);
+    }
+  }
+
+  const registerRoadMesh = (geos: THREE.BufferGeometry[], mat: THREE.Material) => {
+    const merged = mergeNormalizedGeos(geos);
+    if (!merged) return;
+    const mesh = new THREE.Mesh(merged, mat);
+    mesh.receiveShadow = true;
+    mesh.castShadow = false;
+    root.add(mesh);
+    cityFixedMeshes.add(mesh);
+  };
+
+  registerRoadMesh(mainAvenueGeos, mainAvenueMat);
+  registerRoadMesh(secStreetGeos, secStreetMat);
+  registerRoadMesh(intersectionGeos, intersectionMat);
+  registerRoadMesh(roundaboutGeos, roundaboutMat);
+  registerRoadMesh(highwayGeos, highwayMat);
+  registerRoadMesh(sidewalkTopGeos, sidewalkTopMat);
+
+  // === 5A. GRAND URBAN PARK + ARENA CENTRAL STADIUM + URBAN PLAZAS + PARKING LOTS ===
   const parkW = PARK_RECT.maxX - PARK_RECT.minX;
   const parkD = PARK_RECT.maxZ - PARK_RECT.minZ;
   const parkCx = (PARK_RECT.minX + PARK_RECT.maxX) / 2;
@@ -1569,23 +2313,152 @@ export function buildCoastalIslandWorld(
     );
   }
 
-  // === 5B. INSTANCED WARM AVENUE STREETLAMPS (auto-lit at Dusk & Night) ===
-  const streetLampPositions: Array<{ x: number; z: number; rotY: number }> = [];
+  // === 5A-2. MARKED PARKING LOTS & WOODED URBAN PLAZAS INSIDE CITY BLOCKS ===
+  const parkedCarSlots: Array<{ x: number; z: number; yaw: number; color: number }> = [];
+  const parkedCarPalette = [0xeab308, 0x3b82f6, 0xef4444, 0xf8fafc, 0x64748b, 0x10b981, 0xf97316, 0x94a3b8];
 
-  const isNearIntersection = (x: number, z: number): boolean => {
+  URBAN_BLOCK_LAYOUT.parkingLots.forEach((lot, idx) => {
+    const pGeo = new THREE.PlaneGeometry(lot.width, lot.depth);
+    pGeo.rotateX(-Math.PI / 2);
+    if (lot.rot90) pGeo.rotateY(Math.PI / 2);
+    pGeo.translate(lot.x, urbanY + 0.265, lot.z);
+    parkingLotGeos.push(pGeo);
+
+    // Populate 2-3 parked cars cleanly inside the painted parking bays
+    const bayDirX = lot.rot90 ? 0 : 1;
+    const bayDirZ = lot.rot90 ? 1 : 0;
+    const sideX = -bayDirZ;
+    const sideZ = bayDirX;
+    const span = (lot.rot90 ? lot.width : lot.depth) * 0.28;
+    const bayDist = (lot.rot90 ? lot.depth : lot.width) * 0.28;
+    for (let s = -1; s <= 1; s += 2) {
+      if ((idx + s) % 3 === 0) continue;
+      const along = (s * 0.45) * span;
+      const side = s * bayDist;
+      parkedCarSlots.push({
+        x: lot.x + sideX * side + bayDirX * along,
+        z: lot.z + sideZ * side + bayDirZ * along,
+        yaw: lot.rot90 ? (s > 0 ? 0 : Math.PI) : s > 0 ? Math.PI * 0.5 : -Math.PI * 0.5,
+        color: parkedCarPalette[(idx * 5 + (s > 0 ? 2 : 0)) % parkedCarPalette.length],
+      });
+    }
+  });
+  registerRoadMesh(parkingLotGeos, parkingLotMat);
+
+  URBAN_BLOCK_LAYOUT.urbanPlazas.forEach((pz, idx) => {
+    // Lush green lawn + paved cross pathways + central stone planter/fountain
+    pushTransformedGeo(
+      cityUnifiedSolidsGeos,
+      new THREE.BoxGeometry(pz.width, 0.14, pz.depth),
+      pz.x,
+      urbanY + 0.28,
+      pz.z,
+      0,
+      0,
+      0,
+      1,
+      1,
+      1,
+      0x3d883a
+    );
+    pushTransformedGeo(
+      cityUnifiedSolidsGeos,
+      new THREE.BoxGeometry(pz.width - 1.2, 0.16, 2.8),
+      pz.x,
+      urbanY + 0.29,
+      pz.z,
+      0,
+      0,
+      0,
+      1,
+      1,
+      1,
+      0xcbd5e1
+    );
+    pushTransformedGeo(
+      cityUnifiedSolidsGeos,
+      new THREE.BoxGeometry(2.8, 0.16, pz.depth - 1.2),
+      pz.x,
+      urbanY + 0.29,
+      pz.z,
+      0,
+      0,
+      0,
+      1,
+      1,
+      1,
+      0xcbd5e1
+    );
+    if (pz.hasFountain) {
+      pushTransformedGeo(
+        cityUnifiedSolidsGeos,
+        new THREE.CylinderGeometry(3.2, 3.6, 0.52, 16),
+        pz.x,
+        urbanY + 0.52,
+        pz.z,
+        0,
+        0,
+        0,
+        1,
+        1,
+        1,
+        0x94a3b8
+      );
+      pushTransformedGeo(
+        cityUnifiedSolidsGeos,
+        new THREE.CylinderGeometry(2.5, 2.5, 0.56, 16),
+        pz.x,
+        urbanY + 0.54,
+        pz.z,
+        0,
+        0,
+        0,
+        1,
+        1,
+        1,
+        0x22a7c7
+      );
+    }
+    const txOff = pz.width * 0.34;
+    const tzOff = pz.depth * 0.34;
+    for (const [ox, oz] of [
+      [-txOff, -tzOff],
+      [txOff, -tzOff],
+      [-txOff, tzOff],
+      [txOff, tzOff],
+    ]) {
+      if ((idx + (ox > 0 ? 1 : 0)) % 5 === 0) continue;
+      urbanTreePositions.push({
+        x: pz.x + ox,
+        y: urbanY + 0.34,
+        z: pz.z + oz,
+        scale: 0.88 + ((idx % 4) * 0.08),
+        yaw: (idx * 1.3 + ox) % (Math.PI * 2),
+      });
+    }
+  });
+
+  // === 5B. UPGRADED INSTANCED L-ARM STREETLAMPS, TRAFFIC LIGHTS, ORNAMENTAL TREES & PARKED CARS (PER QUADRANT) ===
+  const urbanMidX = (URBAN_BOUNDS.minX + URBAN_BOUNDS.maxX) * 0.5;
+  const urbanMidZ = (URBAN_BOUNDS.minZ + URBAN_BOUNDS.maxZ) * 0.5;
+  const getCityQuadIdx = (x: number, z: number): number =>
+    (x >= urbanMidX ? 1 : 0) + (z >= urbanMidZ ? 2 : 0);
+
+  const streetLampPositions: Array<{ x: number; z: number; rotY: number }> = [];
+  const isNearIntersectionOrRoundabout = (x: number, z: number): boolean => {
+    for (const rb of URBAN_ROUNDABOUTS) {
+      if (Math.hypot(x - rb.x, z - rb.z) < rb.outerRadius + 8) return true;
+    }
     for (const ax of URBAN_NS_AXES) {
       for (const sz of URBAN_EW_AXES) {
-        if (Math.abs(x - ax) < 10.5 && Math.abs(z - sz) < 10.5) return true;
+        if (Math.abs(x - ax) < 16 && Math.abs(z - sz) < 16) return true;
       }
     }
     return false;
   };
-  const overlapsBuilding = (x: number, z: number): boolean => {
+  const overlapsAnyUrbanBuilding = (x: number, z: number): boolean => {
     for (const b of BUILDING_SPECS) {
-      if (
-        Math.abs(x - b.x) < b.width * 0.5 + 1.8 &&
-        Math.abs(z - b.z) < b.depth * 0.5 + 1.8
-      ) {
+      if (Math.abs(x - b.x) < b.width * 0.5 + 1.8 && Math.abs(z - b.z) < b.depth * 0.5 + 1.8) {
         return true;
       }
     }
@@ -1593,34 +2466,73 @@ export function buildCoastalIslandWorld(
   };
 
   for (const ax of URBAN_NS_AXES) {
+    const hw = getUrbanAxisHalfWidth('ns', ax);
+    const isMain = isMainAvenueAxis('ns', ax);
+    const step = isMain ? 74 : 110;
     let sideToggle = 1;
-    for (let z = roadMinZ + 10; z <= roadMaxZ - 10; z += 44) {
-      if (!isValidUrbanRoadSample(ax, z, 5.5)) continue;
-      if (isNearIntersection(ax, z)) continue;
-      const lx = ax + sideToggle * 6.4;
+    for (let z = roadMinZ + 18; z <= roadMaxZ - 18; z += step) {
+      if (!isValidUrbanRoadPoint(ax, z, hw * 0.55)) continue;
+      if (isNearIntersectionOrRoundabout(ax, z)) continue;
+      const side = sideToggle;
       sideToggle = -sideToggle;
-      if (overlapsBuilding(lx, z)) continue;
+      const lx = ax + side * (hw + 1.15);
+      if (overlapsAnyUrbanBuilding(lx, z)) continue;
       const ty = getTerrainHeight(lx, z);
       if (Math.abs(ty - 3.0) > 0.35) continue;
-      streetLampPositions.push({ x: lx, z, rotY: sideToggle > 0 ? 0 : Math.PI });
+      // Rotate so local +Z arm overhangs inward toward road center!
+      const rotY = side > 0 ? -Math.PI * 0.5 : Math.PI * 0.5;
+      streetLampPositions.push({ x: lx, z, rotY });
+
+      // Alternate ornamental sidewalk street trees on Main Avenues
+      if (isMain && !overlapsAnyUrbanBuilding(ax - side * (hw + 2.4), z)) {
+        const treeX = ax - side * (hw + 2.35);
+        const tty = getTerrainHeight(treeX, z);
+        if (Math.abs(tty - 3.0) <= 0.35) {
+          urbanTreePositions.push({
+            x: treeX,
+            y: urbanY + 0.25,
+            z,
+            scale: 0.92 + ((Math.abs(Math.round(z)) % 5) * 0.06),
+            yaw: (ax + z) * 0.17,
+          });
+        }
+      }
     }
   }
   for (const sz of URBAN_EW_AXES) {
+    const hw = getUrbanAxisHalfWidth('ew', sz);
+    const isMain = isMainAvenueAxis('ew', sz);
+    const step = isMain ? 78 : 114;
     let sideToggle = 1;
-    for (let x = roadMinX + 10; x <= roadMaxX - 10; x += 46) {
-      if (!isValidUrbanRoadSample(x, sz, 5.5)) continue;
-      if (isNearIntersection(x, sz)) continue;
-      const lz = sz + sideToggle * 6.4;
+    for (let x = roadMinX + 18; x <= roadMaxX - 18; x += step) {
+      if (!isValidUrbanRoadPoint(x, sz, hw * 0.55)) continue;
+      if (isNearIntersectionOrRoundabout(x, sz)) continue;
+      const side = sideToggle;
       sideToggle = -sideToggle;
-      if (overlapsBuilding(x, lz)) continue;
+      const lz = sz + side * (hw + 1.15);
+      if (overlapsAnyUrbanBuilding(x, lz)) continue;
       const ty = getTerrainHeight(x, lz);
       if (Math.abs(ty - 3.0) > 0.35) continue;
-      streetLampPositions.push({ x, z: lz, rotY: sideToggle > 0 ? Math.PI / 2 : -Math.PI / 2 });
+      const rotY = side > 0 ? Math.PI : 0;
+      streetLampPositions.push({ x, z: lz, rotY });
+
+      if (isMain && !overlapsAnyUrbanBuilding(x, sz - side * (hw + 2.4))) {
+        const treeZ = sz - side * (hw + 2.35);
+        const tty = getTerrainHeight(x, treeZ);
+        if (Math.abs(tty - 3.0) <= 0.35) {
+          urbanTreePositions.push({
+            x,
+            y: urbanY + 0.25,
+            z: treeZ,
+            scale: 0.92 + ((Math.abs(Math.round(x)) % 5) * 0.06),
+            yaw: (x + sz) * 0.23,
+          });
+        }
+      }
     }
   }
 
-  const lampCount = streetLampPositions.length;
-  const lampPoleMat = trackMat(new THREE.MeshLambertMaterial({ color: 0x334155 }));
+  const lampPoleMat = trackMat(new THREE.MeshLambertMaterial({ color: 0x3b4758 }));
   const lampBulbMat = trackMat(
     new THREE.MeshLambertMaterial({
       color: 0xfff3d1,
@@ -1638,55 +2550,201 @@ export function buildCoastalIslandWorld(
     })
   );
 
-  // Single global InstancedMesh per streetlamp part (12 quadrant calls -> 3 calls total; only 1 in daylight!)
-  const urbanMidX = (URBAN_BOUNDS.minX + URBAN_BOUNDS.maxX) * 0.5;
-  const urbanMidZ = (URBAN_BOUNDS.minZ + URBAN_BOUNDS.maxZ) * 0.5;
-  const getCityQuadIdx = (x: number, z: number): number =>
-    (x >= urbanMidX ? 1 : 0) + (z >= urbanMidZ ? 2 : 0);
+  // Overhanging L-arm metallic streetlamp geometry (+Z = overhang arm toward street)
+  const lampPostParts: THREE.BufferGeometry[] = [];
+  pushTransformedGeo(lampPostParts, new THREE.CylinderGeometry(0.11, 0.17, 6.8, 6), 0, 3.4, 0);
+  pushTransformedGeo(lampPostParts, new THREE.CylinderGeometry(0.08, 0.10, 1.9, 5), 0, 6.72, 0.85, Math.PI * 0.44, 0, 0);
+  pushTransformedGeo(lampPostParts, new THREE.BoxGeometry(0.46, 0.18, 0.88), 0, 6.84, 1.72);
+  const poleGeo = mergeNormalizedGeos(lampPostParts, false)!;
 
-  if (lampCount > 0) {
-    const poleGeo = trackGeo(new THREE.CylinderGeometry(0.11, 0.16, 6.4, 6));
-    poleGeo.translate(0, 3.2, 0);
-    const bulbGeo = trackGeo(new THREE.SphereGeometry(0.42, 7, 7));
-    bulbGeo.translate(0, 6.45, 0);
-    const poolGeo = trackGeo(new THREE.CircleGeometry(4.6, 12));
-    poolGeo.rotateX(-Math.PI / 2);
+  const bulbGeo = trackGeo(new THREE.BoxGeometry(0.36, 0.14, 0.64));
+  bulbGeo.translate(0, 6.74, 1.74);
+  const poolGeo = trackGeo(new THREE.CircleGeometry(4.8, 12));
+  poolGeo.rotateX(-Math.PI / 2);
 
-    const lampDummy = new THREE.Object3D();
-    const poleInst = new THREE.InstancedMesh(poleGeo, lampPoleMat, lampCount);
-    const bulbInst = new THREE.InstancedMesh(bulbGeo, lampBulbMat, lampCount);
-    const poolInst = new THREE.InstancedMesh(poolGeo, lampGlowPoolMat, lampCount);
+  // Distribute streetlamps across 4 city quadrants for tight SpatialLOD culling
+  const lampQuads: Array<typeof streetLampPositions> = [[], [], [], []];
+  for (const lp of streetLampPositions) {
+    lampQuads[getCityQuadIdx(lp.x, lp.z)].push(lp);
+  }
+  const lampDummy = new THREE.Object3D();
+  for (let q = 0; q < 4; q++) {
+    const list = lampQuads[q];
+    if (list.length === 0) continue;
+    const poleInst = new THREE.InstancedMesh(poleGeo, lampPoleMat, list.length);
+    const bulbInst = new THREE.InstancedMesh(bulbGeo, lampBulbMat, list.length);
+    const poolInst = new THREE.InstancedMesh(poolGeo, lampGlowPoolMat, list.length);
 
-    for (let idx = 0; idx < lampCount; idx++) {
-      const lp = streetLampPositions[idx];
-      lampDummy.position.set(lp.x, urbanY - 0.02, lp.z);
+    for (let idx = 0; idx < list.length; idx++) {
+      const lp = list[idx];
+      lampDummy.position.set(lp.x, urbanY + 0.24, lp.z);
       lampDummy.rotation.set(0, lp.rotY, 0);
       lampDummy.scale.setScalar(1);
       lampDummy.updateMatrix();
       poleInst.setMatrixAt(idx, lampDummy.matrix);
       bulbInst.setMatrixAt(idx, lampDummy.matrix);
 
-      lampDummy.position.set(lp.x, urbanY + 0.07, lp.z);
+      // Pool lands on street surface under overhang tip
+      const armX = Math.sin(lp.rotY) * 1.74;
+      const armZ = Math.cos(lp.rotY) * 1.74;
+      lampDummy.position.set(lp.x + armX, urbanY + 0.05, lp.z + armZ);
       lampDummy.rotation.set(0, 0, 0);
       lampDummy.updateMatrix();
       poolInst.setMatrixAt(idx, lampDummy.matrix);
     }
 
-    poleInst.instanceMatrix.needsUpdate = true;
-    bulbInst.instanceMatrix.needsUpdate = true;
-    poolInst.instanceMatrix.needsUpdate = true;
-    poleInst.castShadow = false;
-    bulbInst.castShadow = false;
-    poolInst.castShadow = false;
-    poleInst.computeBoundingSphere();
-    bulbInst.computeBoundingSphere();
-    poolInst.computeBoundingSphere();
-    root.add(poleInst, bulbInst, poolInst);
-
+    for (const im of [poleInst, bulbInst, poolInst]) {
+      im.instanceMatrix.needsUpdate = true;
+      im.castShadow = false;
+      im.computeBoundingSphere();
+      root.add(im);
+    }
     if (poleInst.boundingSphere) {
-      spatialLOD.addDetailLayer(poleInst, poleInst.boundingSphere.clone(), 540, 450);
-      spatialLOD.addDetailLayer(bulbInst, poleInst.boundingSphere.clone(), 620, 480, true);
-      spatialLOD.addDetailLayer(poolInst, poleInst.boundingSphere.clone(), 540, 450, true);
+      spatialLOD.addDetailLayer(poleInst, poleInst.boundingSphere.clone(), 460, 340);
+      spatialLOD.addDetailLayer(bulbInst, poleInst.boundingSphere.clone(), 540, 400, true);
+      spatialLOD.addDetailLayer(poolInst, poleInst.boundingSphere.clone(), 460, 340, true);
+    }
+  }
+
+  // Instanced Traffic Lights (Semáforos) at Major Avenue Intersections (per city quadrant!)
+  if (majorSignalNodes.length > 0) {
+    const signalMastParts: THREE.BufferGeometry[] = [];
+    pushTransformedGeo(signalMastParts, new THREE.CylinderGeometry(0.13, 0.18, 5.8, 6), 0, 2.9, 0, 0, 0, 0, 1, 1, 1, 0x26303d);
+    pushTransformedGeo(signalMastParts, new THREE.CylinderGeometry(0.09, 0.12, 5.2, 5), 0, 5.65, 2.5, Math.PI * 0.5, 0, 0, 1, 1, 1, 0x26303d);
+    pushTransformedGeo(signalMastParts, new THREE.BoxGeometry(0.45, 1.35, 0.42), 0, 5.3, 4.4, 0, 0, 0, 1, 1, 1, 0x111827);
+    pushTransformedGeo(signalMastParts, new THREE.BoxGeometry(0.45, 1.35, 0.42), 0, 5.3, 2.3, 0, 0, 0, 1, 1, 1, 0x111827);
+    const signalMastGeo = mergeNormalizedGeos(signalMastParts, true)!;
+
+    const signalLensParts: THREE.BufferGeometry[] = [];
+    for (const lz of [2.3, 4.4]) {
+      pushTransformedGeo(signalLensParts, new THREE.BoxGeometry(0.48, 0.28, 0.28), 0, 5.68, lz, 0, 0, 0, 1, 1, 1, 0xff2b2b);
+      pushTransformedGeo(signalLensParts, new THREE.BoxGeometry(0.48, 0.28, 0.28), 0, 5.3, lz, 0, 0, 0, 1, 1, 1, 0xfacc15);
+      pushTransformedGeo(signalLensParts, new THREE.BoxGeometry(0.48, 0.28, 0.28), 0, 4.92, lz, 0, 0, 0, 1, 1, 1, 0x22c55e);
+    }
+    const signalLensGeo = mergeNormalizedGeos(signalLensParts, true)!;
+    const signalLensMat = trackMat(new THREE.MeshBasicMaterial({ color: 0xffffff, vertexColors: true }));
+
+    const sigQuads: Array<Array<{ x: number; z: number; rotY: number }>> = [[], [], [], []];
+    for (const node of majorSignalNodes) {
+      const q = getCityQuadIdx(node.x, node.z);
+      sigQuads[q].push({
+        x: node.x - node.hwX - 1.2,
+        z: node.z + node.hwZ + 1.2,
+        rotY: Math.PI * 0.5,
+      });
+      sigQuads[q].push({
+        x: node.x + node.hwX + 1.2,
+        z: node.z - node.hwZ - 1.2,
+        rotY: -Math.PI * 0.5,
+      });
+    }
+    const sigDummy = new THREE.Object3D();
+    for (let q = 0; q < 4; q++) {
+      const list = sigQuads[q];
+      if (list.length === 0) continue;
+      const mInst = new THREE.InstancedMesh(signalMastGeo, vertexColorLambertMat, list.length);
+      const lInst = new THREE.InstancedMesh(signalLensGeo, signalLensMat, list.length);
+      for (let i = 0; i < list.length; i++) {
+        const s = list[i];
+        sigDummy.position.set(s.x, urbanY + 0.24, s.z);
+        sigDummy.rotation.set(0, s.rotY, 0);
+        sigDummy.scale.setScalar(1);
+        sigDummy.updateMatrix();
+        mInst.setMatrixAt(i, sigDummy.matrix);
+        lInst.setMatrixAt(i, sigDummy.matrix);
+      }
+      for (const im of [mInst, lInst]) {
+        im.instanceMatrix.needsUpdate = true;
+        im.castShadow = false;
+        im.computeBoundingSphere();
+        root.add(im);
+      }
+      if (mInst.boundingSphere) {
+        spatialLOD.addDetailLayer(mInst, mInst.boundingSphere.clone(), 360, 280);
+        spatialLOD.addDetailLayer(lInst, mInst.boundingSphere.clone(), 360, 280);
+      }
+    }
+  }
+
+  // Instanced Ornamental Urban Trees (Sidewalks, Plazas & Roundabout Islands — per city quadrant!)
+  if (urbanTreePositions.length > 0) {
+    const uTreeParts: THREE.BufferGeometry[] = [];
+    pushTransformedGeo(uTreeParts, new THREE.CylinderGeometry(0.24, 0.36, 3.2, 5), 0, 1.6, 0, 0, 0, 0, 1, 1, 1, 0x6b4a2b);
+    pushTransformedGeo(uTreeParts, new THREE.IcosahedronGeometry(2.35, 1), 0, 4.4, 0, 0, 0, 0, 1.08, 0.92, 1.08, 0x3b8c42);
+    pushTransformedGeo(uTreeParts, new THREE.IcosahedronGeometry(1.75, 0), 0.7, 5.4, -0.4, 0, 0.6, 0, 1.0, 0.85, 1.0, 0x4ca14c);
+    const uTreeGeo = mergeNormalizedGeos(uTreeParts, true)!;
+    const uTreeMat = trackMat(new THREE.MeshLambertMaterial({ color: 0xffffff, vertexColors: true, flatShading: true }));
+
+    const treeQuads: Array<typeof urbanTreePositions> = [[], [], [], []];
+    for (const ut of urbanTreePositions) {
+      treeQuads[getCityQuadIdx(ut.x, ut.z)].push(ut);
+    }
+    const tDummy = new THREE.Object3D();
+    for (let q = 0; q < 4; q++) {
+      const list = treeQuads[q];
+      if (list.length === 0) continue;
+      const utInst = new THREE.InstancedMesh(uTreeGeo, uTreeMat, list.length);
+      for (let i = 0; i < list.length; i++) {
+        const ut = list[i];
+        tDummy.position.set(ut.x, ut.y, ut.z);
+        tDummy.rotation.set(0, ut.yaw, 0);
+        tDummy.scale.setScalar(ut.scale);
+        tDummy.updateMatrix();
+        utInst.setMatrixAt(i, tDummy.matrix);
+      }
+      utInst.instanceMatrix.needsUpdate = true;
+      utInst.castShadow = false;
+      utInst.computeBoundingSphere();
+      root.add(utInst);
+      if (utInst.boundingSphere) {
+        spatialLOD.addDetailLayer(utInst, utInst.boundingSphere.clone(), 560, 420);
+      }
+    }
+  }
+
+  // Instanced Static Parked Cars inside Marked Parking Lots (per city quadrant!)
+  if (parkedCarSlots.length > 0) {
+    const pBodyGeo = trackGeo(new THREE.BoxGeometry(1.7, 0.56, 3.55));
+    const pCabinGeo = trackGeo(new THREE.BoxGeometry(1.4, 0.45, 1.75));
+    const pBodyMat = trackMat(new THREE.MeshLambertMaterial({ color: 0xffffff }));
+    const pCabinMat = trackMat(new THREE.MeshLambertMaterial({ color: 0x1e293b }));
+    const pCol = new THREE.Color();
+    const pQuads: Array<typeof parkedCarSlots> = [[], [], [], []];
+    for (const pc of parkedCarSlots) {
+      pQuads[getCityQuadIdx(pc.x, pc.z)].push(pc);
+    }
+    const pDummy = new THREE.Object3D();
+    for (let q = 0; q < 4; q++) {
+      const list = pQuads[q];
+      if (list.length === 0) continue;
+      const bInst = new THREE.InstancedMesh(pBodyGeo, pBodyMat, list.length);
+      const cInst = new THREE.InstancedMesh(pCabinGeo, pCabinMat, list.length);
+      for (let i = 0; i < list.length; i++) {
+        const pc = list[i];
+        pDummy.position.set(pc.x, urbanY + 0.56, pc.z);
+        pDummy.rotation.set(0, pc.yaw, 0);
+        pDummy.scale.setScalar(1);
+        pDummy.updateMatrix();
+        bInst.setMatrixAt(i, pDummy.matrix);
+        pCol.setHex(pc.color);
+        bInst.setColorAt(i, pCol);
+
+        pDummy.position.set(pc.x - Math.sin(pc.yaw) * 0.14, urbanY + 1.04, pc.z - Math.cos(pc.yaw) * 0.14);
+        pDummy.updateMatrix();
+        cInst.setMatrixAt(i, pDummy.matrix);
+      }
+      bInst.instanceMatrix.needsUpdate = true;
+      if (bInst.instanceColor) bInst.instanceColor.needsUpdate = true;
+      cInst.instanceMatrix.needsUpdate = true;
+      bInst.castShadow = false;
+      cInst.castShadow = false;
+      bInst.computeBoundingSphere();
+      cInst.computeBoundingSphere();
+      root.add(bInst, cInst);
+      if (bInst.boundingSphere) {
+        spatialLOD.addDetailLayer(bInst, bInst.boundingSphere.clone(), 340, 260);
+        spatialLOD.addDetailLayer(cInst, bInst.boundingSphere.clone(), 340, 260);
+      }
     }
   }
 
@@ -2037,19 +3095,99 @@ export function buildCoastalIslandWorld(
     }
   });
 
-  // Finalize the 4 shared PBR building facade meshes (4 draw calls total, castShadow = true for crisp skyline depth!)
-  const cityFixedMeshes = new Set<THREE.Object3D>();
+  // Dense Side-by-Side Infill Buildings (Commercial storefronts, mid-rises & industrial warehouses)
+  const pushScaledWallQuad = (
+    bucket: THREE.BufferGeometry[],
+    w: number,
+    h: number,
+    cx: number,
+    cy: number,
+    cz: number,
+    ry: number,
+    tintHex: number,
+    vScale: number
+  ) => {
+    const q = new THREE.PlaneGeometry(w, h);
+    if (vScale !== 1) {
+      const uv = q.attributes.uv as THREE.BufferAttribute;
+      for (let i = 0; i < uv.count; i++) {
+        // Keep bottom ground lobby band aligned at v=0..1 while trimming upper stories cleanly
+        uv.setY(i, uv.getY(i) * vScale);
+      }
+    }
+    pushTransformedGeo(bucket, q, cx, cy, cz, 0, ry, 0, 1, 1, 1, tintHex);
+  };
+
+  for (const ib of URBAN_BLOCK_LAYOUT.infillBuildings) {
+    const gy = urbanY + 0.24;
+    if (ib.kind === 'warehouse') {
+      // Industrial / Logistics Warehouse (Galpão) with slightly pitched corrugated roof
+      pushTransformedGeo(
+        cityUnifiedSolidsGeos,
+        new THREE.BoxGeometry(ib.width, ib.height, ib.depth),
+        ib.x,
+        gy + ib.height * 0.5,
+        ib.z,
+        0,
+        0,
+        0,
+        1,
+        1,
+        1,
+        ib.color
+      );
+      pushTransformedGeo(
+        cityUnifiedSolidsGeos,
+        new THREE.BoxGeometry(ib.width + 0.8, 0.85, ib.depth + 0.8),
+        ib.x,
+        gy + ib.height + 0.35,
+        ib.z,
+        0,
+        0,
+        0,
+        1,
+        1,
+        1,
+        0x475569
+      );
+    } else {
+      const bucket = ib.kind === 'residential' ? facadeBuckets.residential : facadeBuckets.office;
+      const vScale = THREE.MathUtils.clamp(ib.height / 24, 0.35, 1.0);
+      const cy = gy + ib.height * 0.5;
+      pushScaledWallQuad(bucket, ib.width, ib.height, ib.x, cy, ib.z + ib.depth * 0.5, 0, ib.color, vScale);
+      pushScaledWallQuad(bucket, ib.width, ib.height, ib.x, cy, ib.z - ib.depth * 0.5, Math.PI, ib.color, vScale);
+      pushScaledWallQuad(bucket, ib.depth, ib.height, ib.x + ib.width * 0.5, cy, ib.z, Math.PI * 0.5, ib.color, vScale);
+      pushScaledWallQuad(bucket, ib.depth, ib.height, ib.x - ib.width * 0.5, cy, ib.z, -Math.PI * 0.5, ib.color, vScale);
+      pushTransformedGeo(
+        cityUnifiedSolidsGeos,
+        new THREE.PlaneGeometry(ib.width, ib.depth),
+        ib.x,
+        gy + ib.height,
+        ib.z,
+        -Math.PI * 0.5,
+        0,
+        0,
+        1,
+        1,
+        1,
+        0x5a6878
+      );
+    }
+  }
+
+  // Finalize the 4 shared PBR building facade meshes (castShadow ONLY on tall skyscraper 'tower' mesh for peak FPS!)
   const cityShadowCasters = new Set<THREE.Object3D>();
   (['office', 'residential', 'hospital', 'tower'] as const).forEach((key) => {
     const merged = mergeNormalizedGeos(facadeBuckets[key], true);
     if (!merged) return;
     const mesh = new THREE.Mesh(merged, sharedFacadeMats[key]);
-    mesh.castShadow = true;
+    const isSkyscraperShadow = key === 'tower';
+    mesh.castShadow = isSkyscraperShadow;
     mesh.receiveShadow = true;
     root.add(mesh);
     raycastTargets.push(mesh);
     cityFixedMeshes.add(mesh);
-    cityShadowCasters.add(mesh);
+    if (isSkyscraperShadow) cityShadowCasters.add(mesh);
   });
 
   // 1 single draw call for ALL building podiums, roof caps, crowns, spires, Central Park & Arena Central Stadium!
@@ -2100,11 +3238,11 @@ export function buildCoastalIslandWorld(
   if (mergedCityMicroDetails) {
     const m = new THREE.Mesh(mergedCityMicroDetails, vertexColorLambertMat);
     m.castShadow = false;
-    m.receiveShadow = true;
+    m.receiveShadow = false;
     root.add(m);
     cityFixedMeshes.add(m);
     if (mergedCityMicroDetails.boundingSphere) {
-      spatialLOD.addDetailLayer(m, mergedCityMicroDetails.boundingSphere.clone(), 540, 450);
+      spatialLOD.addDetailLayer(m, mergedCityMicroDetails.boundingSphere.clone(), 420, 320);
     }
   }
 
@@ -2508,7 +3646,7 @@ export function buildCoastalIslandWorld(
     })
   );
 
-  for (const padId of ['pad_pine_peak', 'pad_ski_base']) {
+  for (const padId of ['pad_pine_peak', 'pad_ski_base', 'pad_snow_plains']) {
     const pad = helipads.find((h) => h.id === padId);
     if (!pad) continue;
     const plinth = new THREE.Mesh(trackGeo(new THREE.BoxGeometry(22, 3.4, 22)), darkConcreteMat);
@@ -3357,54 +4495,289 @@ export function buildCoastalIslandWorld(
     root.add(resortGroup);
   }
 
-  // 10 Beachfront Thatched Kiosks along 2x Costa do Sol
-  const kioskAngles = [0.72, 0.80, 0.87, 0.96, 1.04, 1.12, 1.21, 1.29, 1.36, 1.42];
-  for (const kang of kioskAngles) {
-    const kr = getIslandCoastRadius(kang) - 64;
-    const kx = Math.cos(kang) * kr;
-    const kz = Math.sin(kang) * kr;
-    if (Math.hypot(kx - BEACH_PAD_POS.x, kz - BEACH_PAD_POS.z) < 30) continue;
-    let nearResort = false;
-    for (const res of RESORT_HOTELS) {
-      if (Math.hypot(kx - res.x, kz - res.z) < 42) nearResort = true;
+  // === 10x EXPANDED COSTA DO SOL BOARDWALK ("AVENIDA BEIRA-MAR / ORLA") + BEACH PROPS ===
+  const boardwalkPoints: Array<{ x: number; z: number; y: number }> = [];
+  const boardwalkPalms: Array<{ x: number; y: number; z: number; scale: number; yaw: number }> = [];
+  const boardwalkLamps: Array<{ x: number; z: number; y: number; rotY: number }> = [];
+
+  const buildBoardwalkArc = (angStart: number, angEnd: number, steps: number) => {
+    const arcPts: Array<{ x: number; z: number }> = [];
+    for (let s = 0; s <= steps; s++) {
+      const ang = angStart + (s / steps) * (angEnd - angStart);
+      const r = getIslandCoastRadius(ang) - 134;
+      const bx = Math.cos(ang) * r;
+      const bz = Math.sin(ang) * r;
+      if (getRiverSample(bx, bz).dist < 38) continue;
+      arcPts.push({ x: bx, z: bz });
+      boardwalkPoints.push({ x: bx, z: bz, y: getTerrainHeight(bx, bz) });
     }
-    if (nearResort) continue;
-    const ky = getTerrainHeight(kx, kz);
-    if (ky < 0.8) continue;
-    const kg = new THREE.Group();
-    kg.position.set(kx, ky, kz);
-    const counter = new THREE.Mesh(trackGeo(new THREE.CylinderGeometry(2.1, 2.2, 1.35, 8)), warmTimberMat);
-    counter.position.y = 0.68;
-    kg.add(counter);
-    const roof = new THREE.Mesh(trackGeo(new THREE.ConeGeometry(3.8, 2.1, 8)), pavilionRoofMat);
-    roof.position.y = 3.5;
-    roof.castShadow = true;
-    kg.add(roof);
-    for (let p = 0; p < 4; p++) {
-      const pa = (p / 4) * Math.PI * 2;
-      const post = new THREE.Mesh(trackGeo(new THREE.CylinderGeometry(0.11, 0.13, 2.8, 5)), timberMat);
-      post.position.set(Math.cos(pa) * 1.9, 1.4, Math.sin(pa) * 1.9);
-      kg.add(post);
+    if (arcPts.length < 2) return;
+
+    const bwGeo = makeUVRibbonGeo(arcPts, 5.25, 0.22, 14, 0);
+    const bwMesh = new THREE.Mesh(trackGeo(bwGeo), boardwalkMat);
+    bwMesh.receiveShadow = true;
+    bwMesh.castShadow = false;
+    root.add(bwMesh);
+    cityFixedMeshes.add(bwMesh);
+
+    // Aligned Coconut Palms + Coastal Streetlamps along the Beira-Mar promenade
+    for (let i = 1; i < arcPts.length - 1; i++) {
+      const prev = arcPts[i - 1];
+      const cur = arcPts[i];
+      const next = arcPts[i + 1];
+      const dx = next.x - prev.x;
+      const dz = next.z - prev.z;
+      const len = Math.hypot(dx, dz) || 1;
+      const nx = -dz / len;
+      const nz = dx / len;
+      const curY = getTerrainHeight(cur.x, cur.z);
+      if (curY < 1.2 || curY > 9.5) continue;
+
+      for (const side of [-1, 1]) {
+        const px = cur.x + nx * side * 6.8;
+        const pz = cur.z + nz * side * 6.8;
+        if (Math.hypot(px - BEACH_PAD_POS.x, pz - BEACH_PAD_POS.z) < 34) continue;
+        if (getHighwaySample(px, pz).dist < 18) continue;
+        let nearResort = false;
+        for (const res of RESORT_HOTELS) {
+          if (Math.hypot(px - res.x, pz - res.z) < 42) nearResort = true;
+        }
+        if (nearResort) continue;
+        const py = getTerrainHeight(px, pz);
+        if (py >= 1.1 && py <= 9.5) {
+          boardwalkPalms.push({
+            x: px,
+            y: py,
+            z: pz,
+            scale: 1.05 + ((i + (side > 0 ? 1 : 0)) % 3) * 0.14,
+            yaw: Math.atan2(nx * side, nz * side) + 0.4,
+          });
+        }
+      }
+
+      if (i % 2 === 0) {
+        const lx = cur.x + nx * 4.4;
+        const lz = cur.z + nz * 4.4;
+        const ly = getTerrainHeight(lx, lz);
+        if (ly >= 1.2 && ly <= 9.5 && getHighwaySample(lx, lz).dist >= 14) {
+          boardwalkLamps.push({
+            x: lx,
+            z: lz,
+            y: ly + 0.18,
+            rotY: Math.atan2(-nx, -nz),
+          });
+        }
+      }
     }
-    root.add(kg);
+  };
+
+  buildBoardwalkArc(0.75, 1.44, 96);
+  buildBoardwalkArc(0.57, 0.655, 16);
+
+  if (boardwalkLamps.length > 0) {
+    const bwPoleInst = new THREE.InstancedMesh(poleGeo, lampPoleMat, boardwalkLamps.length);
+    const bwBulbInst = new THREE.InstancedMesh(bulbGeo, lampBulbMat, boardwalkLamps.length);
+    const bwPoolInst = new THREE.InstancedMesh(poolGeo, lampGlowPoolMat, boardwalkLamps.length);
+    const bwDummy = new THREE.Object3D();
+    for (let i = 0; i < boardwalkLamps.length; i++) {
+      const lp = boardwalkLamps[i];
+      bwDummy.position.set(lp.x, lp.y, lp.z);
+      bwDummy.rotation.set(0, lp.rotY, 0);
+      bwDummy.scale.setScalar(1);
+      bwDummy.updateMatrix();
+      bwPoleInst.setMatrixAt(i, bwDummy.matrix);
+      bwBulbInst.setMatrixAt(i, bwDummy.matrix);
+
+      bwDummy.position.set(
+        lp.x + Math.sin(lp.rotY) * 1.74,
+        lp.y + 0.06,
+        lp.z + Math.cos(lp.rotY) * 1.74
+      );
+      bwDummy.rotation.set(0, 0, 0);
+      bwDummy.updateMatrix();
+      bwPoolInst.setMatrixAt(i, bwDummy.matrix);
+    }
+    for (const im of [bwPoleInst, bwBulbInst, bwPoolInst]) {
+      im.instanceMatrix.needsUpdate = true;
+      im.castShadow = false;
+      im.computeBoundingSphere();
+      root.add(im);
+    }
+    if (bwPoleInst.boundingSphere) {
+      spatialLOD.addDetailLayer(bwPoleInst, bwPoleInst.boundingSphere.clone(), 860, 680);
+      spatialLOD.addDetailLayer(bwBulbInst, bwPoleInst.boundingSphere.clone(), 980, 760, true);
+      spatialLOD.addDetailLayer(bwPoolInst, bwPoleInst.boundingSphere.clone(), 860, 680, true);
+    }
   }
 
-  // Instanced Colorful Beach Umbrellas (~72 instances along 2x Costa do Sol shoreline ONLY)
-  const umbrellaPalette = [0xd93b3b, 0x0ea5e9, 0xeab308, 0xf97316, 0x10b981, 0xec4899];
+  const isNearBoardwalk = (x: number, z: number, minDist = 14): boolean => {
+    const minSq = minDist * minDist;
+    for (let i = 0; i < boardwalkPoints.length; i++) {
+      const bp = boardwalkPoints[i];
+      const dx = x - bp.x;
+      const dz = z - bp.z;
+      if (dx * dx + dz * dz < minSq) return true;
+    }
+    return false;
+  };
+
+  // 1. 42 Instanced Beachfront Thatched Kiosks (quiosques) — 2 draw calls total!
+  const kioskPoints: Array<{ x: number; y: number; z: number; yaw: number }> = [];
+  for (let i = 0; i < 46; i++) {
+    const kang = 0.60 + (i / 45) * (1.45 - 0.60);
+    const kr = getIslandCoastRadius(kang) - 115 - (i % 3) * 32;
+    const kx = Math.cos(kang) * kr;
+    const kz = Math.sin(kang) * kr;
+    if (Math.hypot(kx - BEACH_PAD_POS.x, kz - BEACH_PAD_POS.z) < 42) continue;
+    if (getHighwaySample(kx, kz).dist < 22) continue;
+    if (isNearBoardwalk(kx, kz, 13)) continue;
+    let blocked = false;
+    for (const res of RESORT_HOTELS) {
+      if (Math.hypot(kx - res.x, kz - res.z) < 52) blocked = true;
+    }
+    for (const bp of BEACH_PIERS) {
+      if (Math.hypot(kx - bp.x1, kz - bp.z1) < 28) blocked = true;
+    }
+    if (blocked) continue;
+    const ky = getTerrainHeight(kx, kz);
+    if (ky < 1.0 || ky > 8.5) continue;
+    kioskPoints.push({ x: kx, y: ky, z: kz, yaw: kang + Math.PI * 0.5 });
+  }
+  if (kioskPoints.length > 0) {
+    const kioskBaseParts: THREE.BufferGeometry[] = [];
+    pushTransformedGeo(kioskBaseParts, new THREE.CylinderGeometry(2.3, 2.45, 1.45, 8), 0, 0.72, 0, 0, 0, 0, 1, 1, 1, 0x99653a);
+    for (let p = 0; p < 4; p++) {
+      const pa = (p / 4) * Math.PI * 2 + Math.PI * 0.25;
+      pushTransformedGeo(
+        kioskBaseParts,
+        new THREE.CylinderGeometry(0.12, 0.14, 3.0, 5),
+        Math.cos(pa) * 2.1,
+        1.5,
+        Math.sin(pa) * 2.1,
+        0,
+        0,
+        0,
+        1,
+        1,
+        1,
+        0x723e1d
+      );
+    }
+    const kioskBaseGeo = mergeNormalizedGeos(kioskBaseParts, true)!;
+    const kioskRoofGeo = trackGeo(new THREE.ConeGeometry(4.2, 2.3, 8));
+    kioskRoofGeo.translate(0, 3.85, 0);
+
+    const kBaseInst = new THREE.InstancedMesh(kioskBaseGeo, vertexColorLambertMat, kioskPoints.length);
+    const kRoofInst = new THREE.InstancedMesh(kioskRoofGeo, pavilionRoofMat, kioskPoints.length);
+    const kDummy = new THREE.Object3D();
+    kioskPoints.forEach((kp, idx) => {
+      kDummy.position.set(kp.x, kp.y, kp.z);
+      kDummy.rotation.set(0, kp.yaw, 0);
+      kDummy.scale.setScalar(1);
+      kDummy.updateMatrix();
+      kBaseInst.setMatrixAt(idx, kDummy.matrix);
+      kRoofInst.setMatrixAt(idx, kDummy.matrix);
+    });
+    kBaseInst.instanceMatrix.needsUpdate = true;
+    kRoofInst.instanceMatrix.needsUpdate = true;
+    kBaseInst.castShadow = false;
+    kRoofInst.castShadow = false;
+    kBaseInst.computeBoundingSphere();
+    kRoofInst.computeBoundingSphere();
+    root.add(kBaseInst, kRoofInst);
+    if (kRoofInst.boundingSphere) {
+      spatialLOD.addDetailLayer(kBaseInst, kRoofInst.boundingSphere.clone(), 1250, 950);
+      spatialLOD.addDetailLayer(kRoofInst, kRoofInst.boundingSphere.clone(), 1250, 950);
+    }
+  }
+
+  // 2. ~135 Instanced Beach Shade Tents / Gazebos (barracas/tendas de praia) — 2 draw calls total!
+  const tentPalette = [0xf8fafc, 0x0ea5e9, 0xf97316, 0x10b981, 0xeab308, 0xec4899, 0x3b82f6];
+  const tentPoints: Array<{ x: number; y: number; z: number; yaw: number; color: number }> = [];
+  for (let i = 0; i < 150; i++) {
+    const ang = 0.60 + (i / 149) * (1.45 - 0.60);
+    const r = getIslandCoastRadius(ang) - 68 - (i % 5) * 28;
+    const tx = Math.cos(ang) * r;
+    const tz = Math.sin(ang) * r;
+    if (Math.hypot(tx - BEACH_PAD_POS.x, tz - BEACH_PAD_POS.z) < 36) continue;
+    if (getHighwaySample(tx, tz).dist < 20) continue;
+    if (isNearBoardwalk(tx, tz, 12)) continue;
+    let blocked = false;
+    for (const bp of BEACH_PIERS) {
+      if (Math.hypot(tx - bp.x1, tz - bp.z1) < 26) blocked = true;
+    }
+    for (const res of RESORT_HOTELS) {
+      if (Math.hypot(tx - res.x, tz - res.z) < 46) blocked = true;
+    }
+    if (blocked) continue;
+    const ty = getTerrainHeight(tx, tz);
+    if (ty < 0.75 || ty > 7.8) continue;
+    tentPoints.push({
+      x: tx,
+      y: ty,
+      z: tz,
+      yaw: ang + (i % 3) * 0.15,
+      color: tentPalette[i % tentPalette.length],
+    });
+  }
+  if (tentPoints.length > 0) {
+    const tentFrameParts: THREE.BufferGeometry[] = [];
+    for (const px of [-2.1, 2.1]) {
+      for (const pz of [-2.1, 2.1]) {
+        pushTransformedGeo(tentFrameParts, new THREE.CylinderGeometry(0.08, 0.08, 2.6, 5), px, 1.3, pz);
+      }
+    }
+    const tentFrameGeo = mergeNormalizedGeos(tentFrameParts, false)!;
+    const tentRoofGeo = trackGeo(new THREE.ConeGeometry(3.35, 1.45, 4));
+    tentRoofGeo.rotateY(Math.PI / 4);
+    tentRoofGeo.translate(0, 3.2, 0);
+    const tentCanopyMat = trackMat(new THREE.MeshLambertMaterial({ color: 0xffffff }));
+    const tFrameInst = new THREE.InstancedMesh(tentFrameGeo, concreteMat, tentPoints.length);
+    const tRoofInst = new THREE.InstancedMesh(tentRoofGeo, tentCanopyMat, tentPoints.length);
+    const tDummy = new THREE.Object3D();
+    const tCol = new THREE.Color();
+    tentPoints.forEach((tp, idx) => {
+      tDummy.position.set(tp.x, tp.y, tp.z);
+      tDummy.rotation.set(0, tp.yaw, 0);
+      tDummy.scale.setScalar(1);
+      tDummy.updateMatrix();
+      tFrameInst.setMatrixAt(idx, tDummy.matrix);
+      tRoofInst.setMatrixAt(idx, tDummy.matrix);
+      tCol.setHex(tp.color);
+      tRoofInst.setColorAt(idx, tCol);
+    });
+    tFrameInst.instanceMatrix.needsUpdate = true;
+    tRoofInst.instanceMatrix.needsUpdate = true;
+    if (tRoofInst.instanceColor) tRoofInst.instanceColor.needsUpdate = true;
+    tFrameInst.castShadow = false;
+    tRoofInst.castShadow = false;
+    tFrameInst.computeBoundingSphere();
+    tRoofInst.computeBoundingSphere();
+    root.add(tFrameInst, tRoofInst);
+    if (tRoofInst.boundingSphere) {
+      spatialLOD.addDetailLayer(tFrameInst, tRoofInst.boundingSphere.clone(), 980, 720);
+      spatialLOD.addDetailLayer(tRoofInst, tRoofInst.boundingSphere.clone(), 980, 720);
+    }
+  }
+
+  // 3. ~340 Instanced Colorful Beach Umbrellas (guarda-sóis) along the 10x Costa do Sol shoreline
+  const umbrellaPalette = [0xd93b3b, 0x0ea5e9, 0xeab308, 0xf97316, 0x10b981, 0xec4899, 0x8b5cf6];
   const umbrellaPoints: Array<{ x: number; y: number; z: number; color: number }> = [];
-  for (let i = 0; i < 76; i++) {
-    const ang = 0.70 + (i / 75) * (1.42 - 0.70);
-    const r = getIslandCoastRadius(ang) - 28 - (i % 4) * 16;
+  for (let i = 0; i < 360; i++) {
+    const ang = 0.59 + (i / 359) * (1.46 - 0.59);
+    const r = getIslandCoastRadius(ang) - 24 - (i % 7) * 24;
     const ux = Math.cos(ang) * r;
     const uz = Math.sin(ang) * r;
-    if (Math.hypot(ux - BEACH_PAD_POS.x, uz - BEACH_PAD_POS.z) < 28) continue;
+    if (Math.hypot(ux - BEACH_PAD_POS.x, uz - BEACH_PAD_POS.z) < 32) continue;
+    if (getHighwaySample(ux, uz).dist < 18) continue;
+    if (isNearBoardwalk(ux, uz, 10)) continue;
     let nearPier = false;
     for (const bp of BEACH_PIERS) {
       if (Math.hypot(ux - bp.x1, uz - bp.z1) < 22) nearPier = true;
     }
     if (nearPier) continue;
     const uy = getTerrainHeight(ux, uz);
-    if (uy < 0.7 || uy > 5.8) continue;
+    if (uy < 0.65 || uy > 7.2) continue;
     umbrellaPoints.push({ x: ux, y: uy, z: uz, color: umbrellaPalette[i % umbrellaPalette.length] });
   }
   if (umbrellaPoints.length > 0) {
@@ -3412,11 +4785,10 @@ export function buildCoastalIslandWorld(
     uPoleGeo.translate(0, 1.4, 0);
     const uCanopyGeo = trackGeo(new THREE.ConeGeometry(2.35, 0.95, 8));
     uCanopyGeo.translate(0, 2.85, 0);
-    const uCanopyMat = trackMat(
-      new THREE.MeshStandardMaterial({ color: 0xffffff, roughness: 0.88, metalness: 0.0 })
-    );
+    const uCanopyMat = trackMat(new THREE.MeshLambertMaterial({ color: 0xffffff }));
     const uPoleInst = new THREE.InstancedMesh(uPoleGeo, concreteMat, umbrellaPoints.length);
     const uCanopyInst = new THREE.InstancedMesh(uCanopyGeo, uCanopyMat, umbrellaPoints.length);
+    uPoleInst.castShadow = false;
     uCanopyInst.castShadow = false;
     const uDummy = new THREE.Object3D();
     const uCol = new THREE.Color();
@@ -3437,8 +4809,8 @@ export function buildCoastalIslandWorld(
     uCanopyInst.computeBoundingSphere();
     root.add(uPoleInst, uCanopyInst);
     if (uCanopyInst.boundingSphere) {
-      spatialLOD.addDetailLayer(uPoleInst, uCanopyInst.boundingSphere.clone(), 540, 450);
-      spatialLOD.addDetailLayer(uCanopyInst, uCanopyInst.boundingSphere.clone(), 540, 450);
+      spatialLOD.addDetailLayer(uPoleInst, uCanopyInst.boundingSphere.clone(), 860, 620);
+      spatialLOD.addDetailLayer(uCanopyInst, uCanopyInst.boundingSphere.clone(), 860, 620);
     }
   }
 
@@ -3532,16 +4904,8 @@ export function buildCoastalIslandWorld(
   lighthouseGroup.add(lighthouseBeamGroup);
   root.add(lighthouseGroup);
 
-  // === 6F. THREE FAR OFFSHORE OIL RIGS (Alpha, Bravo & Charlie Spread Around the Ocean) ===
-  const rigSteelMat = trackMat(
-    new THREE.MeshStandardMaterial({ color: 0x334155, roughness: 0.65, metalness: 0.5 })
-  );
-  const rigRustOrangeMat = trackMat(
-    new THREE.MeshStandardMaterial({ color: 0xcc5520, roughness: 0.65, metalness: 0.28 })
-  );
-  const rigYellowMat = trackMat(
-    new THREE.MeshStandardMaterial({ color: 0xe5b818, roughness: 0.52, metalness: 0.2 })
-  );
+  // === 6F. THREE MASSIVE MULTI-DECK OFFSHORE OIL RIGS (Master Instanced Megastructure: Alpha, Bravo & Charlie) ===
+  const BASE_RIG_DECK_Y = 43.0;
   const rigRedBeaconMat = trackMat(
     new THREE.MeshStandardMaterial({
       color: 0xff2a2a,
@@ -3561,6 +4925,14 @@ export function buildCoastalIslandWorld(
       blending: THREE.AdditiveBlending,
     })
   );
+  const rigFlareSmokeMat = trackMat(
+    new THREE.MeshLambertMaterial({
+      color: 0x262930,
+      transparent: true,
+      opacity: 0.56,
+      depthWrite: false,
+    })
+  );
   const rigBeaconGlowMat = trackMat(
     new THREE.MeshBasicMaterial({
       color: 0xff5226,
@@ -3568,6 +4940,20 @@ export function buildCoastalIslandWorld(
       opacity: 0.38,
       depthWrite: false,
       blending: THREE.AdditiveBlending,
+    })
+  );
+  const rigPadGreenMat = trackMat(
+    new THREE.MeshLambertMaterial({
+      color: 0x4ade80,
+      emissive: 0x22c55e,
+      emissiveIntensity: 1.0,
+    })
+  );
+  const rigWindsockMat = trackMat(
+    new THREE.MeshLambertMaterial({
+      color: 0xf97316,
+      emissive: 0xea580c,
+      emissiveIntensity: 0.35,
     })
   );
 
@@ -3580,189 +4966,922 @@ export function buildCoastalIslandWorld(
       polygonOffsetUnits: -1,
     })
   );
+  const oilNetTex = trackTex(createHelideckNetTexture(maxAnisotropy));
+  const oilNetMat = trackMat(
+    new THREE.MeshLambertMaterial({
+      map: oilNetTex,
+      alphaTest: 0.42,
+      side: THREE.DoubleSide,
+    })
+  );
 
   const rigSpheres: THREE.Sphere[] = OIL_RIGS.map(
-    (rig) => new THREE.Sphere(new THREE.Vector3(rig.x, rig.deckY + 12, rig.z), 74)
+    (rig) => new THREE.Sphere(new THREE.Vector3(rig.x + 12, rig.deckY + 34, rig.z - 12), 185)
   );
   const rigLegFoamCoords: Array<{ x: number; y: number; z: number; rigIdx: number }> = [];
   const rigFlareCoords: Array<{ x: number; y: number; z: number; phase: number; rigIdx: number }> = [];
+  const rigWindsockCoords: Array<{ x: number; y: number; z: number; rigIdx: number }> = [];
+  const rigGreenLightCoords: Array<{ x: number; y: number; z: number }> = [];
   const osvEntries: Array<{ x: number; baseY: number; z: number; yaw: number; phase: number }> = [];
 
-  // Shared Oil Rig geometries reused across Alpha, Bravo & Charlie
-  const rigLegFoamGeo = trackGeo(new THREE.RingGeometry(2.1, 4.35, 16));
+  // Helpers for exact point-to-point structural trusses, stairs, cranes & containers in master rig space
+  const _rigVecA = new THREE.Vector3();
+  const _rigVecB = new THREE.Vector3();
+  const _rigDir = new THREE.Vector3();
+  const _rigMid = new THREE.Vector3();
+  const _rigQuat = new THREE.Quaternion();
+  const _rigScale = new THREE.Vector3(1, 1, 1);
+  const _rigMat4 = new THREE.Matrix4();
+  const _rigUp = new THREE.Vector3(0, 1, 0);
+  const _rigColor = new THREE.Color();
+
+  const pushRigColorGeo = (
+    bucket: THREE.BufferGeometry[],
+    geo: THREE.BufferGeometry,
+    mat4: THREE.Matrix4,
+    colorHex: number
+  ) => {
+    geo.applyMatrix4(mat4);
+    _rigColor.setHex(colorHex);
+    const count = geo.attributes.position.count;
+    const colors = new Float32Array(count * 3);
+    for (let i = 0; i < count; i++) {
+      colors[i * 3] = _rigColor.r;
+      colors[i * 3 + 1] = _rigColor.g;
+      colors[i * 3 + 2] = _rigColor.b;
+    }
+    geo.setAttribute('color', new THREE.BufferAttribute(colors, 3));
+    bucket.push(geo);
+  };
+
+  const pushRigStrut = (
+    bucket: THREE.BufferGeometry[],
+    x1: number,
+    y1: number,
+    z1: number,
+    x2: number,
+    y2: number,
+    z2: number,
+    radius: number,
+    colorHex: number,
+    radialSegs = 6
+  ) => {
+    _rigVecA.set(x1, y1, z1);
+    _rigVecB.set(x2, y2, z2);
+    _rigDir.subVectors(_rigVecB, _rigVecA);
+    const len = _rigDir.length();
+    if (len < 0.05) return;
+    _rigDir.divideScalar(len);
+    _rigMid.addVectors(_rigVecA, _rigVecB).multiplyScalar(0.5);
+    _rigQuat.setFromUnitVectors(_rigUp, _rigDir);
+    _rigScale.set(1, 1, 1);
+    _rigMat4.compose(_rigMid, _rigQuat, _rigScale);
+    pushRigColorGeo(bucket, new THREE.CylinderGeometry(radius, radius, len, radialSegs), _rigMat4, colorHex);
+  };
+
+  const pushRigRailSpan = (
+    bucket: THREE.BufferGeometry[],
+    x1: number,
+    z1: number,
+    x2: number,
+    z2: number,
+    baseY: number,
+    railColor = 0xe5b818
+  ) => {
+    const len = Math.hypot(x2 - x1, z2 - z1);
+    if (len < 0.5) return;
+    pushRigStrut(bucket, x1, baseY + 1.32, z1, x2, baseY + 1.32, z2, 0.09, railColor, 4);
+    pushRigStrut(bucket, x1, baseY + 0.68, z1, x2, baseY + 0.68, z2, 0.07, railColor, 4);
+    const posts = Math.max(2, Math.round(len / 8.5) + 1);
+    for (let p = 0; p < posts; p++) {
+      const t = p / (posts - 1);
+      const px = THREE.MathUtils.lerp(x1, x2, t);
+      const pz = THREE.MathUtils.lerp(z1, z2, t);
+      pushRigStrut(bucket, px, baseY, pz, px, baseY + 1.38, pz, 0.08, railColor, 4);
+    }
+  };
+
+  const pushRigStaircase = (
+    bucket: THREE.BufferGeometry[],
+    x1: number,
+    y1: number,
+    z1: number,
+    x2: number,
+    y2: number,
+    z2: number,
+    halfW = 1.15
+  ) => {
+    const dx = x2 - x1;
+    const dz = z2 - z1;
+    const horiz = Math.max(0.01, Math.hypot(dx, dz));
+    const nx = (-dz / horiz) * halfW;
+    const nz = (dx / horiz) * halfW;
+    // Two stringers & yellow handrails
+    for (const s of [-1, 1]) {
+      pushRigStrut(
+        bucket,
+        x1 + nx * s,
+        y1,
+        z1 + nz * s,
+        x2 + nx * s,
+        y2,
+        z2 + nz * s,
+        0.16,
+        0x334155,
+        4
+      );
+      pushRigStrut(
+        bucket,
+        x1 + nx * s,
+        y1 + 1.25,
+        z1 + nz * s,
+        x2 + nx * s,
+        y2 + 1.25,
+        z2 + nz * s,
+        0.09,
+        0xe5b818,
+        4
+      );
+    }
+    const steps = Math.max(5, Math.round(Math.hypot(horiz, y2 - y1) / 2.3));
+    const yaw = Math.atan2(dx, dz);
+    for (let i = 1; i < steps; i++) {
+      const t = i / steps;
+      const sx = THREE.MathUtils.lerp(x1, x2, t);
+      const sy = THREE.MathUtils.lerp(y1, y2, t);
+      const sz = THREE.MathUtils.lerp(z1, z2, t);
+      pushTransformedGeo(bucket, new THREE.BoxGeometry(halfW * 2, 0.16, 0.9), sx, sy, sz, 0, yaw, 0, 1, 1, 1, 0x475569);
+    }
+  };
+
+  // Build ONE hyper-detailed Master Oil Rig geometry set, then instance across all 3 platforms!
+  const masterRigSolidParts: THREE.BufferGeometry[] = [];
+  const masterRigWindowParts: THREE.BufferGeometry[] = [];
+
+  // 1) JACKET STRUCTURE: 6 massive steel columns + splash-zone rust collars + 2-tier X-bracing + Boat Landing
+  const legXs = [-52, 0, 52];
+  const legZs = [-38, 38];
+  for (const lx of legXs) {
+    for (const lz of legZs) {
+      // Deep submerged dark marine leg (-48 .. -3.5)
+      pushTransformedGeo(
+        masterRigSolidParts,
+        new THREE.CylinderGeometry(3.15, 4.1, 44.5, 10),
+        lx,
+        -25.75,
+        lz,
+        0,
+        0,
+        0,
+        1,
+        1,
+        1,
+        0x253342
+      );
+      // Tidal splash-zone oxidized rust & marine wear collar (-3.5 .. +5.5)
+      pushTransformedGeo(
+        masterRigSolidParts,
+        new THREE.CylinderGeometry(3.25, 3.35, 9.0, 10),
+        lx,
+        1.0,
+        lz,
+        0,
+        0,
+        0,
+        1,
+        1,
+        1,
+        0x54301f
+      );
+      for (const flangeY of [0.35, 4.75, 29.6]) {
+        pushTransformedGeo(
+          masterRigSolidParts,
+          new THREE.CylinderGeometry(3.55, 3.55, 0.55, 10),
+          lx,
+          flangeY,
+          lz,
+          0,
+          0,
+          0,
+          1,
+          1,
+          1,
+          0x1e293b
+        );
+      }
+      // Upper weathered offshore orange jacket column (+5.5 .. +31.5)
+      pushTransformedGeo(
+        masterRigSolidParts,
+        new THREE.CylinderGeometry(2.75, 3.15, 26.0, 10),
+        lx,
+        18.5,
+        lz,
+        0,
+        0,
+        0,
+        1,
+        1,
+        1,
+        0xc8501c
+      );
+    }
+  }
+
+  // Jacket horizontal & diagonal X-bracing across 2 tiers (y: 3.5 -> 17.5 -> 30.8)
+  const jacketLevels = [3.5, 17.5, 30.8];
+  for (let lv = 0; lv < jacketLevels.length; lv++) {
+    const jy = jacketLevels[lv];
+    const col = lv === 0 ? 0x334155 : lv === 1 ? 0xc8501c : 0x3b4754;
+    for (const lz of legZs) {
+      pushRigStrut(masterRigSolidParts, -52, jy, lz, 0, jy, lz, 0.95, col, 6);
+      pushRigStrut(masterRigSolidParts, 0, jy, lz, 52, jy, lz, 0.95, col, 6);
+    }
+    for (const lx of legXs) {
+      pushRigStrut(masterRigSolidParts, lx, jy, -38, lx, jy, 38, 0.95, col, 6);
+    }
+  }
+  for (let tier = 0; tier < 2; tier++) {
+    const y0 = jacketLevels[tier];
+    const y1 = jacketLevels[tier + 1];
+    // Front & back faces (Z = -38, +38) X-braces across both X bays
+    for (const lz of legZs) {
+      for (const [xa, xb] of [
+        [-52, 0],
+        [0, 52],
+      ]) {
+        pushRigStrut(masterRigSolidParts, xa, y0, lz, xb, y1, lz, 0.68, 0x334155, 6);
+        pushRigStrut(masterRigSolidParts, xb, y0, lz, xa, y1, lz, 0.68, 0x334155, 6);
+      }
+    }
+    // Left, center & right transverse frames (X = -52, 0, +52) X-braces
+    for (const lx of legXs) {
+      pushRigStrut(masterRigSolidParts, lx, y0, -38, lx, y1, 38, 0.65, 0xc8501c, 6);
+      pushRigStrut(masterRigSolidParts, lx, y0, 38, lx, y1, -38, 0.65, 0xc8501c, 6);
+    }
+  }
+
+  // Boat Landing & Fender Dock at sea level (West face X = -56.5, Z = +12..+38, Y = 3.2m)
+  pushTransformedGeo(masterRigSolidParts, new THREE.BoxGeometry(8.2, 0.7, 26.0), -56.5, 3.2, 25, 0, 0, 0, 1, 1, 1, 0x3b4654);
+  pushTransformedGeo(masterRigSolidParts, new THREE.BoxGeometry(8.5, 0.35, 26.4), -56.5, 3.65, 25, 0, 0, 0, 1, 1, 1, 0xe5b818);
+  pushRigRailSpan(masterRigSolidParts, -60.4, 12.2, -60.4, 37.8, 3.7, 0xe5b818);
+  pushRigRailSpan(masterRigSolidParts, -60.4, 12.2, -52.5, 12.2, 3.7, 0xe5b818);
+  pushRigRailSpan(masterRigSolidParts, -60.4, 37.8, -52.5, 37.8, 3.7, 0xe5b818);
+  for (let fz = 14; fz <= 36; fz += 4.4) {
+    // Black rubber marine fenders + orange vertical bumper tubes
+    pushTransformedGeo(masterRigSolidParts, new THREE.CylinderGeometry(0.58, 0.58, 5.2, 8), -60.9, 1.4, fz, 0, 0, 0, 1, 1, 1, 0x161a22);
+    pushTransformedGeo(masterRigSolidParts, new THREE.CylinderGeometry(0.28, 0.28, 6.2, 6), -60.3, 1.8, fz + 2.2, 0, 0, 0, 1, 1, 1, 0xea580c);
+  }
+  // Access stairs from Boat Landing (y = 3.5) -> Mid-Jacket Landing (y = 17.5) -> Cellar Deck (y = 31.8)
+  pushTransformedGeo(masterRigSolidParts, new THREE.BoxGeometry(4.2, 0.5, 5.4), -54.5, 17.5, 13, 0, 0, 0, 1, 1, 1, 0x475569);
+  pushRigStaircase(masterRigSolidParts, -55.5, 3.6, 26, -54.5, 17.6, 15.5, 1.05);
+  pushRigStaircase(masterRigSolidParts, -54.5, 17.6, 11.0, -54.5, 31.6, 0.5, 1.05);
+
+  // 2) CELLAR DECK (Y = 28.2 .. 32.0, 128m x 96m): Heavy Steel I-Beams, Pressure Vessels, Generators & Thick Piping
+  for (const gz of [-38, -14, 14, 38]) {
+    pushTransformedGeo(masterRigSolidParts, new THREE.BoxGeometry(128, 2.7, 1.5), 0, 29.6, gz, 0, 0, 0, 1, 1, 1, 0x26313d);
+  }
+  for (const gx of [-52, -26, 0, 26, 52]) {
+    pushTransformedGeo(masterRigSolidParts, new THREE.BoxGeometry(1.5, 2.7, 96), gx, 29.6, 0, 0, 0, 0, 1, 1, 1, 0x26313d);
+  }
+  pushTransformedGeo(masterRigSolidParts, new THREE.BoxGeometry(128, 1.1, 96), 0, 31.45, 0, 0, 0, 0, 1, 1, 1, 0x3b4654);
+  pushTransformedGeo(masterRigSolidParts, new THREE.BoxGeometry(128.6, 0.45, 96.6), 0, 31.9, 0, 0, 0, 0, 1, 1, 1, 0xd4a115);
+  pushRigRailSpan(masterRigSolidParts, -63.6, -47.6, 63.6, -47.6, 32.0);
+  pushRigRailSpan(masterRigSolidParts, -63.6, 47.6, 63.6, 47.6, 32.0);
+  pushRigRailSpan(masterRigSolidParts, -63.6, -47.6, -63.6, 47.6, 32.0);
+  pushRigRailSpan(masterRigSolidParts, 63.6, -47.6, 63.6, 47.6, 32.0);
+
+  // Columns & knee braces supporting Main Deck above Cellar Deck (Y: 32.0 .. 41.4)
+  for (const cx of [-52, -26, 0, 26, 52]) {
+    for (const cz of [-38, 0, 38]) {
+      pushTransformedGeo(masterRigSolidParts, new THREE.BoxGeometry(1.8, 9.6, 1.8), cx, 36.8, cz, 0, 0, 0, 1, 1, 1, 0x334155);
+    }
+  }
+  // Cellar Deck horizontal separator tanks, yellow diesel generators & thick industrial manifolds
+  for (let t = 0; t < 3; t++) {
+    const tz = 18 + t * 9.5;
+    pushTransformedGeo(
+      masterRigSolidParts,
+      new THREE.CylinderGeometry(2.6, 2.6, 18.5, 12),
+      12,
+      35.4,
+      tz,
+      0,
+      0,
+      Math.PI / 2,
+      1,
+      1,
+      1,
+      0xdbe2ea
+    );
+    pushTransformedGeo(masterRigSolidParts, new THREE.BoxGeometry(1.4, 2.0, 5.4), 5, 33.0, tz, 0, 0, 0, 1, 1, 1, 0x334155);
+    pushTransformedGeo(masterRigSolidParts, new THREE.BoxGeometry(1.4, 2.0, 5.4), 19, 33.0, tz, 0, 0, 0, 1, 1, 1, 0x334155);
+  }
+  for (const gz of [16, 28]) {
+    pushTransformedGeo(masterRigSolidParts, new THREE.BoxGeometry(15, 5.0, 6.4), -38, 34.5, gz, 0, 0, 0, 1, 1, 1, 0xd99b16);
+    pushTransformedGeo(masterRigSolidParts, new THREE.CylinderGeometry(0.55, 0.55, 3.8, 8), -43, 38.4, gz, 0, 0, 0, 1, 1, 1, 0x1e293b);
+  }
+  // Thick under-deck pipe headers (firewater red, gas yellow, crude silver)
+  pushTransformedGeo(masterRigSolidParts, new THREE.CylinderGeometry(0.65, 0.65, 114, 8), 0, 39.2, -24, 0, 0, Math.PI / 2, 1, 1, 1, 0xc83228);
+  pushTransformedGeo(masterRigSolidParts, new THREE.CylinderGeometry(0.75, 0.75, 114, 8), 0, 39.2, -21.5, 0, 0, Math.PI / 2, 1, 1, 1, 0xeab308);
+  pushTransformedGeo(masterRigSolidParts, new THREE.CylinderGeometry(0.85, 0.85, 114, 8), 0, 39.2, -18.5, 0, 0, Math.PI / 2, 1, 1, 1, 0x94a3b8);
+  pushTransformedGeo(masterRigSolidParts, new THREE.CylinderGeometry(0.7, 0.7, 82, 8), 36, 39.2, 0, Math.PI / 2, 0, 0, 1, 1, 1, 0x94a3b8);
+
+  // 3) MAIN DECK (Y = 41.4 .. 43.0 = BASE_RIG_DECK_Y, 136m x 104m)
+  pushTransformedGeo(masterRigSolidParts, new THREE.BoxGeometry(136, 1.6, 104), 0, 42.2, 0, 0, 0, 0, 1, 1, 1, 0x44505d);
+  pushTransformedGeo(masterRigSolidParts, new THREE.BoxGeometry(137.0, 0.52, 105.0), 0, 42.78, 0, 0, 0, 0, 1, 1, 1, 0xe5b818);
+  // Subtle deck safety walkway & cargo laydown striping
+  pushTransformedGeo(masterRigSolidParts, new THREE.BoxGeometry(126, 0.08, 2.2), 0, 43.02, 4.5, 0, 0, 0, 1, 1, 1, 0xe5b818);
+  pushTransformedGeo(masterRigSolidParts, new THREE.BoxGeometry(2.2, 0.08, 92), -14, 43.02, 0, 0, 0, 0, 1, 1, 1, 0xe5b818);
+  // Main Deck full perimeter yellow guardrails
+  pushRigRailSpan(masterRigSolidParts, -67.6, -51.6, 67.6, -51.6, BASE_RIG_DECK_Y);
+  pushRigRailSpan(masterRigSolidParts, -67.6, 51.6, 67.6, 51.6, BASE_RIG_DECK_Y);
+  pushRigRailSpan(masterRigSolidParts, -67.6, -51.6, -67.6, 51.6, BASE_RIG_DECK_Y);
+  pushRigRailSpan(masterRigSolidParts, 67.6, -51.6, 67.6, 51.6, BASE_RIG_DECK_Y);
+
+  // External stairs Cellar Deck (32.0) -> Main Deck (43.0)
+  pushRigStaircase(masterRigSolidParts, -48, 32.0, 46, -34, BASE_RIG_DECK_Y, 46, 1.2);
+  pushRigStaircase(masterRigSolidParts, 62, 32.0, -16, 62, BASE_RIG_DECK_Y, -30, 1.2);
+
+  // Colorful Offshore Cargo Containers on Main Deck Laydown Yard
+  const containerDefs: Array<[number, number, number, number, number, number, number, number]> = [
+    [-8, 45.0, 34, 11.5, 4.0, 4.6, 0, 0x2563eb],
+    [5, 45.0, 34, 11.5, 4.0, 4.6, 0, 0xc92e2e],
+    [-8, 49.0, 34, 11.5, 4.0, 4.6, 0, 0xe85d1a],
+    [-8, 45.0, 26, 8.8, 3.8, 4.4, 0.06, 0xd9a014],
+    [3, 45.0, 26, 8.8, 3.8, 4.4, 0, 0x2563eb],
+    [14, 45.0, 38, 11.0, 4.0, 4.6, Math.PI / 2, 0xe85d1a],
+    [-22, 45.0, 36, 9.2, 4.0, 4.6, 0.12, 0x16a34a],
+    [-22, 49.0, 36, 9.2, 4.0, 4.6, 0.12, 0xc92e2e],
+  ];
+  for (const [cx, cy, cz, cw, ch, cd, ry, col] of containerDefs) {
+    pushTransformedGeo(masterRigSolidParts, new THREE.BoxGeometry(cw, ch, cd), cx, cy, cz, 0, ry, 0, 1, 1, 1, col);
+  }
+
+  // Drill Pipe Racks (rows of stacked steel drill pipes)
+  for (const pz of [11, 17]) {
+    pushTransformedGeo(masterRigSolidParts, new THREE.BoxGeometry(19, 0.55, 4.2), 1, BASE_RIG_DECK_Y + 0.3, pz, 0, 0, 0, 1, 1, 1, 0x334155);
+    for (let row = 0; row < 3; row++) {
+      pushTransformedGeo(
+        masterRigSolidParts,
+        new THREE.CylinderGeometry(0.42, 0.42, 18.2, 6),
+        1,
+        BASE_RIG_DECK_Y + 1.0 + row * 0.72,
+        pz - 1.0,
+        0,
+        0,
+        Math.PI / 2,
+        1,
+        1,
+        1,
+        0x717d8a
+      );
+      pushTransformedGeo(
+        masterRigSolidParts,
+        new THREE.CylinderGeometry(0.42, 0.42, 18.2, 6),
+        1,
+        BASE_RIG_DECK_Y + 1.0 + row * 0.72,
+        pz + 1.0,
+        0,
+        0,
+        Math.PI / 2,
+        1,
+        1,
+        1,
+        0x717d8a
+      );
+    }
+  }
+
+  // Large Offshore Cable & Umbilical Reels
+  for (const [rx, rz, spoolCol] of [
+    [-40, 20, 0xea580c],
+    [-49, 30, 0x1e293b],
+  ]) {
+    pushTransformedGeo(masterRigSolidParts, new THREE.CylinderGeometry(2.6, 2.6, 0.45, 12), rx, BASE_RIG_DECK_Y + 2.7, rz - 2.1, Math.PI / 2, 0, 0, 1, 1, 1, 0xe5b818);
+    pushTransformedGeo(masterRigSolidParts, new THREE.CylinderGeometry(2.6, 2.6, 0.45, 12), rx, BASE_RIG_DECK_Y + 2.7, rz + 2.1, Math.PI / 2, 0, 0, 1, 1, 1, 0xe5b818);
+    pushTransformedGeo(masterRigSolidParts, new THREE.CylinderGeometry(1.95, 1.95, 3.8, 12), rx, BASE_RIG_DECK_Y + 2.7, rz, Math.PI / 2, 0, 0, 1, 1, 1, spoolCol);
+    pushTransformedGeo(masterRigSolidParts, new THREE.BoxGeometry(2.4, 2.7, 5.2), rx, BASE_RIG_DECK_Y + 1.35, rz, 0, 0, 0, 1, 1, 1, 0x334155);
+  }
+
+  // 4 Tall Mud & Cement Silos near Drilling Area (X = +36..+47, Z = -34..-22)
+  for (const sx of [36, 46]) {
+    for (const sz of [-34, -23]) {
+      pushTransformedGeo(masterRigSolidParts, new THREE.CylinderGeometry(3.3, 3.3, 10.5, 12), sx, BASE_RIG_DECK_Y + 5.6, sz, 0, 0, 0, 1, 1, 1, 0xdbe2ea);
+      pushTransformedGeo(masterRigSolidParts, new THREE.CylinderGeometry(3.45, 3.45, 1.4, 12), sx, BASE_RIG_DECK_Y + 8.5, sz, 0, 0, 0, 1, 1, 1, 0xea580c);
+      pushTransformedGeo(masterRigSolidParts, new THREE.ConeGeometry(3.3, 2.4, 12), sx, BASE_RIG_DECK_Y + 12.05, sz, 0, 0, 0, 1, 1, 1, 0xcbd5e1);
+    }
+  }
+
+  // 4) UPPER PROCESS DECK / MEZZANINE MODULES (X: +22..+62, Z: +2..+46, Y = 52.0m)
+  const upperY = BASE_RIG_DECK_Y + 9.0;
+  for (const ux of [24, 42, 60]) {
+    for (const uz of [4, 24, 44]) {
+      pushTransformedGeo(masterRigSolidParts, new THREE.BoxGeometry(1.4, 9.0, 1.4), ux, BASE_RIG_DECK_Y + 4.5, uz, 0, 0, 0, 1, 1, 1, 0x334155);
+    }
+  }
+  pushTransformedGeo(masterRigSolidParts, new THREE.BoxGeometry(40, 1.1, 44), 42, upperY - 0.55, 24, 0, 0, 0, 1, 1, 1, 0x3f4c5a);
+  pushTransformedGeo(masterRigSolidParts, new THREE.BoxGeometry(40.5, 0.35, 44.5), 42, upperY - 0.1, 24, 0, 0, 0, 1, 1, 1, 0xe5b818);
+  pushRigRailSpan(masterRigSolidParts, 22.3, 2.3, 61.7, 2.3, upperY);
+  pushRigRailSpan(masterRigSolidParts, 22.3, 45.7, 61.7, 45.7, upperY);
+  pushRigRailSpan(masterRigSolidParts, 22.3, 2.3, 22.3, 45.7, upperY);
+  pushRigRailSpan(masterRigSolidParts, 61.7, 2.3, 61.7, 45.7, upperY);
+  pushRigStaircase(masterRigSolidParts, 20, BASE_RIG_DECK_Y, 16, 20, upperY, 4, 1.05);
+
+  // Process control rooms, scrubber towers & overhead pipe bridge
+  pushTransformedGeo(masterRigSolidParts, new THREE.BoxGeometry(18, 6.4, 14), 38, upperY + 3.2, 32, 0, 0, 0, 1, 1, 1, 0x94a3b8);
+  pushTransformedGeo(masterRigWindowParts, new THREE.BoxGeometry(18.25, 1.8, 9.5), 38, upperY + 4.2, 32, 0, 0, 0, 1, 1, 1, 0x1e293b);
+  pushTransformedGeo(masterRigSolidParts, new THREE.BoxGeometry(14, 5.2, 12), 40, upperY + 2.6, 13, 0, 0, 0, 1, 1, 1, 0x64748b);
+  for (const sx of [54, 54]) {
+    pushTransformedGeo(masterRigSolidParts, new THREE.CylinderGeometry(2.1, 2.1, 13.5, 10), sx, upperY + 6.75, 34, 0, 0, 0, 1, 1, 1, 0xcbd5e1);
+    pushTransformedGeo(masterRigSolidParts, new THREE.CylinderGeometry(1.75, 1.75, 11.0, 10), sx, upperY + 5.5, 41, 0, 0, 0, 1, 1, 1, 0xe2e8f0);
+  }
+  // Pipe rack bridge from Upper Process Deck -> Derrick & Flare Boom
+  pushTransformedGeo(masterRigSolidParts, new THREE.BoxGeometry(36, 1.4, 4.6), 44, upperY + 3.6, -14, 0, 0, 0, 1, 1, 1, 0x475569);
+  pushTransformedGeo(masterRigSolidParts, new THREE.CylinderGeometry(0.55, 0.55, 38, 8), 44, upperY + 4.9, -15.0, 0, 0, Math.PI / 2, 1, 1, 1, 0xc83228);
+  pushTransformedGeo(masterRigSolidParts, new THREE.CylinderGeometry(0.65, 0.65, 38, 8), 44, upperY + 4.9, -13.0, 0, 0, Math.PI / 2, 1, 1, 1, 0xeab308);
+
+  // 5) GIANT 7-TIER OPEN-LATTICE DRILLING DERRICK (Centered at X = +16, Z = -14, Y: 43 .. 131m)
+  const derX = 16;
+  const derZ = -14;
+  const drillFloorY = BASE_RIG_DECK_Y + 11.5; // 54.5m
+  // Substructure truss & drill floor
+  for (const dx of [-9.5, 9.5]) {
+    for (const dz of [-9.5, 9.5]) {
+      pushTransformedGeo(masterRigSolidParts, new THREE.BoxGeometry(1.7, 11.5, 1.7), derX + dx, BASE_RIG_DECK_Y + 5.75, derZ + dz, 0, 0, 0, 1, 1, 1, 0x334155);
+    }
+  }
+  pushRigStrut(masterRigSolidParts, derX - 9.5, BASE_RIG_DECK_Y, derZ - 9.5, derX + 9.5, drillFloorY, derZ - 9.5, 0.45, 0xc8501c);
+  pushRigStrut(masterRigSolidParts, derX + 9.5, BASE_RIG_DECK_Y, derZ - 9.5, derX - 9.5, drillFloorY, derZ - 9.5, 0.45, 0xc8501c);
+  pushRigStrut(masterRigSolidParts, derX - 9.5, BASE_RIG_DECK_Y, derZ + 9.5, derX + 9.5, drillFloorY, derZ + 9.5, 0.45, 0xc8501c);
+  pushRigStrut(masterRigSolidParts, derX + 9.5, BASE_RIG_DECK_Y, derZ + 9.5, derX - 9.5, drillFloorY, derZ + 9.5, 0.45, 0xc8501c);
+  pushTransformedGeo(masterRigSolidParts, new THREE.BoxGeometry(22, 1.2, 22), derX, drillFloorY - 0.5, derZ, 0, 0, 0, 1, 1, 1, 0x3f4c5a);
+  pushRigRailSpan(masterRigSolidParts, derX - 10.6, derZ - 10.6, derX + 10.6, derZ - 10.6, drillFloorY);
+  pushRigRailSpan(masterRigSolidParts, derX - 10.6, derZ + 10.6, derX + 10.6, derZ + 10.6, drillFloorY);
+  pushRigRailSpan(masterRigSolidParts, derX - 10.6, derZ - 10.6, derX - 10.6, derZ + 10.6, drillFloorY);
+  pushRigRailSpan(masterRigSolidParts, derX + 10.6, derZ - 10.6, derX + 10.6, derZ + 10.6, drillFloorY);
+  pushRigStaircase(masterRigSolidParts, derX - 10, BASE_RIG_DECK_Y, derZ + 18, derX - 10, drillFloorY, derZ + 10.5, 1.0);
+  // Driller's Control Doghouse Cabin on drill floor
+  pushTransformedGeo(masterRigSolidParts, new THREE.BoxGeometry(6.8, 4.4, 7.6), derX - 10.5, drillFloorY + 2.2, derZ, 0, 0, 0, 1, 1, 1, 0xe2e8f0);
+  pushTransformedGeo(masterRigWindowParts, new THREE.BoxGeometry(7.05, 1.7, 5.2), derX - 10.5, drillFloorY + 2.8, derZ, 0, 0, 0, 1, 1, 1, 0x1e293b);
+
+  // 7-tier tapered open-lattice pyramid (y: 54.5 -> 126.5, span 16m -> 5.6m)
+  const derTiers = 7;
+  const derHeight = 72.0;
+  const derBaseHalf = 8.0;
+  const derTopHalf = 2.8;
+  for (let t = 0; t < derTiers; t++) {
+    const f0 = t / derTiers;
+    const f1 = (t + 1) / derTiers;
+    const y0 = drillFloorY + f0 * derHeight;
+    const y1 = drillFloorY + f1 * derHeight;
+    const h0 = THREE.MathUtils.lerp(derBaseHalf, derTopHalf, f0);
+    const h1 = THREE.MathUtils.lerp(derBaseHalf, derTopHalf, f1);
+    const bayCol = t === 2 || t === 3 || t >= 5 ? 0xd93822 : 0xd8dee6;
+
+    const c0: Array<[number, number]> = [
+      [-h0, -h0],
+      [h0, -h0],
+      [h0, h0],
+      [-h0, h0],
+    ];
+    const c1: Array<[number, number]> = [
+      [-h1, -h1],
+      [h1, -h1],
+      [h1, h1],
+      [-h1, h1],
+    ];
+    for (let k = 0; k < 4; k++) {
+      const n = (k + 1) % 4;
+      // Corner chord
+      pushRigStrut(masterRigSolidParts, derX + c0[k][0], y0, derZ + c0[k][1], derX + c1[k][0], y1, derZ + c1[k][1], 0.36, bayCol, 6);
+      // Top horizontal girt
+      pushRigStrut(masterRigSolidParts, derX + c1[k][0], y1, derZ + c1[k][1], derX + c1[n][0], y1, derZ + c1[n][1], 0.24, bayCol, 5);
+      // X-brace diagonals on all 4 faces
+      pushRigStrut(masterRigSolidParts, derX + c0[k][0], y0, derZ + c0[k][1], derX + c1[n][0], y1, derZ + c1[n][1], 0.16, bayCol, 4);
+      pushRigStrut(masterRigSolidParts, derX + c0[n][0], y0, derZ + c0[n][1], derX + c1[k][0], y1, derZ + c1[k][1], 0.16, bayCol, 4);
+    }
+  }
+  // Monkeyboard & Upper Racking Work Platforms + Traveling Block + Crown Block
+  for (const [py, pw] of [
+    [drillFloorY + 29.0, 11.4],
+    [drillFloorY + 49.0, 9.2],
+  ]) {
+    pushTransformedGeo(masterRigSolidParts, new THREE.BoxGeometry(pw, 0.55, pw), derX, py, derZ, 0, 0, 0, 1, 1, 1, 0x334155);
+    pushRigRailSpan(masterRigSolidParts, derX - pw * 0.48, derZ - pw * 0.48, derX + pw * 0.48, derZ - pw * 0.48, py + 0.25);
+    pushRigRailSpan(masterRigSolidParts, derX - pw * 0.48, derZ + pw * 0.48, derX + pw * 0.48, derZ + pw * 0.48, py + 0.25);
+  }
+  pushTransformedGeo(masterRigSolidParts, new THREE.CylinderGeometry(0.45, 0.45, 68, 8), derX, drillFloorY + 34, derZ, 0, 0, 0, 1, 1, 1, 0x94a3b8);
+  pushTransformedGeo(masterRigSolidParts, new THREE.BoxGeometry(2.8, 5.2, 2.2), derX, drillFloorY + 38, derZ, 0, 0, 0, 1, 1, 1, 0xe5b818);
+  const crownY = drillFloorY + derHeight; // 126.5m
+  pushTransformedGeo(masterRigSolidParts, new THREE.BoxGeometry(6.8, 3.0, 6.8), derX, crownY + 1.5, derZ, 0, 0, 0, 1, 1, 1, 0xd93822);
+  pushTransformedGeo(masterRigSolidParts, new THREE.CylinderGeometry(0.22, 0.3, 4.0, 6), derX, crownY + 4.8, derZ, 0, 0, 0, 1, 1, 1, 0xe2e8f0);
+
+  // 6) LONG INCLINED LATTICE FLARE BOOM (X: +58 -> +112, Y: 45 -> 87, Z: -44 -> -78)
+  const flBase = new THREE.Vector3(58, BASE_RIG_DECK_Y + 2.0, -44);
+  const flTip = new THREE.Vector3(112, BASE_RIG_DECK_Y + 44.0, -78);
+  const flAxis = new THREE.Vector3().subVectors(flTip, flBase).normalize();
+  const flRight = new THREE.Vector3().crossVectors(flAxis, _rigUp).normalize();
+  const flOrthoUp = new THREE.Vector3().crossVectors(flRight, flAxis).normalize();
+  const flBays = 10;
+  const flPt = (t: number, rOff: number, uOff: number): [number, number, number] => {
+    const p = _rigVecA.copy(flBase).lerp(flTip, t).addScaledVector(flRight, rOff).addScaledVector(flOrthoUp, uOff);
+    return [p.x, p.y, p.z];
+  };
+  for (let b = 0; b < flBays; b++) {
+    const t0 = b / flBays;
+    const t1 = (b + 1) / flBays;
+    const w0 = THREE.MathUtils.lerp(2.2, 0.9, t0);
+    const w1 = THREE.MathUtils.lerp(2.2, 0.9, t1);
+    const h0 = THREE.MathUtils.lerp(2.6, 1.0, t0);
+    const h1 = THREE.MathUtils.lerp(2.6, 1.0, t1);
+    const a0 = flPt(t0, -w0, 0);
+    const b0 = flPt(t0, w0, 0);
+    const c0 = flPt(t0, 0, h0);
+    const a1 = flPt(t1, -w1, 0);
+    const b1 = flPt(t1, w1, 0);
+    const c1 = flPt(t1, 0, h1);
+    pushRigStrut(masterRigSolidParts, a0[0], a0[1], a0[2], a1[0], a1[1], a1[2], 0.24, 0x334155, 5);
+    pushRigStrut(masterRigSolidParts, b0[0], b0[1], b0[2], b1[0], b1[1], b1[2], 0.24, 0x334155, 5);
+    pushRigStrut(masterRigSolidParts, c0[0], c0[1], c0[2], c1[0], c1[1], c1[2], 0.26, 0xc8501c, 5);
+    pushRigStrut(masterRigSolidParts, a1[0], a1[1], a1[2], b1[0], b1[1], b1[2], 0.16, 0x475569, 4);
+    pushRigStrut(masterRigSolidParts, b1[0], b1[1], b1[2], c1[0], c1[1], c1[2], 0.16, 0x475569, 4);
+    pushRigStrut(masterRigSolidParts, c1[0], c1[1], c1[2], a1[0], a1[1], a1[2], 0.16, 0x475569, 4);
+    pushRigStrut(masterRigSolidParts, a0[0], a0[1], a0[2], c1[0], c1[1], c1[2], 0.12, 0x64748b, 4);
+    pushRigStrut(masterRigSolidParts, b0[0], b0[1], b0[2], c1[0], c1[1], c1[2], 0.12, 0x64748b, 4);
+  }
+  // A-frame kingpost & guy-wires supporting flare boom
+  const kingTopY = BASE_RIG_DECK_Y + 30.0;
+  pushRigStrut(masterRigSolidParts, 53, BASE_RIG_DECK_Y, -46, 58, kingTopY, -44, 0.48, 0xc8501c, 6);
+  pushRigStrut(masterRigSolidParts, 63, BASE_RIG_DECK_Y, -38, 58, kingTopY, -44, 0.48, 0xc8501c, 6);
+  const midBoom = flPt(0.58, 0, 1.6);
+  const tipBoom = flPt(0.92, 0, 1.1);
+  pushRigStrut(masterRigSolidParts, 58, kingTopY, -44, midBoom[0], midBoom[1], midBoom[2], 0.14, 0x94a3b8, 4);
+  pushRigStrut(masterRigSolidParts, 58, kingTopY, -44, tipBoom[0], tipBoom[1], tipBoom[2], 0.14, 0x94a3b8, 4);
+  // Flare burner stack tip
+  pushTransformedGeo(masterRigSolidParts, new THREE.CylinderGeometry(0.95, 1.25, 5.2, 8), flTip.x, flTip.y + 2.1, flTip.z, 0, 0, 0, 1, 1, 1, 0x1e293b);
+
+  // 7) TWO OFFSHORE PEDESTAL LATTICE CRANES (Opposite edges: SW Cargo & E Supply)
+  const pushOffshoreCrane = (cx: number, cy: number, cz: number, yaw: number, boomLen: number) => {
+    // Cylindrical pedestal
+    pushTransformedGeo(masterRigSolidParts, new THREE.CylinderGeometry(2.1, 2.5, 12.0, 10), cx, cy + 6.0, cz, 0, 0, 0, 1, 1, 1, 0xe5b818);
+    pushTransformedGeo(masterRigSolidParts, new THREE.CylinderGeometry(2.7, 2.7, 1.0, 10), cx, cy + 12.0, cz, 0, 0, 0, 1, 1, 1, 0x334155);
+    const sinY = Math.sin(yaw);
+    const cosY = Math.cos(yaw);
+    const toWorld = (lx: number, ly: number, lz: number): [number, number, number] => [
+      cx + lx * cosY + lz * sinY,
+      cy + 12.5 + ly,
+      cz - lx * sinY + lz * cosY,
+    ];
+    // Rotating machinery house + counterweight + operator cab
+    pushTransformedGeo(masterRigSolidParts, new THREE.BoxGeometry(6.8, 4.4, 8.8), ...toWorld(0, 2.2, -1.2), 0, yaw, 0, 1, 1, 1, 0xe5b818);
+    pushTransformedGeo(masterRigSolidParts, new THREE.BoxGeometry(6.2, 3.0, 2.2), ...toWorld(0, 2.0, -6.2), 0, yaw, 0, 1, 1, 1, 0xc8501c);
+    pushTransformedGeo(masterRigSolidParts, new THREE.BoxGeometry(2.8, 3.6, 3.8), ...toWorld(3.9, 2.4, 2.2), 0, yaw, 0, 1, 1, 1, 0xf8fafc);
+    pushTransformedGeo(masterRigWindowParts, new THREE.BoxGeometry(3.0, 1.8, 2.8), ...toWorld(3.9, 2.9, 2.7), 0, yaw, 0, 1, 1, 1, 0x1e293b);
+    // A-frame gantry
+    const gTop = toWorld(0, 10.2, -2.5);
+    const gL = toWorld(-2.4, 4.3, -3.5);
+    const gR = toWorld(2.4, 4.3, -3.5);
+    pushRigStrut(masterRigSolidParts, ...gL, ...gTop, 0.24, 0xc8501c, 5);
+    pushRigStrut(masterRigSolidParts, ...gR, ...gTop, 0.24, 0xc8501c, 5);
+
+    // 4-chord tapered lattice boom pitched up 42 deg along local +Z
+    const pitch = 0.72;
+    const cosP = Math.cos(pitch);
+    const sinP = Math.sin(pitch);
+    const boomPt = (t: number, bx: number, by: number): [number, number, number] => {
+      const dist = t * boomLen;
+      const ly = 2.6 + dist * sinP + by * cosP;
+      const lz = 3.2 + dist * cosP - by * sinP;
+      return toWorld(bx, ly, lz);
+    };
+    const bSegs = 7;
+    for (let s = 0; s < bSegs; s++) {
+      const t0 = s / bSegs;
+      const t1 = (s + 1) / bSegs;
+      const hw0 = THREE.MathUtils.lerp(1.1, 0.55, t0);
+      const hw1 = THREE.MathUtils.lerp(1.1, 0.55, t1);
+      const corners0 = [
+        boomPt(t0, -hw0, -hw0),
+        boomPt(t0, hw0, -hw0),
+        boomPt(t0, hw0, hw0),
+        boomPt(t0, -hw0, hw0),
+      ];
+      const corners1 = [
+        boomPt(t1, -hw1, -hw1),
+        boomPt(t1, hw1, -hw1),
+        boomPt(t1, hw1, hw1),
+        boomPt(t1, -hw1, hw1),
+      ];
+      for (let k = 0; k < 4; k++) {
+        const n = (k + 1) % 4;
+        pushRigStrut(masterRigSolidParts, ...corners0[k], ...corners1[k], 0.15, 0xe5b818, 4);
+        pushRigStrut(masterRigSolidParts, ...corners1[k], ...corners1[n], 0.1, 0xe5b818, 4);
+        pushRigStrut(masterRigSolidParts, ...corners0[k], ...corners1[n], 0.08, 0xca8a04, 4);
+      }
+    }
+    const tipMid = boomPt(1.0, 0, 0);
+    // Luffing cables from gantry to boom tip + hanging hoist cable & hook block
+    pushRigStrut(masterRigSolidParts, ...gTop, ...tipMid, 0.08, 0x334155, 4);
+    pushRigStrut(masterRigSolidParts, tipMid[0], tipMid[1], tipMid[2], tipMid[0], tipMid[1] - 18.0, tipMid[2], 0.07, 0x1e293b, 4);
+    pushTransformedGeo(masterRigSolidParts, new THREE.BoxGeometry(1.5, 2.0, 1.2), tipMid[0], tipMid[1] - 18.8, tipMid[2], 0, yaw, 0, 1, 1, 1, 0xe5b818);
+  };
+  // Crane 1: SW cargo crane angled toward South-East (wide clear of West helideck!)
+  pushOffshoreCrane(-32, BASE_RIG_DECK_Y, 42, 0.55, 44);
+  // Crane 2: East supply crane angled out over East open sea
+  pushOffshoreCrane(58, BASE_RIG_DECK_Y, 16, 1.35, 40);
+
+  // 8) 4-STORY LIVING QUARTERS BLOCK (X: -54..-22, Z: -38..-2, Y: 43.0 .. 62.6) + 4 ENCLOSED LIFEBOATS
+  const qX = -38;
+  const qZ = -20;
+  const qH = 19.6;
+  pushTransformedGeo(masterRigSolidParts, new THREE.BoxGeometry(32, qH, 36), qX, BASE_RIG_DECK_Y + qH * 0.5, qZ, 0, 0, 0, 1, 1, 1, 0xe2e8f0);
+  // Maritime orange & navy horizontal safety stripes + 4 rows of glowing cabin windows
+  pushTransformedGeo(masterRigSolidParts, new THREE.BoxGeometry(32.35, 1.0, 36.35), qX, BASE_RIG_DECK_Y + 0.7, qZ, 0, 0, 0, 1, 1, 1, 0xea580c);
+  pushTransformedGeo(masterRigSolidParts, new THREE.BoxGeometry(32.35, 0.85, 36.35), qX, BASE_RIG_DECK_Y + qH - 0.55, qZ, 0, 0, 0, 1, 1, 1, 0x1e40af);
+  for (let story = 0; story < 4; story++) {
+    const wy = BASE_RIG_DECK_Y + 3.0 + story * 4.55;
+    pushTransformedGeo(masterRigWindowParts, new THREE.BoxGeometry(32.3, 1.65, 28.0), qX, wy, qZ, 0, 0, 0, 1, 1, 1, 0x1e293b);
+    pushTransformedGeo(masterRigWindowParts, new THREE.BoxGeometry(24.0, 1.65, 36.3), qX, wy, qZ, 0, 0, 0, 1, 1, 1, 0x1e293b);
+    if (story > 0) {
+      pushTransformedGeo(masterRigSolidParts, new THREE.BoxGeometry(32.25, 0.35, 36.25), qX, wy - 1.9, qZ, 0, 0, 0, 1, 1, 1, 0x94a3b8);
+    }
+  }
+  // Quarters Roof: perimeter rail, HVAC modules, white radome, 22m comms lattice mast
+  const qRoofY = BASE_RIG_DECK_Y + qH;
+  pushRigRailSpan(masterRigSolidParts, -53.6, -37.6, -22.4, -37.6, qRoofY);
+  pushRigRailSpan(masterRigSolidParts, -53.6, -2.4, -22.4, -2.4, qRoofY);
+  pushRigRailSpan(masterRigSolidParts, -22.4, -37.6, -22.4, -2.4, qRoofY);
+  pushTransformedGeo(masterRigSolidParts, new THREE.BoxGeometry(8.5, 2.4, 7.5), -32, qRoofY + 1.2, -14, 0, 0, 0, 1, 1, 1, 0x94a3b8);
+  pushTransformedGeo(masterRigSolidParts, new THREE.BoxGeometry(6.5, 2.0, 6.0), -44, qRoofY + 1.0, -28, 0, 0, 0, 1, 1, 1, 0x64748b);
+  pushTransformedGeo(masterRigSolidParts, new THREE.SphereGeometry(2.2, 10, 8), -44, qRoofY + 3.6, -10, 0, 0, 0, 1, 1, 1, 0xf8fafc);
+  // 22m Lattice Comms Mast on NE corner of Quarters roof (-26, -34) — far clear of helideck!
+  for (const [mx, mz] of [
+    [-27.2, -35.2],
+    [-24.8, -35.2],
+    [-24.8, -32.8],
+    [-27.2, -32.8],
+  ]) {
+    pushRigStrut(masterRigSolidParts, mx, qRoofY, mz, -26 + (mx + 26) * 0.35, qRoofY + 21.5, -34 + (mz + 34) * 0.35, 0.14, 0xe2e8f0, 4);
+  }
+  for (let mt = 1; mt <= 4; mt++) {
+    const my = qRoofY + mt * 4.8;
+    const ms = THREE.MathUtils.lerp(1.2, 0.45, mt / 4.5);
+    pushTransformedGeo(masterRigSolidParts, new THREE.BoxGeometry(ms * 2, 0.25, ms * 2), -26, my, -34, 0, 0, 0, 1, 1, 1, mt % 2 === 0 ? 0xd93822 : 0xe2e8f0);
+  }
+  pushTransformedGeo(masterRigSolidParts, new THREE.BoxGeometry(8.0, 0.45, 0.65), -26, qRoofY + 17.5, -34, 0, 0.4, 0, 1, 1, 1, 0xf8fafc);
+
+  // 4 Enclosed Orange Free-Fall / Davit Lifeboats around Living Quarters edge
+  const pushLifeboat = (lx: number, ly: number, lz: number, yaw: number) => {
+    // Twin steel davit cradle arms
+    pushTransformedGeo(masterRigSolidParts, new THREE.BoxGeometry(0.6, 4.4, 5.2), lx, ly + 1.2, lz, 0, yaw, 0, 1, 1, 1, 0x334155);
+    // Enclosed orange hull capsule
+    pushTransformedGeo(masterRigSolidParts, new THREE.CapsuleGeometry(1.55, 5.2, 6, 8), lx, ly, lz, Math.PI / 2, yaw, 0, 1, 1, 1, 0xf97316);
+    pushTransformedGeo(masterRigSolidParts, new THREE.BoxGeometry(1.7, 0.9, 2.2), lx, ly + 1.25, lz, 0, yaw, 0, 1, 1, 1, 0x1e293b);
+  };
+  pushLifeboat(-58.5, BASE_RIG_DECK_Y + 4.5, -42, Math.PI / 2);
+  pushLifeboat(-58.5, BASE_RIG_DECK_Y + 4.5, 2, Math.PI / 2);
+  pushLifeboat(-46, BASE_RIG_DECK_Y + 4.5, -46, 0);
+  pushLifeboat(-30, BASE_RIG_DECK_Y + 4.5, -46, 0);
+
+  // 9) CANTILEVERED OCTAGONAL HELIDECK (Center at local X = -73, Y = 63.5, Z = -18, Radius = 16.8m)
+  const padLX = -73;
+  const padLY = BASE_RIG_DECK_Y + 20.5; // 63.5m
+  const padLZ = -18;
+  const padOctR = 16.8;
+
+  // Heavy diagonal cantilever steel trusses anchoring helideck back into Living Quarters & Main Deck
+  for (const tz of [-28, -21, -15, -8]) {
+    pushRigStrut(masterRigSolidParts, -53.5, BASE_RIG_DECK_Y + 1.5, tz, -82.5, padLY - 0.8, tz, 0.52, 0xe5b818, 6);
+    pushRigStrut(masterRigSolidParts, -53.5, BASE_RIG_DECK_Y + 11.5, tz, -82.5, padLY - 0.8, tz, 0.42, 0x334155, 6);
+    pushRigStrut(masterRigSolidParts, -64.0, BASE_RIG_DECK_Y + 9.0, tz, -64.0, padLY - 0.8, tz, 0.42, 0xc8501c, 6);
+  }
+  pushRigStrut(masterRigSolidParts, -76, padLY - 1.2, -30, -76, padLY - 1.2, -6, 0.48, 0x334155, 6);
+  pushRigStrut(masterRigSolidParts, -65, padLY - 1.2, -32, -65, padLY - 1.2, -4, 0.48, 0x334155, 6);
+  // Access walkway & stair connecting Quarters 4th floor/roof to Helideck edge
+  pushTransformedGeo(masterRigSolidParts, new THREE.BoxGeometry(6.5, 0.6, 6.2), -56.2, padLY - 0.5, padLZ, 0, 0, 0, 1, 1, 1, 0x475569);
+  pushRigStaircase(masterRigSolidParts, -54.5, qRoofY, padLZ - 4.0, -58.5, padLY, padLZ - 1.2, 1.0);
+
+  // Octagonal Helideck Steel Slab Skirt + 16 Slanted Safety-Net Outrigger Brackets
+  pushTransformedGeo(
+    masterRigSolidParts,
+    new THREE.CylinderGeometry(padOctR, padOctR * 0.96, 1.15, 8),
+    padLX,
+    padLY - 0.62,
+    padLZ,
+    0,
+    Math.PI / 8,
+    0,
+    1,
+    1,
+    1,
+    0x334155
+  );
+  for (let k = 0; k < 8; k++) {
+    const a0 = (k * Math.PI) / 4 + Math.PI / 8;
+    const a1 = ((k + 1) * Math.PI) / 4 + Math.PI / 8;
+    for (const f of [0.28, 0.72]) {
+      const ix = padLX + THREE.MathUtils.lerp(Math.cos(a0), Math.cos(a1), f) * padOctR;
+      const iz = padLZ + THREE.MathUtils.lerp(Math.sin(a0), Math.sin(a1), f) * padOctR;
+      const ox = padLX + THREE.MathUtils.lerp(Math.cos(a0), Math.cos(a1), f) * (padOctR + 2.05);
+      const oz = padLZ + THREE.MathUtils.lerp(Math.sin(a0), Math.sin(a1), f) * (padOctR + 2.05);
+      pushRigStrut(masterRigSolidParts, ix, padLY - 0.12, iz, ox, padLY + 0.48, oz, 0.1, 0xe5b818, 4);
+    }
+  }
+  // Helideck Windsock Pole at NE edge of helideck
+  const wsLX = padLX + 13.5;
+  const wsLZ = padLZ - 14.5;
+  pushTransformedGeo(masterRigSolidParts, new THREE.CylinderGeometry(0.14, 0.2, 6.2, 6), wsLX, padLY + 3.0, wsLZ, 0, 0, 0, 1, 1, 1, 0xf8fafc);
+  pushTransformedGeo(masterRigSolidParts, new THREE.CylinderGeometry(0.17, 0.17, 1.6, 6), wsLX, padLY + 4.6, wsLZ, 0, 0, 0, 1, 1, 1, 0xdc2626);
+
+  // Build dedicated Master Top Pad (planar UV-mapped Octagon) & Master Slanted Safety Net Ring
+  const buildOctagonPadGeo = (r: number): THREE.BufferGeometry => {
+    const pos: number[] = [];
+    const norm: number[] = [];
+    const uv: number[] = [];
+    const verts: Array<[number, number]> = [];
+    for (let k = 0; k < 8; k++) {
+      const a = (k * Math.PI) / 4 + Math.PI / 8;
+      verts.push([Math.cos(a) * r, Math.sin(a) * r]);
+    }
+    for (let k = 0; k < 8; k++) {
+      const v0 = verts[k];
+      const v1 = verts[(k + 1) % 8];
+      pos.push(padLX, padLY - 0.02, padLZ, padLX + v1[0], padLY - 0.02, padLZ + v1[1], padLX + v0[0], padLY - 0.02, padLZ + v0[1]);
+      norm.push(0, 1, 0, 0, 1, 0, 0, 1, 0);
+      uv.push(
+        0.5,
+        0.5,
+        v1[0] / (2 * r) + 0.5,
+        0.5 - v1[1] / (2 * r),
+        v0[0] / (2 * r) + 0.5,
+        0.5 - v0[1] / (2 * r)
+      );
+    }
+    const g = new THREE.BufferGeometry();
+    g.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3));
+    g.setAttribute('normal', new THREE.Float32BufferAttribute(norm, 3));
+    g.setAttribute('uv', new THREE.Float32BufferAttribute(uv, 2));
+    g.computeBoundingBox();
+    g.computeBoundingSphere();
+    return trackGeo(g);
+  };
+
+  const buildOctagonNetGeo = (innerR: number, outerR: number): THREE.BufferGeometry => {
+    const pos: number[] = [];
+    const uv: number[] = [];
+    const indices: number[] = [];
+    for (let k = 0; k <= 8; k++) {
+      const a = ((k % 8) * Math.PI) / 4 + Math.PI / 8;
+      const cosA = Math.cos(a);
+      const sinA = Math.sin(a);
+      pos.push(padLX + cosA * innerR, padLY - 0.14, padLZ + sinA * innerR);
+      pos.push(padLX + cosA * outerR, padLY + 0.46, padLZ + sinA * outerR);
+      uv.push(k / 8, 0, k / 8, 1);
+    }
+    for (let k = 0; k < 8; k++) {
+      const b = k * 2;
+      indices.push(b, b + 1, b + 2, b + 1, b + 3, b + 2);
+    }
+    const g = new THREE.BufferGeometry();
+    g.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3));
+    g.setAttribute('uv', new THREE.Float32BufferAttribute(uv, 2));
+    g.setIndex(indices);
+    g.computeVertexNormals();
+    g.computeBoundingBox();
+    g.computeBoundingSphere();
+    return trackGeo(g);
+  };
+
+  const masterRigSolidGeo = mergeNormalizedGeos(masterRigSolidParts, true)!;
+  const masterRigWindowGeo = mergeNormalizedGeos(masterRigWindowParts, false)!;
+  const masterRigPadGeo = buildOctagonPadGeo(padOctR - 0.15);
+  const masterRigNetGeo = buildOctagonNetGeo(padOctR - 0.1, padOctR + 2.1);
+
+  // Dynamic/animated shared geometries for ALL 3 Oil Rigs (Foam, Multi-layer Flare, Smoke, Windsock, Green Lights, OSV)
+  const rigLegFoamGeo = trackGeo(new THREE.RingGeometry(3.45, 7.6, 16));
   rigLegFoamGeo.rotateX(-Math.PI / 2);
-  const rigLegGeo = trackGeo(new THREE.CylinderGeometry(1.75, 2.25, 31, 8));
-  const rigBraceLongGeo = trackGeo(new THREE.BoxGeometry(33, 1.1, 1.1));
-  const rigBraceSideGeo = trackGeo(new THREE.BoxGeometry(1.1, 1.1, 25));
-  const rigDeckGeo = trackGeo(new THREE.BoxGeometry(40, 2.4, 32));
-  const rigDeckStripeGeo = trackGeo(new THREE.BoxGeometry(40.6, 0.55, 32.6));
-  const rigQuartersGeo = trackGeo(new THREE.BoxGeometry(14, 9.6, 11));
-  const rigQuartersWinGeo = trackGeo(new THREE.BoxGeometry(14.3, 4.2, 7.6));
-  const rigSiloGeo = trackGeo(new THREE.CylinderGeometry(2.4, 2.4, 7.4, 10));
-  const rigCraneBaseGeo = trackGeo(new THREE.BoxGeometry(3.2, 4.2, 3.2));
-  const rigCraneBoomGeo = trackGeo(new THREE.BoxGeometry(1.1, 1.1, 16));
-  const rigDerrickColGeo = trackGeo(new THREE.CylinderGeometry(0.28, 0.48, 30, 6));
-  const rigDerrickCrownGeo = trackGeo(new THREE.BoxGeometry(3.6, 1.4, 3.6));
-  const rigFlareBoomGeo = trackGeo(new THREE.CylinderGeometry(0.32, 0.5, 22, 6));
-  const rigFlareFlameGeo = trackGeo(new THREE.ConeGeometry(2.5, 8.2, 8));
-  const rigFlareCoreGeo = trackGeo(new THREE.ConeGeometry(1.2, 5.0, 7));
-  const rigFlareHaloGeo = trackGeo(new THREE.SphereGeometry(8.8, 10, 8));
-  const rigPadSlabGeo = trackGeo(new THREE.BoxGeometry(23, 0.85, 23));
-  const rigPadStrutGeo = trackGeo(new THREE.CylinderGeometry(0.45, 0.55, 6.2, 6));
-  const rigDerrickHaloGeo = trackGeo(new THREE.SphereGeometry(3.4, 8, 8));
+  const rigFlareFlameGeo = trackGeo(new THREE.ConeGeometry(4.4, 15.0, 9));
+  const rigFlareCoreGeo = trackGeo(new THREE.ConeGeometry(2.1, 9.5, 8));
+  const rigFlareHaloGeo = trackGeo(new THREE.SphereGeometry(18.0, 10, 8));
+  const rigFlareSmokeGeo = trackGeo(new THREE.SphereGeometry(4.2, 8, 7));
+  const rigDerrickHaloGeo = trackGeo(new THREE.SphereGeometry(4.6, 8, 8));
+  const rigPadGreenBulbGeo = trackGeo(new THREE.BoxGeometry(0.72, 0.56, 0.72));
+  const rigWindsockGeo = trackGeo(new THREE.ConeGeometry(0.72, 3.6, 8));
+  rigWindsockGeo.rotateZ(-Math.PI / 2);
+  rigWindsockGeo.translate(1.8, 0, 0);
 
   // Merge all OSV parts into ONE shared vertex-colored geometry -> 1 single InstancedMesh for all 3 OSVs!
   const osvParts: THREE.BufferGeometry[] = [];
-  pushTransformedGeo(osvParts, new THREE.BoxGeometry(10.5, 3.2, 28), 0, 1.1, 0, 0, 0, 0, 1, 1, 1, 0xcc5520);
-  pushTransformedGeo(osvParts, new THREE.BoxGeometry(9.6, 0.5, 17), 0, 2.8, -4.5, 0, 0, 0, 1, 1, 1, 0x4f5d6e);
-  pushTransformedGeo(osvParts, new THREE.BoxGeometry(8.6, 6.4, 8.2), 0, 5.8, 7.6, 0, 0, 0, 1, 1, 1, 0xf1f5f9);
-  pushTransformedGeo(osvParts, new THREE.BoxGeometry(8.9, 1.8, 5.8), 0, 7.2, 7.6, 0, 0, 0, 1, 1, 1, 0x1e293b);
-  pushTransformedGeo(osvParts, new THREE.BoxGeometry(0.9, 0.9, 9.5), 3.2, 5.6, -4.0, 0.32, 0, 0, 1, 1, 1, 0xe5b818);
-  pushTransformedGeo(osvParts, new THREE.SphereGeometry(0.55, 6, 6), 0, 9.6, 7.6, 0, 0, 0, 1, 1, 1, 0xff2a2a);
+  pushTransformedGeo(osvParts, new THREE.BoxGeometry(11.5, 3.6, 32), 0, 1.3, 0, 0, 0, 0, 1, 1, 1, 0xcc5520);
+  pushTransformedGeo(osvParts, new THREE.BoxGeometry(10.4, 0.5, 19.5), 0, 3.2, -5.0, 0, 0, 0, 1, 1, 1, 0x4f5d6e);
+  pushTransformedGeo(osvParts, new THREE.BoxGeometry(9.2, 7.0, 9.0), 0, 6.4, 8.6, 0, 0, 0, 1, 1, 1, 0xf1f5f9);
+  pushTransformedGeo(osvParts, new THREE.BoxGeometry(9.5, 2.0, 6.4), 0, 8.0, 8.6, 0, 0, 0, 1, 1, 1, 0x1e293b);
+  pushTransformedGeo(osvParts, new THREE.BoxGeometry(0.9, 0.9, 10.5), 3.4, 6.2, -4.5, 0.32, 0, 0, 1, 1, 1, 0xe5b818);
+  pushTransformedGeo(osvParts, new THREE.SphereGeometry(0.6, 6, 6), 0, 10.6, 8.6, 0, 0, 0, 1, 1, 1, 0xff2a2a);
   const mergedOsvGeo = mergeNormalizedGeos(osvParts, true)!;
 
-  const oilRigPadGeos: THREE.BufferGeometry[] = [];
   const rigDerrickHaloGeos: THREE.BufferGeometry[] = [];
-
-  OIL_RIGS.forEach((rig, rigIdx) => {
-    const rigGroup = new THREE.Group();
-    rigGroup.position.set(rig.x, 0, rig.z);
-
-    for (const lx of [-15.5, 15.5]) {
-      for (const lz of [-12, 12]) {
-        const leg = new THREE.Mesh(rigLegGeo, rigRustOrangeMat);
-        leg.position.set(lx, 3.2, lz);
-        rigGroup.add(leg);
-        rigLegFoamCoords.push({ x: rig.x + lx, y: OCEAN_LEVEL + 0.24, z: rig.z + lz, rigIdx });
-      }
-    }
-
-    for (const braceY of [4.2, 11.5]) {
-      const braceLongA = new THREE.Mesh(rigBraceLongGeo, rigSteelMat);
-      braceLongA.position.set(0, braceY, -12);
-      rigGroup.add(braceLongA);
-      const braceLongB = new THREE.Mesh(rigBraceLongGeo, rigSteelMat);
-      braceLongB.position.set(0, braceY, 12);
-      rigGroup.add(braceLongB);
-      const braceSideA = new THREE.Mesh(rigBraceSideGeo, rigSteelMat);
-      braceSideA.position.set(-15.5, braceY, 0);
-      rigGroup.add(braceSideA);
-      const braceSideB = new THREE.Mesh(rigBraceSideGeo, rigSteelMat);
-      braceSideB.position.set(15.5, braceY, 0);
-      rigGroup.add(braceSideB);
-    }
-
-    const rigDeck = new THREE.Mesh(rigDeckGeo, rigSteelMat);
-    rigDeck.position.set(0, rig.deckY - 1.0, 0);
-    rigGroup.add(rigDeck);
-    raycastTargets.push(rigDeck);
-
-    const deckStripe = new THREE.Mesh(rigDeckStripeGeo, rigYellowMat);
-    deckStripe.position.set(0, rig.deckY + 0.15, 0);
-    rigGroup.add(deckStripe);
-
-    const quarters = new THREE.Mesh(rigQuartersGeo, rigRustOrangeMat);
-    quarters.position.set(-9, rig.deckY + 5.0, -7.5);
-    rigGroup.add(quarters);
-    raycastTargets.push(quarters);
-
-    const quartersWindows = new THREE.Mesh(rigQuartersWinGeo, chaletWindowMat);
-    quartersWindows.position.set(-9, rig.deckY + 6.4, -7.5);
-    rigGroup.add(quartersWindows);
-
-    for (const sz of [3.5, 9.2]) {
-      const silo = new THREE.Mesh(rigSiloGeo, concreteMat);
-      silo.position.set(13.5, rig.deckY + 3.9, sz);
-      rigGroup.add(silo);
-    }
-
-    const craneBase = new THREE.Mesh(rigCraneBaseGeo, rigYellowMat);
-    craneBase.position.set(14.5, rig.deckY + 2.3, -11.5);
-    rigGroup.add(craneBase);
-    const craneBoom = new THREE.Mesh(rigCraneBoomGeo, rigYellowMat);
-    craneBoom.position.set(14.5, rig.deckY + 7.2, -16.8);
-    craneBoom.rotation.x = -0.42;
-    rigGroup.add(craneBoom);
-
-    const derrickGroup = new THREE.Group();
-    derrickGroup.position.set(7, rig.deckY + 0.2, -5);
-    for (const dx of [-3.4, 3.4]) {
-      for (const dz of [-3.4, 3.4]) {
-        const col = new THREE.Mesh(rigDerrickColGeo, rigSteelMat);
-        col.position.set(dx * 0.72, 15, dz * 0.72);
-        col.rotation.z = dx > 0 ? 0.08 : -0.08;
-        col.rotation.x = dz > 0 ? -0.08 : 0.08;
-        derrickGroup.add(col);
-      }
-    }
-    for (let tier = 1; tier <= 4; tier++) {
-      const span = 6.6 - tier * 0.9;
-      const collar = new THREE.Mesh(trackGeo(new THREE.BoxGeometry(span, 0.55, span)), rigYellowMat);
-      collar.position.y = tier * 6.4;
-      derrickGroup.add(collar);
-    }
-    const derrickCrown = new THREE.Mesh(rigDerrickCrownGeo, rigRustOrangeMat);
-    derrickCrown.position.y = 30.2;
-    derrickGroup.add(derrickCrown);
-    raycastTargets.push(derrickCrown);
-    rigGroup.add(derrickGroup);
-
-    // Push all oil rig warning beacons into the single global skyRedBeaconInst!
-    skyRedBeaconCoords.push({ x: rig.x + 7, y: rig.deckY + 32.2, z: rig.z - 5, r: 0.85 });
-    for (const [bx, by, bz] of [
-      [-15.6, rig.deckY + 10.6, -12.6],
-      [-2.4, rig.deckY + 10.6, -12.6],
-      [19.2, rig.deckY + 2.2, 15.2],
-    ]) {
-      skyRedBeaconCoords.push({ x: rig.x + bx, y: by, z: rig.z + bz, r: 0.62 });
-    }
-
-    const flareBoom = new THREE.Mesh(rigFlareBoomGeo, rigSteelMat);
-    flareBoom.position.set(24, rig.deckY + 7.5, -13);
-    flareBoom.rotation.z = -0.78;
-    rigGroup.add(flareBoom);
-
-    rigFlareCoords.push({
-      x: rig.x + 32.0,
-      y: rig.deckY,
-      z: rig.z - 13,
-      phase: rigIdx * 2.1,
-      rigIdx,
-    });
-
-    const padLocalX = rig.padX - rig.x;
-    const padLocalZ = rig.padZ - rig.z;
-    pushTransformedGeo(oilRigPadGeos, rigPadSlabGeo.clone(), rig.padX, rig.padY - 0.42, rig.padZ);
-
-    for (const sx of [-7, 7]) {
-      const padStrut = new THREE.Mesh(rigPadStrutGeo, rigYellowMat);
-      padStrut.position.set(padLocalX + sx * 0.45, rig.padY - 2.6, padLocalZ - 4.2);
-      padStrut.rotation.x = 0.55;
-      rigGroup.add(padStrut);
-    }
-    addHelipadPerimeterLights(rigGroup, padLocalX, rig.padY + 0.3, padLocalZ, 10.6);
-
-    pushTransformedGeo(rigDerrickHaloGeos, rigDerrickHaloGeo.clone(), rig.x + 7, rig.deckY + 32.2, rig.z - 5);
-
-    osvEntries.push({
-      x: rig.x - 54,
-      baseY: OCEAN_LEVEL,
-      z: rig.z + 36,
-      yaw: 0.65 + rigIdx * 0.45,
-      phase: 2.3 + rigIdx * 1.4,
-    });
-    root.add(rigGroup);
-  });
-
-  const mergedOilPads = mergeNormalizedGeos(oilRigPadGeos);
-  if (mergedOilPads) {
-    const m = new THREE.Mesh(mergedOilPads, oilPadMat);
-    m.receiveShadow = true;
-    m.castShadow = false;
-    root.add(m);
-    raycastTargets.push(m);
-    cityFixedMeshes.add(m);
+  const rigSolidInst = new THREE.InstancedMesh(masterRigSolidGeo, vertexColorLambertMat, OIL_RIGS.length);
+  const rigWindowInst = new THREE.InstancedMesh(masterRigWindowGeo, chaletWindowMat, OIL_RIGS.length);
+  const rigPadInst = new THREE.InstancedMesh(masterRigPadGeo, oilPadMat, OIL_RIGS.length);
+  const rigNetInst = new THREE.InstancedMesh(masterRigNetGeo, oilNetMat, OIL_RIGS.length);
+  rigSolidInst.receiveShadow = true;
+  rigPadInst.receiveShadow = true;
+  for (const im of [rigSolidInst, rigWindowInst, rigPadInst, rigNetInst]) {
+    im.castShadow = false;
   }
+
+  {
+    const mDummy = new THREE.Object3D();
+    OIL_RIGS.forEach((rig, rigIdx) => {
+      const dy = rig.deckY - BASE_RIG_DECK_Y;
+      mDummy.position.set(rig.x, dy, rig.z);
+      mDummy.rotation.set(0, 0, 0);
+      mDummy.scale.setScalar(1);
+      mDummy.updateMatrix();
+      rigSolidInst.setMatrixAt(rigIdx, mDummy.matrix);
+      rigWindowInst.setMatrixAt(rigIdx, mDummy.matrix);
+      rigPadInst.setMatrixAt(rigIdx, mDummy.matrix);
+      rigNetInst.setMatrixAt(rigIdx, mDummy.matrix);
+
+      // 6 water-level foam rings per rig
+      for (const lx of legXs) {
+        for (const lz of legZs) {
+          rigLegFoamCoords.push({ x: rig.x + lx, y: OCEAN_LEVEL + 0.28, z: rig.z + lz, rigIdx });
+        }
+      }
+
+      // Aviation red warning beacons: 132m Derrick peak, Comms Mast peak, Quarters corners, Crane tips & Flare base
+      skyRedBeaconCoords.push({ x: rig.x + derX, y: crownY + 7.2 + dy, z: rig.z + derZ, r: 1.25 });
+      skyRedBeaconCoords.push({ x: rig.x - 26, y: qRoofY + 22.0 + dy, z: rig.z - 34, r: 0.9 });
+      skyRedBeaconCoords.push({ x: rig.x - 53.5, y: qRoofY + 0.9 + dy, z: rig.z - 37.5, r: 0.72 });
+      skyRedBeaconCoords.push({ x: rig.x - 22.5, y: qRoofY + 0.9 + dy, z: rig.z - 2.5, r: 0.72 });
+      skyRedBeaconCoords.push({ x: rig.x + 67.2, y: rig.deckY + 1.8, z: rig.z + 51.2, r: 0.72 });
+      pushTransformedGeo(
+        rigDerrickHaloGeos,
+        rigDerrickHaloGeo.clone(),
+        rig.x + derX,
+        crownY + 7.2 + dy,
+        rig.z + derZ
+      );
+
+      // Flare active flame + halo + rising smoke origin at tip of 76m boom
+      rigFlareCoords.push({
+        x: rig.x + flTip.x,
+        y: flTip.y + 4.4 + dy,
+        z: rig.z + flTip.z,
+        phase: rigIdx * 2.1,
+        rigIdx,
+      });
+
+      // 16 Octagonal Helideck perimeter lights (8 alternating yellow + 8 green) + windsock
+      for (let k = 0; k < 8; k++) {
+        const a = (k * Math.PI) / 4 + Math.PI / 8;
+        const am = a + Math.PI / 8;
+        const edgeR = padOctR - 0.55;
+        padBeaconCoordsA.push({
+          x: rig.padX + Math.cos(a) * edgeR,
+          y: rig.padY + 0.34,
+          z: rig.padZ + Math.sin(a) * edgeR,
+        });
+        rigGreenLightCoords.push({
+          x: rig.padX + Math.cos(am) * (edgeR * 0.92),
+          y: rig.padY + 0.34,
+          z: rig.padZ + Math.sin(am) * (edgeR * 0.92),
+        });
+      }
+      // Illuminated windsock mast lamp + animated windsock coordinate
+      padBeaconCoordsA.push({
+        x: rig.x + wsLX,
+        y: padLY + 6.2 + dy,
+        z: rig.z + wsLZ,
+      });
+      rigWindsockCoords.push({
+        x: rig.x + wsLX,
+        y: padLY + 5.8 + dy,
+        z: rig.z + wsLZ,
+        rigIdx,
+      });
+
+      // Moored OSV Supply Vessel safely outside the 136x104 jacket & West boat landing
+      osvEntries.push({
+        x: rig.x - 106,
+        baseY: OCEAN_LEVEL,
+        z: rig.z + 66,
+        yaw: 0.58 + rigIdx * 0.38,
+        phase: 2.3 + rigIdx * 1.4,
+      });
+    });
+
+    for (const im of [rigSolidInst, rigWindowInst, rigPadInst, rigNetInst]) {
+      im.instanceMatrix.needsUpdate = true;
+      im.computeBoundingSphere();
+      root.add(im);
+      cityFixedMeshes.add(im);
+    }
+    raycastTargets.push(rigSolidInst, rigPadInst);
+  }
+
   const mergedDerrickHalos = mergeNormalizedGeos(rigDerrickHaloGeos);
   if (mergedDerrickHalos) {
     const m = new THREE.Mesh(mergedDerrickHalos, rigBeaconGlowMat);
@@ -3771,13 +5890,25 @@ export function buildCoastalIslandWorld(
     cityFixedMeshes.add(m);
   }
 
-  // 1 InstancedMesh for all 12 leg foam rings, 3 for all rig flares, 1 for all 3 OSVs!
+  // 1 InstancedMesh for all 18 leg foam rings, 4 for flare flame/core/halo/smoke, 1 for windsocks, 1 for green pad lights, 1 for OSVs!
   const rigFoamInst = new THREE.InstancedMesh(rigLegFoamGeo, shorelineFoamMat, rigLegFoamCoords.length);
   const rigFlameInst = new THREE.InstancedMesh(rigFlareFlameGeo, rigFlareMat, rigFlareCoords.length);
   const rigCoreInst = new THREE.InstancedMesh(rigFlareCoreGeo, rigFlareCoreMat, rigFlareCoords.length);
   const rigHaloInst = new THREE.InstancedMesh(rigFlareHaloGeo, rigFlareHaloMat, rigFlareCoords.length);
+  const rigSmokeInst = new THREE.InstancedMesh(rigFlareSmokeGeo, rigFlareSmokeMat, rigFlareCoords.length * 4);
+  const rigWindsockInst = new THREE.InstancedMesh(rigWindsockGeo, rigWindsockMat, rigWindsockCoords.length);
+  const rigPadGreenInst = new THREE.InstancedMesh(rigPadGreenBulbGeo, rigPadGreenMat, rigGreenLightCoords.length);
   const osvInst = new THREE.InstancedMesh(mergedOsvGeo, vertexColorLambertMat, osvEntries.length);
-  for (const im of [rigFoamInst, rigFlameInst, rigCoreInst, rigHaloInst, osvInst]) {
+  for (const im of [
+    rigFoamInst,
+    rigFlameInst,
+    rigCoreInst,
+    rigHaloInst,
+    rigSmokeInst,
+    rigWindsockInst,
+    rigPadGreenInst,
+    osvInst,
+  ]) {
     im.castShadow = false;
     im.frustumCulled = false;
   }
@@ -3795,15 +5926,37 @@ export function buildCoastalIslandWorld(
       const fl = rigFlareCoords[i];
       rDummy.rotation.set(0, 0, 0);
       rDummy.scale.setScalar(1);
-      rDummy.position.set(fl.x, fl.y + 17.5, fl.z);
+      rDummy.position.set(fl.x, fl.y + 7.0, fl.z);
       rDummy.updateMatrix();
       rigFlameInst.setMatrixAt(i, rDummy.matrix);
-      rDummy.position.set(fl.x, fl.y + 16.0, fl.z);
+      rDummy.position.set(fl.x, fl.y + 4.4, fl.z);
       rDummy.updateMatrix();
       rigCoreInst.setMatrixAt(i, rDummy.matrix);
-      rDummy.position.set(fl.x, fl.y + 18.2, fl.z);
+      rDummy.position.set(fl.x, fl.y + 8.5, fl.z);
       rDummy.updateMatrix();
       rigHaloInst.setMatrixAt(i, rDummy.matrix);
+      for (let p = 0; p < 4; p++) {
+        rDummy.position.set(fl.x + p * 3.0, fl.y + 16 + p * 7.5, fl.z - p * 2.0);
+        rDummy.scale.setScalar(0.85 + p * 0.35);
+        rDummy.updateMatrix();
+        rigSmokeInst.setMatrixAt(i * 4 + p, rDummy.matrix);
+      }
+    }
+    for (let i = 0; i < rigWindsockCoords.length; i++) {
+      const ws = rigWindsockCoords[i];
+      rDummy.position.set(ws.x, ws.y, ws.z);
+      rDummy.rotation.set(0, 0.3, 0);
+      rDummy.scale.setScalar(1);
+      rDummy.updateMatrix();
+      rigWindsockInst.setMatrixAt(i, rDummy.matrix);
+    }
+    for (let i = 0; i < rigGreenLightCoords.length; i++) {
+      const gl = rigGreenLightCoords[i];
+      rDummy.position.set(gl.x, gl.y, gl.z);
+      rDummy.rotation.set(0, 0, 0);
+      rDummy.scale.setScalar(1);
+      rDummy.updateMatrix();
+      rigPadGreenInst.setMatrixAt(i, rDummy.matrix);
     }
     for (let i = 0; i < osvEntries.length; i++) {
       const o = osvEntries[i];
@@ -3817,8 +5970,23 @@ export function buildCoastalIslandWorld(
     rigFlameInst.instanceMatrix.needsUpdate = true;
     rigCoreInst.instanceMatrix.needsUpdate = true;
     rigHaloInst.instanceMatrix.needsUpdate = true;
+    rigSmokeInst.instanceMatrix.needsUpdate = true;
+    rigWindsockInst.instanceMatrix.needsUpdate = true;
+    rigPadGreenInst.instanceMatrix.needsUpdate = true;
+    rigPadGreenInst.computeBoundingSphere();
+    rigPadGreenInst.frustumCulled = true;
     osvInst.instanceMatrix.needsUpdate = true;
-    root.add(rigFoamInst, rigFlameInst, rigCoreInst, rigHaloInst, osvInst);
+    root.add(
+      rigFoamInst,
+      rigFlameInst,
+      rigCoreInst,
+      rigHaloInst,
+      rigSmokeInst,
+      rigWindsockInst,
+      rigPadGreenInst,
+      osvInst
+    );
+    cityFixedMeshes.add(rigPadGreenInst);
   }
 
   // === 7. INSTANCED BIOME VEGETATION & ROCKS (60 FPS: Pines + Broadleaf + GIANT TREES + Palms + Cacti + Rocks) ===
@@ -3827,47 +5995,55 @@ export function buildCoastalIslandWorld(
   const instColor = new THREE.Color();
 
   const isClearOfStructures = (tx: number, tz: number): boolean => {
-    if (getLakeDistanceFactor(tx, tz) < 1.15) return false;
+    if (getLakeDistanceFactor(tx, tz) < 1.12) return false;
     const riverS = getRiverSample(tx, tz);
-    if (riverS.dist < riverS.width * 0.95) return false;
+    if (riverS.dist < riverS.halfWidth * 1.05) return false;
+    if (getHighwaySample(tx, tz).dist < 22) return false;
     if (getFarmWeight(tx, tz) > 0.08) return false;
-    if (Math.hypot(tx - DAM_X, tz - DAM_Z) < 52) return false;
-    if (Math.hypot(tx - DAM_PAD_X, tz - DAM_PAD_Z) < 34) return false;
-    if (Math.hypot(tx - AIRBASE_CENTER.x, tz - AIRBASE_CENTER.z) < 92) return false;
-    if (Math.hypot(tx - SNOW_PEAK_POS.x, tz - SNOW_PEAK_POS.z) < 34) return false;
-    if (Math.hypot(tx - SKI_BASE_POS.x, tz - SKI_BASE_POS.z) < 88) return false;
-    if (Math.hypot(tx - RADAR_PEAK_POS.x, tz - RADAR_PEAK_POS.z) < 32) return false;
-    if (Math.hypot(tx - FOREST_PAD_POS.x, tz - FOREST_PAD_POS.z) < 42) return false;
-    if (Math.hypot(tx - (FOREST_PAD_POS.x + 21), tz - (FOREST_PAD_POS.z - 4)) < 22) return false;
-    if (Math.hypot(tx - (FOREST_PAD_POS.x - 19), tz - (FOREST_PAD_POS.z - 17)) < 18) return false;
-    if (Math.hypot(tx - FOREST_CAMP_POS.x, tz - FOREST_CAMP_POS.z) < 28) return false;
+    if (Math.hypot(tx - DAM_X, tz - DAM_Z) < 62) return false;
+    if (Math.hypot(tx - DAM_PAD_X, tz - DAM_PAD_Z) < 38) return false;
+    if (Math.hypot(tx - AIRBASE_CENTER.x, tz - AIRBASE_CENTER.z) < 110) return false;
+    if (Math.hypot(tx - SNOW_PEAK_POS.x, tz - SNOW_PEAK_POS.z) < 40) return false;
+    if (Math.hypot(tx - SKI_BASE_POS.x, tz - SKI_BASE_POS.z) < 96) return false;
+    if (Math.hypot(tx - SNOW_PLAINS_PAD_POS.x, tz - SNOW_PLAINS_PAD_POS.z) < 52) return false;
+    if (Math.hypot(tx - RADAR_PEAK_POS.x, tz - RADAR_PEAK_POS.z) < 36) return false;
+    if (Math.hypot(tx - FOREST_PAD_POS.x, tz - FOREST_PAD_POS.z) < 46) return false;
+    if (Math.hypot(tx - (FOREST_PAD_POS.x + 21), tz - (FOREST_PAD_POS.z - 4)) < 24) return false;
+    if (Math.hypot(tx - (FOREST_PAD_POS.x - 19), tz - (FOREST_PAD_POS.z - 17)) < 20) return false;
+    if (Math.hypot(tx - FOREST_CAMP_POS.x, tz - FOREST_CAMP_POS.z) < 32) return false;
     for (const oc of FOREST_OUTPOST_CABINS) {
-      if (Math.hypot(tx - oc.x, tz - oc.z) < 24) return false;
+      if (Math.hypot(tx - oc.x, tz - oc.z) < 26) return false;
     }
-    if (Math.hypot(tx - DESERT_PAD_POS.x, tz - DESERT_PAD_POS.z) < 48) return false;
-    if (Math.hypot(tx - SOLAR_STATION_POS.x, tz - SOLAR_STATION_POS.z) < 98) return false;
-    if (Math.hypot(tx - SOLAR_PAD_POS.x, tz - SOLAR_PAD_POS.z) < 32) return false;
+    if (Math.hypot(tx - DESERT_PAD_POS.x, tz - DESERT_PAD_POS.z) < 52) return false;
+    if (Math.hypot(tx - SOLAR_STATION_POS.x, tz - SOLAR_STATION_POS.z) < 110) return false;
+    if (Math.hypot(tx - SOLAR_PAD_POS.x, tz - SOLAR_PAD_POS.z) < 36) return false;
     for (const wt of WIND_TURBINES) {
-      if (Math.hypot(tx - wt.x, tz - wt.z) < 24) return false;
+      if (Math.hypot(tx - wt.x, tz - wt.z) < 26) return false;
     }
-    if (Math.hypot(tx - BEACH_PAD_POS.x, tz - BEACH_PAD_POS.z) < 34) return false;
+    if (Math.hypot(tx - BEACH_PAD_POS.x, tz - BEACH_PAD_POS.z) < 38) return false;
     for (const res of RESORT_HOTELS) {
-      if (Math.hypot(tx - res.x, tz - res.z) < 44) return false;
+      if (Math.hypot(tx - res.x, tz - res.z) < 48) return false;
     }
-    if (Math.hypot(tx - LIGHTHOUSE_POS.x, tz - LIGHTHOUSE_POS.z) < 28) return false;
+    if (Math.hypot(tx - LIGHTHOUSE_POS.x, tz - LIGHTHOUSE_POS.z) < 30) return false;
     if (
-      tx > URBAN_BOUNDS.minX - 28 &&
-      tx < URBAN_BOUNDS.maxX + 24 &&
-      tz > URBAN_BOUNDS.minZ - 24 &&
-      tz < URBAN_BOUNDS.maxZ + 24
+      tx > URBAN_BOUNDS.minX - 38 &&
+      tx < URBAN_BOUNDS.maxX + 34 &&
+      tz > URBAN_BOUNDS.minZ - 34 &&
+      tz < URBAN_BOUNDS.maxZ + 34
     ) {
       return false;
     }
-    if (tx > -1060 && tx < -770 && tz > -340 && tz < 330) return false;
+    if (
+      tx > PORT_QUAY_POS.x - 65 &&
+      tx < URBAN_BOUNDS.minX + 60 &&
+      Math.abs(tz - PORT_QUAY_POS.z) < 410
+    ) {
+      return false;
+    }
     return true;
   };
 
-  // --- 7A. INSTANCED PINE / SPRUCE TREES (Park + 2x Dense Forest + 12-Peak Snow Mountain Range) ---
+  // --- 7A. GRAND PARK, ALPINE SNOW CORDILLERA & TRANSITION PINES (Non-Amazon Biomes) ---
   const treePositions: Array<{
     x: number;
     y: number;
@@ -3876,197 +6052,479 @@ export function buildCoastalIslandWorld(
     biome: 'park' | 'forest' | 'snow';
   }> = [];
 
-  // Grand Park Trees (West side around ornamental pond, avoiding Stadium & Pond water)
-  for (let i = 0; i < 110; i++) {
-    const tx = PARK_RECT.minX + 6 + rand() * (parkW * 0.48 - 12);
-    const tz = PARK_RECT.minZ + 6 + rand() * (parkD - 12);
+  // Grand Park Trees
+  for (let i = 0; i < 240; i++) {
+    const tx = PARK_RECT.minX + 10 + rand() * (parkW - 20);
+    const tz = PARK_RECT.minZ + 10 + rand() * (parkD - 20);
     const pondNorm = Math.hypot(
-      (tx - PARK_POND_POS.x) / (PARK_POND_POS.rx + 5.0),
-      (tz - PARK_POND_POS.z) / (PARK_POND_POS.rz + 5.0)
+      (tx - PARK_POND_POS.x) / (PARK_POND_POS.rx + 8.0),
+      (tz - PARK_POND_POS.z) / (PARK_POND_POS.rz + 8.0)
     );
     if (pondNorm < 1.0) continue;
-    if (Math.abs(tz - parkCz) < 6.0) continue;
+    if (Math.abs(tz - parkCz) < 7.5 || Math.abs(tx + 4) < 7.5) continue;
     const ty = getTerrainHeight(tx, tz);
-    treePositions.push({ x: tx, y: ty, z: tz, scale: 0.88 + rand() * 0.42, biome: 'park' });
+    treePositions.push({ x: tx, y: ty, z: tz, scale: 0.92 + rand() * 0.48, biome: 'park' });
   }
 
-  // Dense 2x Eastern Forest (~1,050 lush dark-green pine/spruce trees across hills & river valleys)
-  for (let i = 0; i < 2100 && treePositions.length < 1120; i++) {
-    const ang = rand() * Math.PI * 2;
-    const rr = Math.sqrt(rand());
-    const tx = FOREST_REGION.x + Math.cos(ang) * FOREST_REGION.rx * rr * 1.15;
-    const tz = FOREST_REGION.z + Math.sin(ang) * FOREST_REGION.rz * rr * 1.15;
-    const dist = Math.hypot(tx, tz);
-    const polar = Math.atan2(tz, tx);
-    if (dist > getIslandCoastRadius(polar) - 48) continue;
-    if (getBeachSectorWeight(polar) > 0.32 && dist > getIslandCoastRadius(polar) - 390) continue;
-    if (getDesertWeight(tx, tz) > 0.32) continue;
-    if (!isClearOfStructures(tx, tz)) continue;
-
-    const ty = getTerrainHeight(tx, tz);
-    if (ty < 4.0) continue;
-    const isSnow = getSnowWeight(tx, tz) > 0.35 && ty > 24;
-    treePositions.push({
-      x: tx,
-      y: ty,
-      z: tz,
-      scale: 0.96 + rand() * 0.72,
-      biome: isSnow ? 'snow' : 'forest',
-    });
-  }
-
-  // General green hillside transition trees across the 2x island
-  for (let i = 0; i < 420; i++) {
+  // General continental meadow / non-Amazon transition hillside pines
+  for (let i = 0; i < 650; i++) {
     const theta = rand() * Math.PI * 2;
     const coastR = getIslandCoastRadius(theta);
-    const r = 420 + Math.sqrt(rand()) * Math.max(120, coastR - 480);
+    const r = 1200 + Math.sqrt(rand()) * Math.max(250, coastR - 1350);
     const tx = Math.cos(theta) * r;
     const tz = Math.sin(theta) * r;
-    if (getDesertWeight(tx, tz) > 0.24) continue;
-    if (getBeachSectorWeight(theta) > 0.28 && r > coastR - 410) continue;
+    if (getForestWeight(tx, tz) > 0.22) continue; // Amazon uses genuine tropical broadleaf canopy, never pines!
+    if (getDesertWeight(tx, tz) > 0.22) continue;
+    if (getBeachSectorWeight(theta) > 0.26 && r > coastR - 680) continue;
     if (!isClearOfStructures(tx, tz)) continue;
 
     const ty = getTerrainHeight(tx, tz);
-    if (ty < 4.0) continue;
-    const isSnow = getSnowWeight(tx, tz) > 0.32 && ty > 22;
+    if (ty < 4.5 || ty > 180) continue;
+    const isSnow = getSnowWeight(tx, tz) > 0.3 && ty > 20;
     treePositions.push({
       x: tx,
       y: ty,
       z: tz,
-      scale: 0.92 + rand() * 0.58,
+      scale: 0.95 + rand() * 0.68,
       biome: isSnow ? 'snow' : 'forest',
     });
   }
 
-  // Snowy Alpine Pines across all 12 Peaks of the 2x North Snow Mountain Range
-  for (let i = 0; i < 540; i++) {
-    const peak = SNOW_PEAKS[i % SNOW_PEAKS.length];
-    const ang = rand() * Math.PI * 2;
-    const rr = 28 + rand() * (peak.r * 1.25);
-    const tx = peak.x + Math.cos(ang) * rr;
-    const tz = peak.z + Math.sin(ang) * rr;
+  // 10x Snow Biome: Vast Snow Plains + Lower Cordillera Slopes (~1,800 Snowy Alpine Pines!)
+  for (let i = 0; i < 2400; i++) {
+    let tx: number;
+    let tz: number;
+    if (i < 1100) {
+      tx = -2650 + rand() * 5100;
+      tz = -3420 + rand() * 1450;
+    } else {
+      const peak = SNOW_PEAKS[i % SNOW_PEAKS.length];
+      const ang = rand() * Math.PI * 2;
+      const rr = 65 + rand() * (peak.r * 1.18);
+      tx = peak.x + Math.cos(ang) * rr;
+      tz = peak.z + Math.sin(ang) * rr;
+    }
     const dist = Math.hypot(tx, tz);
     const polar = Math.atan2(tz, tx);
-    if (dist > getIslandCoastRadius(polar) - 48) continue;
+    if (dist > getIslandCoastRadius(polar) - 75) continue;
+    if (getSnowWeight(tx, tz) < 0.28) continue;
     if (!isClearOfStructures(tx, tz)) continue;
 
     const ty = getTerrainHeight(tx, tz);
-    if (ty < 18 || ty > 106) continue;
+    if (ty < 20 || ty > 192) continue;
     treePositions.push({
       x: tx,
       y: ty,
       z: tz,
-      scale: 0.96 + rand() * 0.62,
+      scale: 1.0 + rand() * 0.72,
       biome: 'snow',
     });
   }
 
-  // --- 7A-2. COLLECT BROADLEAF DECIDUOUS TREES (~560 Mixed Canopy in 2x Dense Forest) ---
-  const broadleafPositions: Array<{ x: number; y: number; z: number; scale: number; color: number }> = [];
-  const broadleafPalette = [0x2e7d32, 0x3b8c3b, 0x4b943a, 0x266b30, 0x558f38];
-  for (let i = 0; i < 1100 && broadleafPositions.length < 560; i++) {
-    const ang = rand() * Math.PI * 2;
-    const rr = Math.sqrt(rand());
-    const bx = FOREST_REGION.x + Math.cos(ang) * FOREST_REGION.rx * rr * 1.08;
-    const bz = FOREST_REGION.z + Math.sin(ang) * FOREST_REGION.rz * rr * 1.08;
-    const dist = Math.hypot(bx, bz);
-    const polar = Math.atan2(bz, bx);
-    if (dist > getIslandCoastRadius(polar) - 50) continue;
-    if (getBeachSectorWeight(polar) > 0.3 && dist > getIslandCoastRadius(polar) - 390) continue;
-    if (getDesertWeight(bx, bz) > 0.25 || getSnowWeight(bx, bz) > 0.32) continue;
-    if (!isClearOfStructures(bx, bz)) continue;
-    const by = getTerrainHeight(bx, bz);
-    if (by < 4.5 || by > 52) continue;
-    broadleafPositions.push({
-      x: bx,
-      y: by,
-      z: bz,
-      scale: 0.96 + rand() * 0.68,
-      color: broadleafPalette[broadleafPositions.length % broadleafPalette.length],
+  // ========================================================================================================
+  // --- 7A-AMAZON: 4-LAYER DENSE CLOSED AMAZONIAN RAINFOREST (ZERO EMPTY GAPS, 100% INSTANCED & LOD-SAFE) ---
+  // ========================================================================================================
+  const sampleRiverEdgePoint = (riverIdx: number, minMult: number, maxMult: number): { x: number; z: number } => {
+    const river = FOREST_RIVERS[riverIdx % FOREST_RIVERS.length];
+    const segIdx = Math.floor(rand() * (river.points.length - 1));
+    const p0 = river.points[segIdx];
+    const p1 = river.points[segIdx + 1];
+    const t = rand();
+    const rx = p0.x + (p1.x - p0.x) * t;
+    const rz = p0.z + (p1.z - p0.z) * t;
+    const dx = p1.x - p0.x;
+    const dz = p1.z - p0.z;
+    const len = Math.hypot(dx, dz) || 1;
+    const nx = -dz / len;
+    const nz = dx / len;
+    const side = rand() < 0.5 ? -1 : 1;
+    const offset = river.width * 0.5 * (minMult + rand() * (maxMult - minMult));
+    return { x: rx + nx * side * offset, z: rz + nz * side * offset };
+  };
+
+  const isValidAmazonSpot = (x: number, z: number, coastMargin = 115, riverFactor = 1.24): number | null => {
+    const dist = Math.hypot(x, z);
+    const polar = Math.atan2(z, x);
+    const coastR = getIslandCoastRadius(polar);
+    if (dist > coastR - Math.max(coastMargin, 115)) return null;
+    if (getBeachSectorWeight(polar) > 0.28 && dist > coastR - 680) return null;
+    if (getDesertWeight(x, z) > 0.20 || getSnowWeight(x, z) > 0.26) return null;
+    if (getForestWeight(x, z) < 0.12) return null;
+    const riverS = getRiverSample(x, z);
+    if (riverS.dist < riverS.halfWidth * riverFactor) return null;
+    if (!isClearOfStructures(x, z)) return null;
+    const y = getTerrainHeight(x, z);
+    if (y < 4.5 && dist > coastR - 220) return null;
+    const minY = riverS.dist < riverS.halfWidth * 3.8 ? Math.max(1.8, riverS.waterY + 0.45) : 4.5;
+    if (y < minY || y > 165) return null;
+    return y;
+  };
+
+  // Rich Brazilian Amazonian Canopy Palette (10 emerald/olive/mossy/sunlit jungle shades + sparse Ipê accents)
+  const amazonCanopyPalette = [
+    0x164a22, // deep humid emerald
+    0x1c5928, // dense forest green
+    0x22662b, // classic jungle canopy
+    0x2a732f, // vibrant rainforest green
+    0x316d28, // warm tropical olive
+    0x3b7a2b, // sunlit mossy canopy
+    0x185225, // shaded valley canopy
+    0x276b2d, // mid emerald
+    0x458531, // sunlit top canopy
+    0x1f5e26, // rich chlorophyll green
+  ];
+  const amazonMidPalette = [
+    0x14451f,
+    0x1b5425,
+    0x246129,
+    0x2d6c2c,
+    0x194e23,
+    0x34742d,
+  ];
+  const amazonIpePalette = [0xdba51e, 0xe8b92e, 0x8d4996]; // Authentic Ipê-Amarelo & Ipê-Roxo flowering treetops!
+
+  // LAYER 3A: DENSE CLOSED UPPER AMAZONIAN CANOPY (~7,200 wide interlocking multi-dome tropical trees!)
+  interface AmazonTreeSpec {
+    x: number;
+    y: number;
+    z: number;
+    scaleXZ: number;
+    scaleY: number;
+    yaw: number;
+    color: number;
+  }
+  const amazonUpperTrees: AmazonTreeSpec[] = [];
+
+  // Pass 1: Stratified dense grid with organic jitter across the entire Amazon ellipse so ZERO bald gaps exist
+  const gridStep = 45;
+  for (
+    let gx = FOREST_REGION.x - FOREST_REGION.rx * 1.12;
+    gx <= FOREST_REGION.x + FOREST_REGION.rx * 1.12;
+    gx += gridStep
+  ) {
+    for (
+      let gz = FOREST_REGION.z - FOREST_REGION.rz * 1.12;
+      gz <= FOREST_REGION.z + FOREST_REGION.rz * 1.12;
+      gz += gridStep
+    ) {
+      if (amazonUpperTrees.length >= 5600) break;
+      const nx = (gx - FOREST_REGION.x) / (FOREST_REGION.rx * 1.14);
+      const nz = (gz - FOREST_REGION.z) / (FOREST_REGION.rz * 1.14);
+      if (nx * nx + nz * nz > 1.06) continue;
+      const jx = gx + (rand() - 0.5) * gridStep * 0.92;
+      const jz = gz + (rand() - 0.5) * gridStep * 0.92;
+      const ty = isValidAmazonSpot(jx, jz, 70, 1.24);
+      if (ty === null) continue;
+      const isIpe = rand() < 0.022;
+      const col = isIpe
+        ? amazonIpePalette[Math.floor(rand() * amazonIpePalette.length)]
+        : amazonCanopyPalette[Math.floor(rand() * amazonCanopyPalette.length)];
+      amazonUpperTrees.push({
+        x: jx,
+        y: ty,
+        z: jz,
+        scaleXZ: 1.05 + rand() * 0.68,
+        scaleY: 0.96 + rand() * 0.56,
+        yaw: rand() * Math.PI * 2,
+        color: col,
+      });
+    }
+  }
+
+  // Pass 2: Extra-dense canopy interlocking directly on all 18 Amazonian Hills & river corridors (~1,600 more!)
+  for (let i = 0; i < 2200 && amazonUpperTrees.length < 7200; i++) {
+    let tx: number;
+    let tz: number;
+    if (i < 1300) {
+      const hill = FOREST_HILLS[i % FOREST_HILLS.length];
+      const ang = rand() * Math.PI * 2;
+      const rr = Math.sqrt(rand()) * hill.r * 1.12;
+      tx = hill.x + Math.cos(ang) * rr;
+      tz = hill.z + Math.sin(ang) * rr;
+    } else {
+      const edgePt = sampleRiverEdgePoint(i, 1.24, 4.2);
+      tx = edgePt.x;
+      tz = edgePt.z;
+    }
+    const ty = isValidAmazonSpot(tx, tz, 64, 1.22);
+    if (ty === null) continue;
+    const isIpe = rand() < 0.028;
+    const col = isIpe
+      ? amazonIpePalette[Math.floor(rand() * amazonIpePalette.length)]
+      : amazonCanopyPalette[Math.floor(rand() * amazonCanopyPalette.length)];
+    amazonUpperTrees.push({
+      x: tx,
+      y: ty,
+      z: tz,
+      scaleXZ: 1.0 + rand() * 0.65,
+      scaleY: 0.92 + rand() * 0.54,
+      yaw: rand() * Math.PI * 2,
+      color: col,
     });
   }
 
-  // --- 7A-3. COLLECT GIANT / MASSIVE FOREST TREES (Redwood Sequoias + Wide-Canopy Ancient Giants!) ---
-  const giantRedwoodPositions: Array<{ x: number; y: number; z: number; scaleXZ: number; scaleY: number; color: number }> = [];
-  const giantCanopyPositions: Array<{ x: number; y: number; z: number; scaleXZ: number; scaleY: number; color: number }> = [];
-  const redwoodPalette = [0x143f26, 0x1b4f2e, 0x1e5c34, 0x123820];
-  const giantBroadPalette = [0x246b2c, 0x2f7a32, 0x3c8434, 0x1f5e2a];
+  // LAYER 3B: MID-CANOPY SUB-TREES (~3,600 wide lower-tier trees sealing gaps beneath upper crowns & overhanging riverbanks!)
+  const amazonMidTrees: AmazonTreeSpec[] = [];
+  for (let i = 0; i < 6400 && amazonMidTrees.length < 3600; i++) {
+    let mx: number;
+    let mz: number;
+    if (i < 1050) {
+      const hill = FOREST_HILLS[i % FOREST_HILLS.length];
+      const ang = rand() * Math.PI * 2;
+      const rr = Math.sqrt(rand()) * hill.r * 1.15;
+      mx = hill.x + Math.cos(ang) * rr;
+      mz = hill.z + Math.sin(ang) * rr;
+    } else if (i < 1750) {
+      const edgePt = sampleRiverEdgePoint(i, 1.16, 2.8);
+      mx = edgePt.x;
+      mz = edgePt.z;
+    } else {
+      const ang = rand() * Math.PI * 2;
+      const rr = Math.sqrt(rand());
+      mx = FOREST_REGION.x + Math.cos(ang) * FOREST_REGION.rx * rr * 1.12;
+      mz = FOREST_REGION.z + Math.sin(ang) * FOREST_REGION.rz * rr * 1.12;
+    }
+    const my = isValidAmazonSpot(mx, mz, 68, 1.16);
+    if (my === null) continue;
+    amazonMidTrees.push({
+      x: mx,
+      y: my,
+      z: mz,
+      scaleXZ: 0.92 + rand() * 0.62,
+      scaleY: 0.85 + rand() * 0.45,
+      yaw: rand() * Math.PI * 2,
+      color: amazonMidPalette[amazonMidTrees.length % amazonMidPalette.length],
+    });
+  }
 
-  for (let i = 0; i < 620 && (giantRedwoodPositions.length < 165 || giantCanopyPositions.length < 115); i++) {
+  // LAYER 4: EMERGENT COLOSSAL AMAZONIAN GIANTS — SAMAÚMAS WITH LIANAS (~420) & CASTANHEIRAS (~260)
+  const samaumaPositions: Array<{ x: number; y: number; z: number; scaleXZ: number; scaleY: number; yaw: number; color: number }> = [];
+  const castanheiraPositions: Array<{ x: number; y: number; z: number; scaleXZ: number; scaleY: number; yaw: number; color: number }> = [];
+  const samaumaPalette = [0x1c6628, 0x25742f, 0x2e8034, 0x175723, 0x388836, 0x226b2c];
+  const castanheiraPalette = [0x164c24, 0x1e5c2b, 0x286a2e, 0x134220, 0x307230];
+
+  for (let i = 0; i < 2100 && (samaumaPositions.length < 420 || castanheiraPositions.length < 260); i++) {
+    let gx: number;
+    let gz: number;
+    if (i < 260) {
+      // Majestic Samaúmas crowning all 18 Amazonian hills & ridges!
+      const hill = FOREST_HILLS[i % FOREST_HILLS.length];
+      const a = rand() * Math.PI * 2;
+      const rr = rand() * hill.r * 0.9;
+      gx = hill.x + Math.cos(a) * rr;
+      gz = hill.z + Math.sin(a) * rr;
+    } else if (i < 440) {
+      // Dramatic giants rising along the winding Amazonian river bends
+      const edgePt = sampleRiverEdgePoint(i, 1.38, 3.8);
+      gx = edgePt.x;
+      gz = edgePt.z;
+    } else {
+      const ang = rand() * Math.PI * 2;
+      const rr = Math.sqrt(rand());
+      gx = FOREST_REGION.x + Math.cos(ang) * FOREST_REGION.rx * rr * 1.08;
+      gz = FOREST_REGION.z + Math.sin(ang) * FOREST_REGION.rz * rr * 1.08;
+    }
+    const gy = isValidAmazonSpot(gx, gz, 88, 1.34);
+    if (gy === null || gy < 4.5 || gy > 155) continue;
+
+    if (samaumaPositions.length < 420 && (i % 5 !== 0 || castanheiraPositions.length >= 260)) {
+      samaumaPositions.push({
+        x: gx,
+        y: gy,
+        z: gz,
+        scaleXZ: 1.28 + rand() * 0.65,
+        scaleY: 1.32 + rand() * 0.62, // 46m–70m colossal emergent Amazonian Samaúma!
+        yaw: rand() * Math.PI * 2,
+        color: samaumaPalette[samaumaPositions.length % samaumaPalette.length],
+      });
+    } else if (castanheiraPositions.length < 260) {
+      castanheiraPositions.push({
+        x: gx,
+        y: gy,
+        z: gz,
+        scaleXZ: 1.15 + rand() * 0.55,
+        scaleY: 1.22 + rand() * 0.52, // 36m–56m columnar Castanheira-do-Pará / Angelim!
+        yaw: rand() * Math.PI * 2,
+        color: castanheiraPalette[castanheiraPositions.length % castanheiraPalette.length],
+      });
+    }
+  }
+
+  // LAYER 2C: AMAZONIAN RAINFOREST PALMS — AÇAÍ & BURITI (~1,500 slender palms piercing mid-canopy & lining riverbanks!)
+  const junglePalmPositions: Array<{ x: number; y: number; z: number; scale: number; yaw: number; tilt: number }> = [];
+  for (let i = 0; i < 3000 && junglePalmPositions.length < 1500; i++) {
+    let px: number;
+    let pz: number;
+    if (i < 820) {
+      const edgePt = sampleRiverEdgePoint(i, 1.08, 2.6);
+      px = edgePt.x;
+      pz = edgePt.z;
+    } else {
+      const ang = rand() * Math.PI * 2;
+      const rr = Math.sqrt(rand());
+      px = FOREST_REGION.x + Math.cos(ang) * FOREST_REGION.rx * rr * 1.08;
+      pz = FOREST_REGION.z + Math.sin(ang) * FOREST_REGION.rz * rr * 1.08;
+    }
+    const py = isValidAmazonSpot(px, pz, 64, 1.06);
+    if (py === null || py > 142) continue;
+    junglePalmPositions.push({
+      x: px,
+      y: py,
+      z: pz,
+      scale: 0.88 + rand() * 0.58,
+      yaw: rand() * Math.PI * 2,
+      tilt: (rand() - 0.5) * 0.16,
+    });
+  }
+
+  // LAYER 2B: WILD AMAZONIAN BANANA TREES / BANANEIRAS (~1,250 hugging riverbanks, clearings & humid hollows!)
+  const bananaTreePositions: Array<{ x: number; y: number; z: number; scale: number; yaw: number }> = [];
+  for (let i = 0; i < 2600 && bananaTreePositions.length < 1250; i++) {
+    let bx: number;
+    let bz: number;
+    if (i < 720) {
+      const edgePt = sampleRiverEdgePoint(i, 1.06, 2.2);
+      bx = edgePt.x;
+      bz = edgePt.z;
+    } else {
+      const ang = rand() * Math.PI * 2;
+      const rr = Math.sqrt(rand());
+      bx = FOREST_REGION.x + Math.cos(ang) * FOREST_REGION.rx * rr * 1.08;
+      bz = FOREST_REGION.z + Math.sin(ang) * FOREST_REGION.rz * rr * 1.08;
+    }
+    const by = isValidAmazonSpot(bx, bz, 64, 1.05);
+    if (by === null || by > 136) continue;
+    bananaTreePositions.push({
+      x: bx,
+      y: by,
+      z: bz,
+      scale: 0.85 + rand() * 0.55,
+      yaw: rand() * Math.PI * 2,
+    });
+  }
+
+  // LAYER 2A: DENSE BROADLEAF JUNGLE UNDERSTORY SHRUBS & PHILODENDRON THICKETS (~3,200 — Distance-Culled!)
+  const bushPositions: Array<{ x: number; y: number; z: number; sx: number; sy: number; sz: number; yaw: number; color: number }> = [];
+  const bushPalette = [0x1b5724, 0x26692c, 0x317630, 0x164920, 0x3b7d31];
+  for (let i = 0; i < 5600 && bushPositions.length < 3200; i++) {
+    let bx: number;
+    let bz: number;
+    if (i < 950) {
+      const edgePt = sampleRiverEdgePoint(i, 1.06, 2.2);
+      bx = edgePt.x;
+      bz = edgePt.z;
+    } else {
+      const ang = rand() * Math.PI * 2;
+      const rr = Math.sqrt(rand());
+      bx = FOREST_REGION.x + Math.cos(ang) * FOREST_REGION.rx * rr * 1.1;
+      bz = FOREST_REGION.z + Math.sin(ang) * FOREST_REGION.rz * rr * 1.1;
+    }
+    const by = isValidAmazonSpot(bx, bz, 64, 1.05);
+    if (by === null || by > 152) continue;
+    bushPositions.push({
+      x: bx,
+      y: by,
+      z: bz,
+      sx: 1.35 + rand() * 1.75,
+      sy: 0.95 + rand() * 1.25,
+      sz: 1.35 + rand() * 1.75,
+      yaw: rand() * Math.PI * 2,
+      color: bushPalette[bushPositions.length % bushPalette.length],
+    });
+  }
+
+  // LAYER 1B: TALL TROPICAL GRASS & AMAZONIAN FERN CLUMPS (~4,200 living floor carpet — Distance-Culled!)
+  const fernPositions: Array<{ x: number; y: number; z: number; sx: number; sy: number; yaw: number; color: number }> = [];
+  const fernPalette = [0x2a6e27, 0x357c2d, 0x205d22, 0x428833, 0x2e752a];
+  for (let i = 0; i < 7200 && fernPositions.length < 4200; i++) {
+    let fx: number;
+    let fz: number;
+    if (i < 1300) {
+      const edgePt = sampleRiverEdgePoint(i, 1.05, 1.95);
+      fx = edgePt.x;
+      fz = edgePt.z;
+    } else {
+      const ang = rand() * Math.PI * 2;
+      const rr = Math.sqrt(rand());
+      fx = FOREST_REGION.x + Math.cos(ang) * FOREST_REGION.rx * rr * 1.1;
+      fz = FOREST_REGION.z + Math.sin(ang) * FOREST_REGION.rz * rr * 1.1;
+    }
+    const fy = isValidAmazonSpot(fx, fz, 62, 1.04);
+    if (fy === null || fy > 150) continue;
+    fernPositions.push({
+      x: fx,
+      y: fy,
+      z: fz,
+      sx: 0.85 + rand() * 1.15,
+      sy: 0.78 + rand() * 0.95,
+      yaw: rand() * Math.PI * 2,
+      color: fernPalette[fernPositions.length % fernPalette.length],
+    });
+  }
+
+  // ORGANIC FOREST FLOOR DETAILS: FALLEN MOSSY LOGS (~380 — Distance-Culled!)
+  const fallenLogPositions: Array<{ x: number; y: number; z: number; scale: number; yaw: number; pitch: number }> = [];
+  for (let i = 0; i < 950 && fallenLogPositions.length < 380; i++) {
     const ang = rand() * Math.PI * 2;
     const rr = Math.sqrt(rand());
-    const gx = FOREST_REGION.x + Math.cos(ang) * FOREST_REGION.rx * rr * 1.04;
-    const gz = FOREST_REGION.z + Math.sin(ang) * FOREST_REGION.rz * rr * 1.04;
-    const dist = Math.hypot(gx, gz);
-    const polar = Math.atan2(gz, gx);
-    if (dist > getIslandCoastRadius(polar) - 65) continue;
-    if (getBeachSectorWeight(polar) > 0.25 && dist > getIslandCoastRadius(polar) - 420) continue;
-    if (getDesertWeight(gx, gz) > 0.18 || getSnowWeight(gx, gz) > 0.25) continue;
-    if (!isClearOfStructures(gx, gz)) continue;
-    const gy = getTerrainHeight(gx, gz);
-    if (gy < 6.0 || gy > 58) continue;
-
-    if (i % 5 !== 0 && giantRedwoodPositions.length < 165) {
-      giantRedwoodPositions.push({
-        x: gx,
-        y: gy,
-        z: gz,
-        scaleXZ: 1.75 + rand() * 0.95,
-        scaleY: 2.1 + rand() * 1.25,
-        color: redwoodPalette[giantRedwoodPositions.length % redwoodPalette.length],
-      });
-    } else if (giantCanopyPositions.length < 115) {
-      giantCanopyPositions.push({
-        x: gx,
-        y: gy,
-        z: gz,
-        scaleXZ: 1.95 + rand() * 1.05,
-        scaleY: 1.75 + rand() * 0.9,
-        color: giantBroadPalette[giantCanopyPositions.length % giantBroadPalette.length],
-      });
-    }
+    const lx = FOREST_REGION.x + Math.cos(ang) * FOREST_REGION.rx * rr * 1.06;
+    const lz = FOREST_REGION.z + Math.sin(ang) * FOREST_REGION.rz * rr * 1.06;
+    const ly = isValidAmazonSpot(lx, lz, 78);
+    if (ly === null || ly > 130) continue;
+    fallenLogPositions.push({
+      x: lx,
+      y: ly,
+      z: lz,
+      scale: 0.85 + rand() * 0.85,
+      yaw: rand() * Math.PI * 2,
+      pitch: (rand() - 0.5) * 0.14,
+    });
   }
 
-  // --- 7B. COLLECT LOW-POLY COCONUT PALMS (ONLY on 2x Costa do Sol South-East Beach) ---
-  const palmPositions: Array<{ x: number; y: number; z: number; scale: number; yaw: number }> = [];
-  for (let i = 0; i < 320 && palmPositions.length < 195; i++) {
-    const ang = 0.69 + rand() * (1.44 - 0.69);
+  // --- 7B. COLLECT LEANING COCONUT PALMS (10x Expanded Costa do Sol South-East Beach + Boardwalk) ---
+  const palmPositions: Array<{ x: number; y: number; z: number; scale: number; yaw: number }> = [
+    ...boardwalkPalms,
+  ];
+  for (let i = 0; i < 920 && palmPositions.length < 680; i++) {
+    const ang = 0.58 + rand() * (1.46 - 0.58);
     const coastR = getIslandCoastRadius(ang);
-    const rr = coastR - 26 - rand() * 320;
+    const rr = coastR - 26 - rand() * 620;
     const px = Math.cos(ang) * rr;
     const pz = Math.sin(ang) * rr;
-    if (Math.hypot(px - BEACH_PAD_POS.x, pz - BEACH_PAD_POS.z) < 28) continue;
+    if (Math.hypot(px - BEACH_PAD_POS.x, pz - BEACH_PAD_POS.z) < 34) continue;
+    if (getHighwaySample(px, pz).dist < 20) continue;
+    if (isNearBoardwalk(px, pz, 11)) continue;
     let blocked = false;
     for (const bp of BEACH_PIERS) {
-      if (Math.hypot(px - bp.x1, pz - bp.z1) < 22) blocked = true;
+      if (Math.hypot(px - bp.x1, pz - bp.z1) < 24) blocked = true;
     }
     for (const res of RESORT_HOTELS) {
-      if (Math.hypot(px - res.x, pz - res.z) < 42) blocked = true;
+      if (Math.hypot(px - res.x, pz - res.z) < 46) blocked = true;
     }
     if (blocked) continue;
-    if (Math.hypot(px - LIGHTHOUSE_POS.x, pz - LIGHTHOUSE_POS.z) < 26) continue;
+    if (Math.hypot(px - LIGHTHOUSE_POS.x, pz - LIGHTHOUSE_POS.z) < 28) continue;
     const py = getTerrainHeight(px, pz);
-    if (py < 0.75 || py > 6.8) continue;
-    palmPositions.push({ x: px, y: py, z: pz, scale: 0.88 + rand() * 0.52, yaw: rand() * Math.PI * 2 });
+    if (py < 0.75 || py > 10.5) continue;
+    palmPositions.push({ x: px, y: py, z: pz, scale: 0.92 + rand() * 0.62, yaw: rand() * Math.PI * 2 });
   }
 
-  // --- 7C. COLLECT LOW-POLY SAGUARO CACTI (2x Desert) ---
+  // --- 7C. COLLECT LOW-POLY SAGUARO CACTI (10x Giant Desert) ---
   const cactusPositions: Array<{ x: number; y: number; z: number; scale: number; yaw: number }> = [];
-  for (let i = 0; i < 920 && cactusPositions.length < 460; i++) {
+  for (let i = 0; i < 2400 && cactusPositions.length < 1200; i++) {
     const ang = rand() * Math.PI * 2;
     const rr = Math.sqrt(rand());
     const cx = DESERT_REGION.x + Math.cos(ang) * DESERT_REGION.rx * rr;
     const cz = DESERT_REGION.z + Math.sin(ang) * DESERT_REGION.rz * rr;
     const dist = Math.hypot(cx, cz);
     const polar = Math.atan2(cz, cx);
-    if (dist > getIslandCoastRadius(polar) - 48) continue;
-    if (getDesertWeight(cx, cz) < 0.4) continue;
+    if (dist > getIslandCoastRadius(polar) - 70) continue;
+    if (getDesertWeight(cx, cz) < 0.35) continue;
     if (!isClearOfStructures(cx, cz)) continue;
 
     let onSteepWall = false;
     for (const m of DESERT_MESAS) {
       const md = Math.hypot((cx - m.x) / m.rx, (cz - m.z) / m.rz);
-      if (md > 0.65 && md < 1.38) {
+      if (md > 0.64 && md < 1.38) {
         onSteepWall = true;
         break;
       }
@@ -4074,42 +6532,365 @@ export function buildCoastalIslandWorld(
     if (onSteepWall) continue;
 
     const cy = getTerrainHeight(cx, cz);
-    if (cy < 4.0) continue;
-    cactusPositions.push({ x: cx, y: cy, z: cz, scale: 0.8 + rand() * 0.6, yaw: rand() * Math.PI * 2 });
+    if (cy < 4.5) continue;
+    cactusPositions.push({ x: cx, y: cy, z: cz, scale: 0.85 + rand() * 0.68, yaw: rand() * Math.PI * 2 });
   }
 
-  // --- 7D. 240m SPATIAL-CHUNKED FULL-3D VEGETATION (InstancedMesh always visible to fog horizon; pure Frustum Culling) ---
-  const trunkGeo = trackGeo(new THREE.CylinderGeometry(0.32, 0.55, 3.4, 6));
-  trunkGeo.translate(0, 1.7, 0);
-  const lowerCrownGeo = trackGeo(new THREE.ConeGeometry(2.7, 5.6, 7));
-  lowerCrownGeo.translate(0, 5.2, 0);
-  const upperCrownGeo = trackGeo(new THREE.ConeGeometry(1.85, 4.4, 7));
-  upperCrownGeo.translate(0, 8.1, 0);
+  // --- 7D. COMPOSITE 3D VEGETATION GEOMETRIES (ALL 4 AMAZON LAYERS + SNOW PINES + PALMS + CACTI) ---
+  // Pine geometry (Park & Alpine Snow Cordillera only)
+  const trunkGeo = trackGeo(new THREE.CylinderGeometry(0.34, 0.58, 3.6, 6));
+  trunkGeo.translate(0, 1.8, 0);
+  const lowerCrownGeo = trackGeo(new THREE.ConeGeometry(2.85, 5.8, 7));
+  lowerCrownGeo.translate(0, 5.4, 0);
+  const upperCrownGeo = trackGeo(new THREE.ConeGeometry(1.95, 4.6, 7));
+  upperCrownGeo.translate(0, 8.4, 0);
 
-  const blTrunkGeo = trackGeo(new THREE.CylinderGeometry(0.36, 0.58, 3.8, 6));
-  blTrunkGeo.translate(0, 1.9, 0);
-  const blCrownGeo = trackGeo(new THREE.DodecahedronGeometry(3.2, 0));
-  blCrownGeo.translate(0, 6.2, 0);
+  // LAYER 3A GEOMETRY: Wide Interlocking Upper Amazonian Canopy Tree (Trunk+Buttress+Limbs & 5-Dome Volumetric Crown)
+  const amzTrunkParts: THREE.BufferGeometry[] = [];
+  pushTransformedGeo(amzTrunkParts, new THREE.CylinderGeometry(0.48, 0.92, 13.5, 5), 0, 6.4, 0, 0, 0, 0, 1, 1, 1, 0x5c3e26);
+  // 3 flared basal buttresses anchoring into hill slopes
+  for (let b = 0; b < 3; b++) {
+    const ba = (b / 3) * Math.PI * 2;
+    pushTransformedGeo(
+      amzTrunkParts,
+      new THREE.BoxGeometry(0.42, 3.6, 1.75),
+      Math.cos(ba) * 0.72,
+      1.1,
+      Math.sin(ba) * 0.72,
+      0.32,
+      ba + Math.PI * 0.5,
+      0,
+      1,
+      1,
+      1,
+      0x472f1c
+    );
+  }
+  // 3 spreading upper canopy limbs
+  for (let b = 0; b < 3; b++) {
+    const ba = (b / 3) * Math.PI * 2 + 0.45;
+    pushTransformedGeo(
+      amzTrunkParts,
+      new THREE.CylinderGeometry(0.24, 0.42, 4.8, 4),
+      Math.cos(ba) * 1.65,
+      12.4,
+      Math.sin(ba) * 1.65,
+      Math.sin(ba) * 0.65,
+      0,
+      -Math.cos(ba) * 0.65,
+      1,
+      1,
+      1,
+      0x523721
+    );
+  }
+  const amazonTrunkGeo = mergeNormalizedGeos(amzTrunkParts, true)!;
 
-  const rwTrunkGeo = trackGeo(new THREE.CylinderGeometry(0.65, 1.25, 10.5, 7));
-  rwTrunkGeo.translate(0, 5.25, 0);
-  const rwLowerGeo = trackGeo(new THREE.ConeGeometry(4.4, 7.6, 8));
-  rwLowerGeo.translate(0, 9.6, 0);
-  const rwMidGeo = trackGeo(new THREE.ConeGeometry(3.4, 6.8, 8));
-  rwMidGeo.translate(0, 13.8, 0);
-  const rwTopGeo = trackGeo(new THREE.ConeGeometry(2.2, 5.4, 7));
-  rwTopGeo.translate(0, 17.6, 0);
+  // 5-Lobe Wide Interlocking Umbrella Canopy (~18m diameter span with vertical AO shading)
+  const amzCanopyParts: THREE.BufferGeometry[] = [];
+  pushTransformedGeo(amzCanopyParts, new THREE.IcosahedronGeometry(6.4, 0), 0, 15.8, 0, 0, 0.2, 0, 1.25, 0.62, 1.25, 0xffffff);
+  pushTransformedGeo(amzCanopyParts, new THREE.IcosahedronGeometry(4.8, 0), 0.3, 18.2, -0.2, 0, 1.1, 0, 1.15, 0.54, 1.15, 0xf6fff0);
+  const amzLobes: Array<[number, number, number, number, number]> = [
+    [5.2, 14.2, 1.8, 5.0, 0xc8dec0],
+    [-5.0, 14.4, 2.2, 4.8, 0xd0e6c8],
+    [1.6, 14.0, -5.2, 5.1, 0xc2d8ba],
+    [-2.4, 13.8, -4.6, 4.6, 0xbcd3b5],
+  ];
+  for (const [ox, oy, oz, r, col] of amzLobes) {
+    pushTransformedGeo(amzCanopyParts, new THREE.IcosahedronGeometry(r, 0), ox, oy, oz, 0, ox * 0.4, 0, 1.22, 0.56, 1.22, col);
+  }
+  const amazonCanopyGeo = mergeNormalizedGeos(amzCanopyParts, true)!;
 
-  const gcTrunkGeo = trackGeo(new THREE.CylinderGeometry(0.75, 1.35, 7.6, 7));
-  gcTrunkGeo.translate(0, 3.8, 0);
-  const gcCrownGeo = trackGeo(new THREE.DodecahedronGeometry(4.8, 1));
-  gcCrownGeo.translate(0, 9.6, 0);
+  // LAYER 3B GEOMETRY: Mid-Canopy Sub-Tree (seals all gaps between shrubs and upper canopy!)
+  const amzMidTrunkParts: THREE.BufferGeometry[] = [];
+  pushTransformedGeo(amzMidTrunkParts, new THREE.CylinderGeometry(0.32, 0.58, 8.2, 5), 0, 3.8, 0, 0, 0, 0, 1, 1, 1, 0x4f3520);
+  const amazonMidTrunkGeo = mergeNormalizedGeos(amzMidTrunkParts, true)!;
 
-  const palmTrunkGeo = trackGeo(new THREE.CylinderGeometry(0.24, 0.44, 8.2, 6));
-  palmTrunkGeo.translate(0, 4.1, 0);
+  const amzMidCanopyParts: THREE.BufferGeometry[] = [];
+  pushTransformedGeo(amzMidCanopyParts, new THREE.IcosahedronGeometry(4.8, 0), 0, 9.2, 0, 0, 0, 0, 1.28, 0.60, 1.28, 0xe8f5e2);
+  pushTransformedGeo(amzMidCanopyParts, new THREE.IcosahedronGeometry(3.8, 0), 3.6, 8.2, 1.4, 0, 0.9, 0, 1.18, 0.56, 1.18, 0xc4dab9);
+  pushTransformedGeo(amzMidCanopyParts, new THREE.IcosahedronGeometry(3.7, 0), -3.2, 8.4, -1.8, 0, 1.9, 0, 1.18, 0.56, 1.18, 0xbfd4b4);
+  const amazonMidCanopyGeo = mergeNormalizedGeos(amzMidCanopyParts, true)!;
+
+  // LAYER 4A GEOMETRY: Colossal Emergent Amazonian Samaúma (6 Deep Buttress Roots + Bole + Boughs + 10 Hanging Lianas/Cipós + 9-Lobe Umbrella!)
+  const samaumaTrunkParts: THREE.BufferGeometry[] = [];
+  pushTransformedGeo(samaumaTrunkParts, new THREE.CylinderGeometry(1.75, 3.25, 28.0, 8), 0, 13.0, 0, 0, 0, 0, 1, 1, 1, 0x6b472b);
+  // 6 Tall Sweeping Sapopema Buttress Roots extending deep (-2.5m) so nothing floats on steep hills
+  for (let b = 0; b < 6; b++) {
+    const ba = (b / 6) * Math.PI * 2;
+    pushTransformedGeo(
+      samaumaTrunkParts,
+      new THREE.BoxGeometry(1.05, 11.5, 5.2),
+      Math.cos(ba) * 2.8,
+      3.0,
+      Math.sin(ba) * 2.8,
+      0.34,
+      ba + Math.PI * 0.5,
+      0,
+      1,
+      1,
+      1,
+      0x54361e
+    );
+  }
+  // 6 Thick Upper Spreading Crown Boughs + 10 Draped Hanging Mossy Lianas / Cipós (0 extra draw calls!)
+  for (let b = 0; b < 6; b++) {
+    const ba = (b / 6) * Math.PI * 2 + 0.25;
+    pushTransformedGeo(
+      samaumaTrunkParts,
+      new THREE.CylinderGeometry(0.62, 1.15, 11.4, 6),
+      Math.cos(ba) * 4.9,
+      26.4,
+      Math.sin(ba) * 4.9,
+      Math.sin(ba) * 0.78,
+      0,
+      -Math.cos(ba) * 0.78,
+      1,
+      1,
+      1,
+      0x624026
+    );
+    // Hanging tropical liana / cipó draped vertically down from each spreading bough
+    const vineLen = 11.5 + (b % 3) * 3.8;
+    const vineR = 6.2 + (b % 2) * 2.4;
+    pushTransformedGeo(
+      samaumaTrunkParts,
+      new THREE.CylinderGeometry(0.16, 0.22, vineLen, 4),
+      Math.cos(ba) * vineR,
+      27.8 - vineLen * 0.5,
+      Math.sin(ba) * vineR,
+      0.04 * (b % 2 === 0 ? 1 : -1),
+      0,
+      0.04 * (b % 3 === 0 ? -1 : 1),
+      1,
+      1,
+      1,
+      b % 2 === 0 ? 0x385224 : 0x48642c
+    );
+    if (b < 4) {
+      // Secondary finer liana closer to trunk
+      const ba2 = ba + 0.34;
+      const vLen2 = 13.5 + b * 1.8;
+      pushTransformedGeo(
+        samaumaTrunkParts,
+        new THREE.CylinderGeometry(0.12, 0.17, vLen2, 4),
+        Math.cos(ba2) * 4.6,
+        26.5 - vLen2 * 0.5,
+        Math.sin(ba2) * 4.6,
+        0,
+        0,
+        0.06,
+        1,
+        1,
+        1,
+        0x2f481e
+      );
+    }
+  }
+  const samaumaTrunkGeo = mergeNormalizedGeos(samaumaTrunkParts, true)!;
+
+  // Massive 9-Lobe Multi-Layered Tropical Umbrella Canopy (~32m diameter span!)
+  const samaumaCanopyParts: THREE.BufferGeometry[] = [];
+  pushTransformedGeo(samaumaCanopyParts, new THREE.DodecahedronGeometry(9.6, 1), 0, 32.8, 0, 0, 0, 0, 1.38, 0.56, 1.38, 0xffffff);
+  pushTransformedGeo(samaumaCanopyParts, new THREE.DodecahedronGeometry(7.2, 1), 0.4, 36.0, -0.3, 0, 0.5, 0, 1.18, 0.50, 1.18, 0xf2ffe8);
+  const canopyOffsets: Array<[number, number, number, number, number]> = [
+    [9.2, 30.2, 2.8, 7.2, 0xd6ead0],
+    [-9.0, 30.4, 3.4, 7.0, 0xdcefd6],
+    [2.8, 30.0, -9.2, 7.3, 0xd0e4ca],
+    [-3.8, 29.8, -8.6, 6.8, 0xcce0c6],
+    [1.0, 30.2, 9.6, 7.1, 0xdef1d8],
+    [7.4, 32.4, -6.2, 5.8, 0xe8f8e2],
+    [-7.2, 32.2, -5.8, 5.6, 0xe4f5de],
+  ];
+  for (const [ox, oy, oz, rad, col] of canopyOffsets) {
+    pushTransformedGeo(samaumaCanopyParts, new THREE.DodecahedronGeometry(rad, 1), ox, oy, oz, 0, ox * 0.3, 0, 1.22, 0.52, 1.22, col);
+  }
+  const samaumaCanopyGeo = mergeNormalizedGeos(samaumaCanopyParts, true)!;
+
+  // LAYER 4B GEOMETRY: Columnar Castanheira-do-Pará / Angelim Emergent Giant (NO pine cones in Amazon!)
+  const castTrunkParts: THREE.BufferGeometry[] = [];
+  pushTransformedGeo(castTrunkParts, new THREE.CylinderGeometry(1.15, 2.05, 25.0, 7), 0, 11.8, 0, 0, 0, 0, 1, 1, 1, 0x5c3e27);
+  for (let b = 0; b < 4; b++) {
+    const ba = (b / 4) * Math.PI * 2 + 0.4;
+    pushTransformedGeo(
+      castTrunkParts,
+      new THREE.CylinderGeometry(0.45, 0.82, 8.6, 5),
+      Math.cos(ba) * 3.6,
+      23.2,
+      Math.sin(ba) * 3.6,
+      Math.sin(ba) * 0.72,
+      0,
+      -Math.cos(ba) * 0.72,
+      1,
+      1,
+      1,
+      0x523620
+    );
+    // Hanging lianas on Castanheira boughs
+    pushTransformedGeo(
+      castTrunkParts,
+      new THREE.CylinderGeometry(0.12, 0.16, 10.5, 4),
+      Math.cos(ba) * 5.2,
+      19.2,
+      Math.sin(ba) * 5.2,
+      0.03,
+      0,
+      -0.03,
+      1,
+      1,
+      1,
+      0x3a5425
+    );
+  }
+  const castanheiraTrunkGeo = mergeNormalizedGeos(castTrunkParts, true)!;
+
+  const castCanopyParts: THREE.BufferGeometry[] = [];
+  pushTransformedGeo(castCanopyParts, new THREE.DodecahedronGeometry(7.4, 1), 0, 27.6, 0, 0, 0, 0, 1.32, 0.58, 1.32, 0xf7fff2);
+  pushTransformedGeo(castCanopyParts, new THREE.DodecahedronGeometry(5.8, 0), 6.2, 25.4, 2.0, 0, 0.6, 0, 1.18, 0.55, 1.18, 0xcde3c6);
+  pushTransformedGeo(castCanopyParts, new THREE.DodecahedronGeometry(5.6, 0), -5.8, 25.6, 2.6, 0, 1.4, 0, 1.18, 0.55, 1.18, 0xd4ead0);
+  pushTransformedGeo(castCanopyParts, new THREE.DodecahedronGeometry(5.9, 0), 1.4, 25.2, -6.2, 0, 2.1, 0, 1.18, 0.55, 1.18, 0xc6dcc0);
+  pushTransformedGeo(castCanopyParts, new THREE.DodecahedronGeometry(5.4, 0), -2.4, 25.4, -5.4, 0, 2.8, 0, 1.15, 0.54, 1.15, 0xc2d8bc);
+  const castanheiraCanopyGeo = mergeNormalizedGeos(castCanopyParts, true)!;
+
+  // LAYER 2C GEOMETRY: Amazonian Rainforest Palm — Açaí / Buriti (1 merged vertex-colored draw call!)
+  const jPalmParts: THREE.BufferGeometry[] = [];
+  // Slender 3-segment gently curved palm stem (15m tall)
+  pushTransformedGeo(jPalmParts, new THREE.CylinderGeometry(0.24, 0.36, 5.5, 5), 0, 2.5, 0, 0, 0, 0.05, 1, 1, 1, 0x6b4e34);
+  pushTransformedGeo(jPalmParts, new THREE.CylinderGeometry(0.20, 0.25, 5.5, 5), -0.32, 7.8, 0, 0, 0, 0.09, 1, 1, 1, 0x74563a);
+  pushTransformedGeo(jPalmParts, new THREE.CylinderGeometry(0.17, 0.21, 5.0, 5), -0.82, 12.8, 0, 0, 0, 0.06, 1, 1, 1, 0x4b6b2f);
+  // Crown shaft + 8 arching feathered Açaí palm fronds radiating outward
+  for (let f = 0; f < 8; f++) {
+    const fa = (f / 8) * Math.PI * 2;
+    const droop = f % 2 === 0 ? 0.36 : 0.62;
+    const frondLen = f % 2 === 0 ? 4.4 : 3.9;
+    // Inner frond rib
+    const f1 = new THREE.BoxGeometry(0.88, 0.14, frondLen * 0.58);
+    f1.translate(0, 0, frondLen * 0.29);
+    pushTransformedGeo(jPalmParts, f1, -0.96, 15.1, 0, -0.18 + droop * 0.4, fa, 0, 1, 1, 1, 0x2c6e29);
+    // Outer drooping frond tip
+    const f2 = new THREE.BoxGeometry(0.62, 0.11, frondLen * 0.52);
+    f2.translate(0, 0, frondLen * 0.26);
+    const midR = frondLen * 0.54;
+    pushTransformedGeo(
+      jPalmParts,
+      f2,
+      -0.96 + Math.sin(fa) * midR,
+      15.2 - droop * 0.45,
+      Math.cos(fa) * midR,
+      0.34 + droop * 0.5,
+      fa,
+      0,
+      1,
+      1,
+      1,
+      0x498f34
+    );
+  }
+  const junglePalmGeo = mergeNormalizedGeos(jPalmParts, true)!;
+
+  // LAYER 2B GEOMETRY: Wild Amazonian Banana Tree / Bananeira (Thick green pseudostem + 7 broad arching paddle leaves!)
+  const bananaParts: THREE.BufferGeometry[] = [];
+  pushTransformedGeo(bananaParts, new THREE.CylinderGeometry(0.32, 0.46, 3.6, 5), 0, 1.6, 0, 0, 0, 0, 1, 1, 1, 0x48622b);
+  for (let l = 0; l < 7; l++) {
+    const la = (l / 7) * Math.PI * 2 + (l % 2) * 0.18;
+    const elev = 3.1 + (l % 3) * 0.35;
+    const pitch1 = -0.35 + (l % 3) * 0.14;
+    // Broad basal paddle section
+    const b1 = new THREE.BoxGeometry(1.38, 0.12, 2.35);
+    b1.translate(0, 0, 1.18);
+    pushTransformedGeo(bananaParts, b1, 0, elev, 0, pitch1, la, 0, 1, 1, 1, 0x357828);
+    // Arching drooping leaf tip
+    const b2 = new THREE.BoxGeometry(1.12, 0.10, 2.1);
+    b2.translate(0, 0, 1.05);
+    const tipDist = Math.cos(pitch1) * 2.25;
+    const tipY = elev - Math.sin(pitch1) * 2.25;
+    pushTransformedGeo(
+      bananaParts,
+      b2,
+      Math.sin(la) * tipDist,
+      tipY,
+      Math.cos(la) * tipDist,
+      pitch1 + 0.62,
+      la,
+      0,
+      1,
+      1,
+      1,
+      0x589a34
+    );
+  }
+  const bananaTreeGeo = mergeNormalizedGeos(bananaParts, true)!;
+
+  // LAYER 2A GEOMETRY: Multi-Lobed Broadleaf Jungle Understory Shrub & Philodendron Thicket
+  const shrubParts: THREE.BufferGeometry[] = [];
+  pushTransformedGeo(shrubParts, new THREE.IcosahedronGeometry(1.65, 0), 0, 1.05, 0, 0, 0, 0, 1.25, 0.85, 1.25, 0xe8f5e2);
+  pushTransformedGeo(shrubParts, new THREE.IcosahedronGeometry(1.25, 0), 1.1, 0.78, 0.55, 0, 0.8, 0, 1.18, 0.78, 1.18, 0xc8deb9);
+  pushTransformedGeo(shrubParts, new THREE.IcosahedronGeometry(1.2, 0), -1.05, 0.82, -0.62, 0, 1.6, 0, 1.15, 0.76, 1.15, 0xc2d8b4);
+  pushTransformedGeo(shrubParts, new THREE.IcosahedronGeometry(1.1, 0), -0.35, 0.72, 1.12, 0, 2.4, 0, 1.15, 0.72, 1.15, 0xd4ebd0);
+  // 4 broad philodendron/heliconia leaves jutting out from the shrub
+  for (let p = 0; p < 4; p++) {
+    const pa = (p / 4) * Math.PI * 2 + 0.35;
+    const leaf = new THREE.BoxGeometry(0.95, 0.1, 2.2);
+    leaf.translate(0, 0, 1.1);
+    pushTransformedGeo(shrubParts, leaf, 0, 0.95, 0, 0.25, pa, 0, 1, 1, 1, 0xf2ffe8);
+  }
+  const jungleShrubGeo = mergeNormalizedGeos(shrubParts, true)!;
+
+  // LAYER 1B GEOMETRY: Tropical Fern & Tall Forest Grass Clump (7 arching fronds + 4 upright blades!)
+  const fernParts: THREE.BufferGeometry[] = [];
+  for (let f = 0; f < 7; f++) {
+    const fa = (f / 7) * Math.PI * 2 + (f % 2) * 0.22;
+    const len = 1.65 + (f % 3) * 0.32;
+    const fBase = new THREE.BoxGeometry(0.62, 0.06, len * 0.55);
+    fBase.translate(0, 0, len * 0.28);
+    pushTransformedGeo(fernParts, fBase, 0, 0.25, 0, -0.45, fa, 0, 1, 1, 1, 0xb8d4b0);
+    const fTip = new THREE.BoxGeometry(0.38, 0.05, len * 0.52);
+    fTip.translate(0, 0, len * 0.26);
+    const midR = Math.cos(0.45) * len * 0.52;
+    const midY = 0.25 + Math.sin(0.45) * len * 0.52;
+    pushTransformedGeo(
+      fernParts,
+      fTip,
+      Math.sin(fa) * midR,
+      midY,
+      Math.cos(fa) * midR,
+      0.26,
+      fa,
+      0,
+      1,
+      1,
+      1,
+      0xf2ffe8
+    );
+  }
+  for (let g = 0; g < 4; g++) {
+    const ga = (g / 4) * Math.PI * 2 + 0.5;
+    const blade = new THREE.ConeGeometry(0.22, 1.85 + (g % 2) * 0.45, 3);
+    blade.translate(0, 0.92, 0);
+    pushTransformedGeo(fernParts, blade, Math.cos(ga) * 0.32, 0, Math.sin(ga) * 0.32, 0.16 * Math.sin(ga), ga, -0.16 * Math.cos(ga), 1, 1, 1, 0xe8fad8);
+  }
+  const fernClumpGeo = mergeNormalizedGeos(fernParts, true)!;
+
+  // ORGANIC DETAIL GEOMETRY: Fallen Mossy Amazonian Trunk Log
+  const logParts: THREE.BufferGeometry[] = [];
+  pushTransformedGeo(logParts, new THREE.CylinderGeometry(0.58, 0.78, 8.6, 6), 0, 0.48, 0, 0, 0, Math.PI * 0.5, 1, 1, 1, 0x4b331e);
+  pushTransformedGeo(logParts, new THREE.CylinderGeometry(0.32, 0.45, 2.2, 5), 2.1, 0.75, 0.65, 0.4, 0.5, 0.9, 1, 1, 1, 0x3e2a18);
+  // Lush green moss cushions growing across the damp fallen trunk
+  pushTransformedGeo(logParts, new THREE.IcosahedronGeometry(0.72, 0), -1.4, 0.92, 0.08, 0, 0.4, 0, 1.9, 0.42, 0.92, 0x2d6625);
+  pushTransformedGeo(logParts, new THREE.IcosahedronGeometry(0.65, 0), 1.2, 0.88, -0.06, 0, 1.2, 0, 1.65, 0.38, 0.88, 0x3a7a2c);
+  const fallenLogGeo = mergeNormalizedGeos(logParts, true)!;
+
+  // ORGANIC DETAIL GEOMETRY: Moss-Capped Amazonian Granite Boulder
+  const mossyBoulderParts: THREE.BufferGeometry[] = [];
+  pushTransformedGeo(mossyBoulderParts, new THREE.DodecahedronGeometry(2.6, 0), 0, 0.2, 0, 0, 0, 0, 1.0, 0.78, 1.0, 0x4b5657);
+  pushTransformedGeo(mossyBoulderParts, new THREE.DodecahedronGeometry(2.15, 0), 0.15, 1.15, -0.1, 0, 0.7, 0, 1.05, 0.42, 1.02, 0x295e25);
+  const mossyBoulderGeo = mergeNormalizedGeos(mossyBoulderParts, true)!;
+
+  const palmTrunkGeo = trackGeo(new THREE.CylinderGeometry(0.24, 0.44, 8.6, 6));
+  palmTrunkGeo.translate(0, 4.3, 0);
   palmTrunkGeo.rotateZ(0.14);
-  const palmFrondGeo = trackGeo(new THREE.BoxGeometry(0.95, 0.18, 4.2));
-  palmFrondGeo.translate(0, 0, 2.0);
+  const palmFrondGeo = trackGeo(new THREE.BoxGeometry(0.95, 0.18, 4.4));
+  palmFrondGeo.translate(0, 0, 2.1);
 
   const cTrunkGeo = trackGeo(new THREE.CylinderGeometry(0.45, 0.52, 5.2, 6));
   cTrunkGeo.translate(0, 2.6, 0);
@@ -4120,13 +6901,6 @@ export function buildCoastalIslandWorld(
   const cJointGeo = trackGeo(new THREE.BoxGeometry(2.1, 0.52, 0.52));
   cJointGeo.translate(0, 2.25, 0);
 
-  // Merge redwood 3-tier crown into 1 single geometry (3 draw calls -> 1!) and cactus 4 parts into 1 single geometry (4 -> 1!)
-  const rwCrownParts: THREE.BufferGeometry[] = [];
-  pushTransformedGeo(rwCrownParts, rwLowerGeo.clone(), 0, 0, 0, 0, 0, 0, 1, 1, 1, 0xe8ece8);
-  pushTransformedGeo(rwCrownParts, rwMidGeo.clone(), 0, 0, 0, 0, 0, 0, 1, 1, 1, 0xf4f7f4);
-  pushTransformedGeo(rwCrownParts, rwTopGeo.clone(), 0, 0, 0, 0, 0, 0, 1, 1, 1, 0xffffff);
-  const rwCrownMergedGeo = mergeNormalizedGeos(rwCrownParts, true)!;
-
   const cactusParts: THREE.BufferGeometry[] = [];
   pushTransformedGeo(cactusParts, cTrunkGeo.clone(), 0, 0, 0);
   pushTransformedGeo(cactusParts, cArmLGeo.clone(), 0, 0, 0);
@@ -4134,9 +6908,10 @@ export function buildCoastalIslandWorld(
   pushTransformedGeo(cactusParts, cJointGeo.clone(), 0, 0, 0);
   const cactusMergedGeo = mergeNormalizedGeos(cactusParts, false)!;
 
-  // Lightweight MeshLambertMaterial foliage (ZERO castShadow, fast GPU shading)
   const trunkMat = trackMat(new THREE.MeshLambertMaterial({ color: 0x5c3a1d }));
-  const rwTrunkMat = trackMat(new THREE.MeshLambertMaterial({ color: 0x6b3a24 }));
+  const vertexColorSolidMat = trackMat(
+    new THREE.MeshLambertMaterial({ color: 0xffffff, vertexColors: true, flatShading: true })
+  );
   const foliageMat = trackMat(new THREE.MeshLambertMaterial({ color: 0xffffff, flatShading: true }));
   const rwFoliageMat = trackMat(
     new THREE.MeshLambertMaterial({ color: 0xffffff, vertexColors: true, flatShading: true })
@@ -4150,27 +6925,57 @@ export function buildCoastalIslandWorld(
   const treePaletteSnowPine = [0x1a423b, 0x1e4c44, 0x153730, 0x23544b];
   const cactusPalette = [0x367538, 0x41823e, 0x2f6934, 0x4b8742];
 
-  // GLOBAL NON-CHUNKED INSTANCED VEGETATION (~400+ spatial cell calls -> 12 calls TOTAL across the entire island! Zero pop-in!)
   const frondDummy = new THREE.Object3D();
   const vegRootGroup = new THREE.Group();
-  vegRootGroup.name = 'GlobalInstancedVegetation';
+  vegRootGroup.name = 'ContinentalInstancedVegetation';
 
-  // 1. Pines (Forest, Park & Alpine Snow Pines) — 3 draw calls total
-  if (treePositions.length > 0) {
-    const n = treePositions.length;
+  const sectorKey = (x: number, z: number): string => {
+    const sx = Math.max(0, Math.min(2, Math.floor((x + 6600) / 4400)));
+    const sz = Math.max(0, Math.min(2, Math.floor((z + 6600) / 4400)));
+    return `${sx}_${sz}`;
+  };
+
+  // Dedicated Amazonian Forest spatial grid partitioners (3x3 for dense canopy, 2x2 for understory & emergents)
+  const amazonSectorKey3 = (x: number, z: number): string => {
+    const sx = Math.max(0, Math.min(2, Math.floor((x - 500) / 1700)));
+    const sz = Math.max(0, Math.min(2, Math.floor((z + 2500) / 1700)));
+    return `${sx}_${sz}`;
+  };
+  const amazonSectorKey2 = (x: number, z: number): string => {
+    const sx = x < FOREST_REGION.x ? 0 : 1;
+    const sz = z < FOREST_REGION.z ? 0 : 1;
+    return `${sx}_${sz}`;
+  };
+
+  // 1. Pines (3x3 Frustum-Culled Sectors: Grand Park, Alpine Snow Cordillera & Non-Amazon Hillsides)
+  const pineSectors = new Map<string, typeof treePositions>();
+  for (const t of treePositions) {
+    const k = sectorKey(t.x, t.z);
+    let arr = pineSectors.get(k);
+    if (!arr) {
+      arr = [];
+      pineSectors.set(k, arr);
+    }
+    arr.push(t);
+  }
+  pineSectors.forEach((list) => {
+    const n = list.length;
     const tInst = new THREE.InstancedMesh(trunkGeo, trunkMat, n);
     const lInst = new THREE.InstancedMesh(lowerCrownGeo, foliageMat, n);
     const uInst = new THREE.InstancedMesh(upperCrownGeo, foliageMat, n);
+    const secGroup = new THREE.Group();
+    const box = new THREE.Box3();
     for (let i = 0; i < n; i++) {
-      const t = treePositions[i];
+      const t = list[i];
       const yaw = rand() * Math.PI * 2;
-      dummy.position.set(t.x, t.y - 0.25, t.z);
+      dummy.position.set(t.x, t.y - 0.35, t.z);
       dummy.rotation.set(0, yaw, 0);
       dummy.scale.setScalar(t.scale);
       dummy.updateMatrix();
       tInst.setMatrixAt(i, dummy.matrix);
       lInst.setMatrixAt(i, dummy.matrix);
       uInst.setMatrixAt(i, dummy.matrix);
+      box.expandByPoint(dummy.position);
 
       let lowerColor: number;
       let upperColor: number;
@@ -4195,92 +7000,377 @@ export function buildCoastalIslandWorld(
       im.computeBoundingSphere();
       im.frustumCulled = true;
     }
-    vegRootGroup.add(tInst, lInst, uInst);
-  }
+    secGroup.add(tInst, lInst, uInst);
+    vegRootGroup.add(secGroup);
+    const sph = new THREE.Sphere();
+    box.getBoundingSphere(sph);
+    sph.radius += 22;
+    spatialLOD.addFoliageChunk(sph, secGroup);
+  });
 
-  // 2. Broadleaf Trees — 2 draw calls total
-  if (broadleafPositions.length > 0) {
-    const n = broadleafPositions.length;
-    const tInst = new THREE.InstancedMesh(blTrunkGeo, trunkMat, n);
-    const cInst = new THREE.InstancedMesh(blCrownGeo, foliageMat, n);
+  // 2A. AMAZON LAYER 3A: Closed Multi-Shade Upper Canopy (3x3 Frustum-Culled Sectors, 2 draw calls per visible sector!)
+  const amzUpperSectors = new Map<string, AmazonTreeSpec[]>();
+  for (const t of amazonUpperTrees) {
+    const k = amazonSectorKey3(t.x, t.z);
+    let arr = amzUpperSectors.get(k);
+    if (!arr) {
+      arr = [];
+      amzUpperSectors.set(k, arr);
+    }
+    arr.push(t);
+  }
+  amzUpperSectors.forEach((list) => {
+    const n = list.length;
+    const tInst = new THREE.InstancedMesh(amazonTrunkGeo, vertexColorSolidMat, n);
+    const cInst = new THREE.InstancedMesh(amazonCanopyGeo, rwFoliageMat, n);
+    const secGroup = new THREE.Group();
+    const box = new THREE.Box3();
     for (let i = 0; i < n; i++) {
-      const b = broadleafPositions[i];
-      dummy.position.set(b.x, b.y - 0.25, b.z);
-      dummy.rotation.set(0, rand() * Math.PI * 2, 0);
-      dummy.scale.set(b.scale * 1.08, b.scale * 0.96, b.scale * 1.08);
+      const t = list[i];
+      dummy.position.set(t.x, t.y - 0.8, t.z);
+      dummy.rotation.set(0, t.yaw, 0);
+      dummy.scale.set(t.scaleXZ, t.scaleY, t.scaleXZ);
       dummy.updateMatrix();
       tInst.setMatrixAt(i, dummy.matrix);
       cInst.setMatrixAt(i, dummy.matrix);
+      box.expandByPoint(dummy.position);
+      instColor.setHex(t.color);
+      cInst.setColorAt(i, instColor);
+    }
+    for (const im of [tInst, cInst]) {
+      im.castShadow = false;
+      im.instanceMatrix.needsUpdate = true;
+      if (im.instanceColor) im.instanceColor.needsUpdate = true;
+      im.computeBoundingSphere();
+      im.frustumCulled = true;
+      secGroup.add(im);
+    }
+    vegRootGroup.add(secGroup);
+    const sph = new THREE.Sphere();
+    box.getBoundingSphere(sph);
+    sph.radius += 36;
+    spatialLOD.addFoliageChunk(sph, secGroup);
+  });
+
+  // 2B. AMAZON LAYER 3B: Mid-Canopy Sub-Tree Layer (3x3 Frustum-Culled Sectors — Zero hollow spaces!)
+  const amzMidSectors = new Map<string, AmazonTreeSpec[]>();
+  for (const t of amazonMidTrees) {
+    const k = amazonSectorKey3(t.x, t.z);
+    let arr = amzMidSectors.get(k);
+    if (!arr) {
+      arr = [];
+      amzMidSectors.set(k, arr);
+    }
+    arr.push(t);
+  }
+  amzMidSectors.forEach((list) => {
+    const n = list.length;
+    const tInst = new THREE.InstancedMesh(amazonMidTrunkGeo, vertexColorSolidMat, n);
+    const cInst = new THREE.InstancedMesh(amazonMidCanopyGeo, rwFoliageMat, n);
+    const secGroup = new THREE.Group();
+    const box = new THREE.Box3();
+    for (let i = 0; i < n; i++) {
+      const t = list[i];
+      dummy.position.set(t.x, t.y - 0.6, t.z);
+      dummy.rotation.set(0, t.yaw, 0);
+      dummy.scale.set(t.scaleXZ, t.scaleY, t.scaleXZ);
+      dummy.updateMatrix();
+      tInst.setMatrixAt(i, dummy.matrix);
+      cInst.setMatrixAt(i, dummy.matrix);
+      box.expandByPoint(dummy.position);
+      instColor.setHex(t.color);
+      cInst.setColorAt(i, instColor);
+    }
+    for (const im of [tInst, cInst]) {
+      im.castShadow = false;
+      im.instanceMatrix.needsUpdate = true;
+      if (im.instanceColor) im.instanceColor.needsUpdate = true;
+      im.computeBoundingSphere();
+      im.frustumCulled = true;
+      secGroup.add(im);
+    }
+    vegRootGroup.add(secGroup);
+    const sph = new THREE.Sphere();
+    box.getBoundingSphere(sph);
+    sph.radius += 24;
+    spatialLOD.addFoliageChunk(sph, secGroup);
+  });
+
+  // 3A. AMAZON LAYER 4A: Colossal Emergent Samaúma Giants with Buttress Roots & Hanging Lianas (2x2 Sectors!)
+  const samaumaSectors = new Map<string, typeof samaumaPositions>();
+  for (const s of samaumaPositions) {
+    const k = amazonSectorKey2(s.x, s.z);
+    let arr = samaumaSectors.get(k);
+    if (!arr) {
+      arr = [];
+      samaumaSectors.set(k, arr);
+    }
+    arr.push(s);
+  }
+  samaumaSectors.forEach((list) => {
+    const n = list.length;
+    const tInst = new THREE.InstancedMesh(samaumaTrunkGeo, vertexColorSolidMat, n);
+    const cInst = new THREE.InstancedMesh(samaumaCanopyGeo, rwFoliageMat, n);
+    const g = new THREE.Group();
+    const box = new THREE.Box3();
+    for (let i = 0; i < n; i++) {
+      const s = list[i];
+      dummy.position.set(s.x, s.y - 1.4, s.z);
+      dummy.rotation.set(0, s.yaw, 0);
+      dummy.scale.set(s.scaleXZ, s.scaleY, s.scaleXZ);
+      dummy.updateMatrix();
+      tInst.setMatrixAt(i, dummy.matrix);
+      cInst.setMatrixAt(i, dummy.matrix);
+      box.expandByPoint(dummy.position);
+      instColor.setHex(s.color);
+      cInst.setColorAt(i, instColor);
+    }
+    for (const im of [tInst, cInst]) {
+      im.castShadow = false;
+      im.instanceMatrix.needsUpdate = true;
+      if (im.instanceColor) im.instanceColor.needsUpdate = true;
+      im.computeBoundingSphere();
+      im.frustumCulled = true;
+      g.add(im);
+    }
+    vegRootGroup.add(g);
+    const sph = new THREE.Sphere();
+    box.getBoundingSphere(sph);
+    sph.radius += 82;
+    spatialLOD.addFoliageChunk(sph, g);
+  });
+
+  // 3B. AMAZON LAYER 4B: Emergent Castanheira-do-Pará / Angelim Hardwood Giants (2x2 Sectors!)
+  const castSectors = new Map<string, typeof castanheiraPositions>();
+  for (const c of castanheiraPositions) {
+    const k = amazonSectorKey2(c.x, c.z);
+    let arr = castSectors.get(k);
+    if (!arr) {
+      arr = [];
+      castSectors.set(k, arr);
+    }
+    arr.push(c);
+  }
+  castSectors.forEach((list) => {
+    const n = list.length;
+    const tInst = new THREE.InstancedMesh(castanheiraTrunkGeo, vertexColorSolidMat, n);
+    const cInst = new THREE.InstancedMesh(castanheiraCanopyGeo, rwFoliageMat, n);
+    const grp = new THREE.Group();
+    const box = new THREE.Box3();
+    for (let i = 0; i < n; i++) {
+      const g = list[i];
+      dummy.position.set(g.x, g.y - 1.0, g.z);
+      dummy.rotation.set(0, g.yaw, 0);
+      dummy.scale.set(g.scaleXZ, g.scaleY, g.scaleXZ);
+      dummy.updateMatrix();
+      tInst.setMatrixAt(i, dummy.matrix);
+      cInst.setMatrixAt(i, dummy.matrix);
+      box.expandByPoint(dummy.position);
+      instColor.setHex(g.color);
+      cInst.setColorAt(i, instColor);
+    }
+    for (const im of [tInst, cInst]) {
+      im.castShadow = false;
+      im.instanceMatrix.needsUpdate = true;
+      if (im.instanceColor) im.instanceColor.needsUpdate = true;
+      im.computeBoundingSphere();
+      im.frustumCulled = true;
+      grp.add(im);
+    }
+    vegRootGroup.add(grp);
+    const sph = new THREE.Sphere();
+    box.getBoundingSphere(sph);
+    sph.radius += 66;
+    spatialLOD.addFoliageChunk(sph, grp);
+  });
+
+  // 4A. AMAZON LAYER 2C: Rainforest Palms — Açaí & Buriti (1 merged draw call per 2x2 sector!)
+  const jPalmSectors = new Map<string, typeof junglePalmPositions>();
+  for (const p of junglePalmPositions) {
+    const k = amazonSectorKey2(p.x, p.z);
+    let arr = jPalmSectors.get(k);
+    if (!arr) {
+      arr = [];
+      jPalmSectors.set(k, arr);
+    }
+    arr.push(p);
+  }
+  jPalmSectors.forEach((list) => {
+    const n = list.length;
+    const pInst = new THREE.InstancedMesh(junglePalmGeo, vertexColorSolidMat, n);
+    const box = new THREE.Box3();
+    for (let i = 0; i < n; i++) {
+      const p = list[i];
+      dummy.position.set(p.x, p.y - 0.5, p.z);
+      dummy.rotation.set(p.tilt, p.yaw, p.tilt * 0.6);
+      dummy.scale.setScalar(p.scale);
+      dummy.updateMatrix();
+      pInst.setMatrixAt(i, dummy.matrix);
+      box.expandByPoint(dummy.position);
+    }
+    pInst.castShadow = false;
+    pInst.instanceMatrix.needsUpdate = true;
+    pInst.computeBoundingSphere();
+    pInst.frustumCulled = true;
+    vegRootGroup.add(pInst);
+    const sph = new THREE.Sphere();
+    box.getBoundingSphere(sph);
+    sph.radius += 26;
+    spatialLOD.addFoliageChunk(sph, pInst);
+  });
+
+  // 4B. AMAZON LAYER 2B: Wild Banana Trees / Bananeiras (2x2 Distance-Culled Detail Sectors!)
+  const bananaSectors = new Map<string, typeof bananaTreePositions>();
+  for (const b of bananaTreePositions) {
+    const k = amazonSectorKey2(b.x, b.z);
+    let arr = bananaSectors.get(k);
+    if (!arr) {
+      arr = [];
+      bananaSectors.set(k, arr);
+    }
+    arr.push(b);
+  }
+  bananaSectors.forEach((list) => {
+    const n = list.length;
+    const bInst = new THREE.InstancedMesh(bananaTreeGeo, vertexColorSolidMat, n);
+    const box = new THREE.Box3();
+    for (let i = 0; i < n; i++) {
+      const b = list[i];
+      dummy.position.set(b.x, b.y - 0.35, b.z);
+      dummy.rotation.set(0, b.yaw, 0);
+      dummy.scale.setScalar(b.scale);
+      dummy.updateMatrix();
+      bInst.setMatrixAt(i, dummy.matrix);
+      box.expandByPoint(dummy.position);
+    }
+    bInst.castShadow = false;
+    bInst.instanceMatrix.needsUpdate = true;
+    bInst.computeBoundingSphere();
+    bInst.frustumCulled = true;
+    vegRootGroup.add(bInst);
+    const sph = new THREE.Sphere();
+    box.getBoundingSphere(sph);
+    sph.radius += 16;
+    spatialLOD.addDetailLayer(bInst, sph, 1080, 760);
+  });
+
+  // 4C. AMAZON LAYER 2A: Dense Jungle Understory Shrubs & Philodendron Thickets (2x2 Distance-Culled Sectors!)
+  const bushSectors = new Map<string, typeof bushPositions>();
+  for (const b of bushPositions) {
+    const k = amazonSectorKey2(b.x, b.z);
+    let arr = bushSectors.get(k);
+    if (!arr) {
+      arr = [];
+      bushSectors.set(k, arr);
+    }
+    arr.push(b);
+  }
+  bushSectors.forEach((list) => {
+    const n = list.length;
+    const bInst = new THREE.InstancedMesh(jungleShrubGeo, rwFoliageMat, n);
+    const box = new THREE.Box3();
+    for (let i = 0; i < n; i++) {
+      const b = list[i];
+      dummy.position.set(b.x, b.y - 0.35, b.z);
+      dummy.rotation.set(0, b.yaw, 0);
+      dummy.scale.set(b.sx, b.sy, b.sz);
+      dummy.updateMatrix();
+      bInst.setMatrixAt(i, dummy.matrix);
+      box.expandByPoint(dummy.position);
       instColor.setHex(b.color);
-      cInst.setColorAt(i, instColor);
+      bInst.setColorAt(i, instColor);
     }
-    for (const im of [tInst, cInst]) {
-      im.castShadow = false;
-      im.instanceMatrix.needsUpdate = true;
-      if (im.instanceColor) im.instanceColor.needsUpdate = true;
-      im.computeBoundingSphere();
-      im.frustumCulled = true;
-    }
-    vegRootGroup.add(tInst, cInst);
-  }
+    bInst.castShadow = false;
+    bInst.instanceMatrix.needsUpdate = true;
+    if (bInst.instanceColor) bInst.instanceColor.needsUpdate = true;
+    bInst.computeBoundingSphere();
+    bInst.frustumCulled = true;
+    vegRootGroup.add(bInst);
+    const sph = new THREE.Sphere();
+    box.getBoundingSphere(sph);
+    sph.radius += 14;
+    spatialLOD.addDetailLayer(bInst, sph, 960, 680);
+  });
 
-  // 3. Giant Redwood Sequoias — 2 draw calls total (trunk + merged 3-tier crown)
-  if (giantRedwoodPositions.length > 0) {
-    const n = giantRedwoodPositions.length;
-    const tInst = new THREE.InstancedMesh(rwTrunkGeo, rwTrunkMat, n);
-    const cInst = new THREE.InstancedMesh(rwCrownMergedGeo, rwFoliageMat, n);
+  // 5A. AMAZON LAYER 1B: Tall Tropical Grass & Ferns Carpet (2x2 Distance-Culled Detail Sectors!)
+  const fernSectors = new Map<string, typeof fernPositions>();
+  for (const f of fernPositions) {
+    const k = amazonSectorKey2(f.x, f.z);
+    let arr = fernSectors.get(k);
+    if (!arr) {
+      arr = [];
+      fernSectors.set(k, arr);
+    }
+    arr.push(f);
+  }
+  fernSectors.forEach((list) => {
+    const n = list.length;
+    const fInst = new THREE.InstancedMesh(fernClumpGeo, rwFoliageMat, n);
+    const box = new THREE.Box3();
     for (let i = 0; i < n; i++) {
-      const g = giantRedwoodPositions[i];
-      dummy.position.set(g.x, g.y - 0.5, g.z);
-      dummy.rotation.set(0, rand() * Math.PI * 2, 0);
-      dummy.scale.set(g.scaleXZ, g.scaleY, g.scaleXZ);
+      const f = list[i];
+      dummy.position.set(f.x, f.y - 0.18, f.z);
+      dummy.rotation.set(0, f.yaw, 0);
+      dummy.scale.set(f.sx, f.sy, f.sx);
       dummy.updateMatrix();
-      tInst.setMatrixAt(i, dummy.matrix);
-      cInst.setMatrixAt(i, dummy.matrix);
-      instColor.setHex(g.color);
-      cInst.setColorAt(i, instColor);
+      fInst.setMatrixAt(i, dummy.matrix);
+      box.expandByPoint(dummy.position);
+      instColor.setHex(f.color);
+      fInst.setColorAt(i, instColor);
     }
-    for (const im of [tInst, cInst]) {
-      im.castShadow = false;
-      im.instanceMatrix.needsUpdate = true;
-      if (im.instanceColor) im.instanceColor.needsUpdate = true;
-      im.computeBoundingSphere();
-      im.frustumCulled = true;
-    }
-    vegRootGroup.add(tInst, cInst);
-  }
+    fInst.castShadow = false;
+    fInst.instanceMatrix.needsUpdate = true;
+    if (fInst.instanceColor) fInst.instanceColor.needsUpdate = true;
+    fInst.computeBoundingSphere();
+    fInst.frustumCulled = true;
+    vegRootGroup.add(fInst);
+    const sph = new THREE.Sphere();
+    box.getBoundingSphere(sph);
+    sph.radius += 10;
+    spatialLOD.addDetailLayer(fInst, sph, 760, 540);
+  });
 
-  // 4. Giant Wide-Canopy Trees — 2 draw calls total
-  if (giantCanopyPositions.length > 0) {
-    const n = giantCanopyPositions.length;
-    const tInst = new THREE.InstancedMesh(gcTrunkGeo, trunkMat, n);
-    const cInst = new THREE.InstancedMesh(gcCrownGeo, foliageMat, n);
+  // 5B. ORGANIC FOREST FLOOR DETAILS: Fallen Mossy Logs (1 draw call per 2x2 sector, Distance-Culled!)
+  const logSectors = new Map<string, typeof fallenLogPositions>();
+  for (const l of fallenLogPositions) {
+    const k = amazonSectorKey2(l.x, l.z);
+    let arr = logSectors.get(k);
+    if (!arr) {
+      arr = [];
+      logSectors.set(k, arr);
+    }
+    arr.push(l);
+  }
+  logSectors.forEach((list) => {
+    const n = list.length;
+    const lInst = new THREE.InstancedMesh(fallenLogGeo, vertexColorSolidMat, n);
+    const box = new THREE.Box3();
     for (let i = 0; i < n; i++) {
-      const g = giantCanopyPositions[i];
-      dummy.position.set(g.x, g.y - 0.5, g.z);
-      dummy.rotation.set(0, rand() * Math.PI * 2, 0);
-      dummy.scale.set(g.scaleXZ, g.scaleY, g.scaleXZ);
+      const l = list[i];
+      dummy.position.set(l.x, l.y - 0.12, l.z);
+      dummy.rotation.set(l.pitch, l.yaw, 0);
+      dummy.scale.setScalar(l.scale);
       dummy.updateMatrix();
-      tInst.setMatrixAt(i, dummy.matrix);
-      cInst.setMatrixAt(i, dummy.matrix);
-      instColor.setHex(g.color);
-      cInst.setColorAt(i, instColor);
+      lInst.setMatrixAt(i, dummy.matrix);
+      box.expandByPoint(dummy.position);
     }
-    for (const im of [tInst, cInst]) {
-      im.castShadow = false;
-      im.instanceMatrix.needsUpdate = true;
-      if (im.instanceColor) im.instanceColor.needsUpdate = true;
-      im.computeBoundingSphere();
-      im.frustumCulled = true;
-    }
-    vegRootGroup.add(tInst, cInst);
-  }
+    lInst.castShadow = false;
+    lInst.instanceMatrix.needsUpdate = true;
+    lInst.computeBoundingSphere();
+    lInst.frustumCulled = true;
+    vegRootGroup.add(lInst);
+    const sph = new THREE.Sphere();
+    box.getBoundingSphere(sph);
+    sph.radius += 12;
+    spatialLOD.addDetailLayer(lInst, sph, 680, 480);
+  });
 
-  // 5. Coconut Palms (Costa do Sol) — 2 draw calls total
+  // 6. Coconut Palms (10x Costa do Sol Beach) — 2 draw calls total
   if (palmPositions.length > 0) {
     const n = palmPositions.length;
     const tInst = new THREE.InstancedMesh(palmTrunkGeo, palmTrunkMat, n);
     const fInst = new THREE.InstancedMesh(palmFrondGeo, palmFrondMat, n * 5);
+    const box = new THREE.Box3();
     for (let i = 0; i < n; i++) {
       const p = palmPositions[i];
       dummy.position.set(p.x, p.y - 0.15, p.z);
@@ -4288,10 +7378,11 @@ export function buildCoastalIslandWorld(
       dummy.scale.setScalar(p.scale);
       dummy.updateMatrix();
       tInst.setMatrixAt(i, dummy.matrix);
+      box.expandByPoint(dummy.position);
 
-      const topX = p.x - Math.sin(0.14) * 8.1 * p.scale * Math.cos(p.yaw);
-      const topY = p.y - 0.15 + Math.cos(0.14) * 8.1 * p.scale;
-      const topZ = p.z + Math.sin(0.14) * 8.1 * p.scale * Math.sin(p.yaw);
+      const topX = p.x - Math.sin(0.14) * 8.5 * p.scale * Math.cos(p.yaw);
+      const topY = p.y - 0.15 + Math.cos(0.14) * 8.5 * p.scale;
+      const topZ = p.z + Math.sin(0.14) * 8.5 * p.scale * Math.sin(p.yaw);
       for (let f = 0; f < 5; f++) {
         const fAng = p.yaw + (f / 5) * Math.PI * 2;
         frondDummy.position.set(topX, topY, topZ);
@@ -4301,19 +7392,26 @@ export function buildCoastalIslandWorld(
         fInst.setMatrixAt(i * 5 + f, frondDummy.matrix);
       }
     }
+    const grp = new THREE.Group();
     for (const im of [tInst, fInst]) {
       im.castShadow = false;
       im.instanceMatrix.needsUpdate = true;
       im.computeBoundingSphere();
       im.frustumCulled = true;
+      grp.add(im);
     }
-    vegRootGroup.add(tInst, fInst);
+    vegRootGroup.add(grp);
+    const sph = new THREE.Sphere();
+    box.getBoundingSphere(sph);
+    sph.radius += 18;
+    spatialLOD.addFoliageChunk(sph, grp);
   }
 
-  // 6. Desert Saguaro Cacti — 1 single draw call total (merged trunk + arms + joint!)
+  // 7. Desert Saguaro Cacti (10x Giant Desert) — 1 draw call total
   if (cactusPositions.length > 0) {
     const n = cactusPositions.length;
     const cInst = new THREE.InstancedMesh(cactusMergedGeo, cactusMat, n);
+    const box = new THREE.Box3();
     for (let i = 0; i < n; i++) {
       const c = cactusPositions[i];
       dummy.position.set(c.x, c.y - 0.15, c.z);
@@ -4321,6 +7419,7 @@ export function buildCoastalIslandWorld(
       dummy.scale.setScalar(c.scale);
       dummy.updateMatrix();
       cInst.setMatrixAt(i, dummy.matrix);
+      box.expandByPoint(dummy.position);
       instColor.setHex(cactusPalette[i % cactusPalette.length]);
       cInst.setColorAt(i, instColor);
     }
@@ -4330,11 +7429,15 @@ export function buildCoastalIslandWorld(
     cInst.computeBoundingSphere();
     cInst.frustumCulled = true;
     vegRootGroup.add(cInst);
+    const sph = new THREE.Sphere();
+    box.getBoundingSphere(sph);
+    sph.radius += 12;
+    spatialLOD.addFoliageChunk(sph, cInst);
   }
   root.add(vegRootGroup);
 
-  // Global Instanced Desert Sandstone & Forest Granite Boulders (1 draw call total instead of ~25!)
-  const boulderGeo = trackGeo(new THREE.DodecahedronGeometry(2.6, 0));
+  // Global Instanced Desert Sandstone Boulders & Moss-Capped Amazonian Granite Boulders (distance-culled!)
+  const boulderGeo = trackGeo(new THREE.DodecahedronGeometry(2.8, 0));
   const boulderMat = trackMat(new THREE.MeshLambertMaterial({ color: 0xffffff, flatShading: true }));
   interface BoulderSpec {
     x: number;
@@ -4348,56 +7451,33 @@ export function buildCoastalIslandWorld(
     sz: number;
     color: number;
   }
-  const allBoulders: BoulderSpec[] = [];
-  let bPlaced = 0;
-  for (let i = 0; i < 340 && bPlaced < 150; i++) {
-    const bx = DESERT_REGION.x + (rand() - 0.5) * DESERT_REGION.rx * 1.7;
-    const bz = DESERT_REGION.z + (rand() - 0.5) * DESERT_REGION.rz * 1.7;
-    if (Math.hypot(bx, bz) > getIslandCoastRadius(Math.atan2(bz, bx)) - 48) continue;
+  const desertBoulders: BoulderSpec[] = [];
+  for (let i = 0; i < 620 && desertBoulders.length < 280; i++) {
+    const bx = DESERT_REGION.x + (rand() - 0.5) * DESERT_REGION.rx * 1.75;
+    const bz = DESERT_REGION.z + (rand() - 0.5) * DESERT_REGION.rz * 1.75;
+    if (Math.hypot(bx, bz) > getIslandCoastRadius(Math.atan2(bz, bx)) - 65) continue;
     if (!isClearOfStructures(bx, bz)) continue;
     const by = getTerrainHeight(bx, bz);
     if (by < 5) continue;
-    allBoulders.push({
+    desertBoulders.push({
       x: bx,
       y: by + 0.5,
       z: bz,
       rx: rand() * 2,
       ry: rand() * 3,
       rz: rand() * 2,
-      sx: 0.9 + rand() * 1.8,
-      sy: 0.6 + rand() * 0.95,
-      sz: 0.9 + rand() * 1.8,
+      sx: 1.0 + rand() * 2.2,
+      sy: 0.65 + rand() * 1.1,
+      sz: 1.0 + rand() * 2.2,
       color: i % 2 === 0 ? 0xb5673b : 0x9c4d2d,
     });
-    bPlaced++;
   }
-  for (let i = 0; i < 240 && bPlaced < 240; i++) {
-    const bx = FOREST_REGION.x + (rand() - 0.5) * FOREST_REGION.rx * 1.75;
-    const bz = FOREST_REGION.z + (rand() - 0.5) * FOREST_REGION.rz * 1.75;
-    if (Math.hypot(bx, bz) > getIslandCoastRadius(Math.atan2(bz, bx)) - 52) continue;
-    if (!isClearOfStructures(bx, bz)) continue;
-    const by = getTerrainHeight(bx, bz);
-    if (by < 6) continue;
-    allBoulders.push({
-      x: bx,
-      y: by + 0.4,
-      z: bz,
-      rx: rand() * 2,
-      ry: rand() * 3,
-      rz: rand() * 2,
-      sx: 0.9 + rand() * 1.6,
-      sy: 0.55 + rand() * 0.85,
-      sz: 0.9 + rand() * 1.6,
-      color: i % 2 === 0 ? 0x5c6870 : 0x4b5856,
-    });
-    bPlaced++;
-  }
-  if (allBoulders.length > 0) {
-    const bInst = new THREE.InstancedMesh(boulderGeo, boulderMat, allBoulders.length);
+  if (desertBoulders.length > 0) {
+    const bInst = new THREE.InstancedMesh(boulderGeo, boulderMat, desertBoulders.length);
     bInst.castShadow = false;
     bInst.receiveShadow = true;
-    for (let i = 0; i < allBoulders.length; i++) {
-      const b = allBoulders[i];
+    for (let i = 0; i < desertBoulders.length; i++) {
+      const b = desertBoulders[i];
       dummy.position.set(b.x, b.y, b.z);
       dummy.rotation.set(b.rx, b.ry, b.rz);
       dummy.scale.set(b.sx, b.sy, b.sz);
@@ -4411,6 +7491,55 @@ export function buildCoastalIslandWorld(
     bInst.computeBoundingSphere();
     bInst.frustumCulled = true;
     root.add(bInst);
+    if (bInst.boundingSphere) {
+      spatialLOD.addDetailLayer(bInst, bInst.boundingSphere.clone(), 1200, 920);
+    }
+  }
+
+  // Moss-Capped Amazonian Granite Boulders (~260 along riverbanks, rocky hillsides & deep forest floor)
+  const forestBoulders: Array<{ x: number; y: number; z: number; ry: number; sx: number; sy: number; sz: number }> = [];
+  for (let i = 0; i < 650 && forestBoulders.length < 260; i++) {
+    let bx: number;
+    let bz: number;
+    if (i < 160) {
+      const edgePt = sampleRiverEdgePoint(i, 1.02, 1.65);
+      bx = edgePt.x;
+      bz = edgePt.z;
+    } else {
+      bx = FOREST_REGION.x + (rand() - 0.5) * FOREST_REGION.rx * 1.75;
+      bz = FOREST_REGION.z + (rand() - 0.5) * FOREST_REGION.rz * 1.75;
+    }
+    const by = isValidAmazonSpot(bx, bz, 58, 1.02);
+    if (by === null || by < 1.5) continue;
+    forestBoulders.push({
+      x: bx,
+      y: by + 0.15,
+      z: bz,
+      ry: rand() * Math.PI * 2,
+      sx: 0.9 + rand() * 1.75,
+      sy: 0.65 + rand() * 0.95,
+      sz: 0.9 + rand() * 1.75,
+    });
+  }
+  if (forestBoulders.length > 0) {
+    const fbInst = new THREE.InstancedMesh(mossyBoulderGeo, vertexColorSolidMat, forestBoulders.length);
+    fbInst.castShadow = false;
+    fbInst.receiveShadow = true;
+    for (let i = 0; i < forestBoulders.length; i++) {
+      const b = forestBoulders[i];
+      dummy.position.set(b.x, b.y, b.z);
+      dummy.rotation.set((rand() - 0.5) * 0.18, b.ry, (rand() - 0.5) * 0.18);
+      dummy.scale.set(b.sx, b.sy, b.sz);
+      dummy.updateMatrix();
+      fbInst.setMatrixAt(i, dummy.matrix);
+    }
+    fbInst.instanceMatrix.needsUpdate = true;
+    fbInst.computeBoundingSphere();
+    fbInst.frustumCulled = true;
+    vegRootGroup.add(fbInst);
+    if (fbInst.boundingSphere) {
+      spatialLOD.addDetailLayer(fbInst, fbInst.boundingSphere.clone(), 1050, 760);
+    }
   }
 
   // === 8. SOFT VOLUMETRIC COTTON-SMOKE CLOUDS (SPRITES) & ROUND RADIAL-GLOW STARFIELD ===
@@ -4518,36 +7647,36 @@ export function buildCoastalIslandWorld(
   const cloudBasePuffs: Array<{ x: number; y: number; z: number; sx: number; sy: number }> = [];
   const cloudTopPuffs: Array<{ x: number; y: number; z: number; sx: number; sy: number }> = [];
 
-  for (let i = 0; i < 64; i++) {
-    const angle = (i / 64) * Math.PI * 2 + rand() * 0.35;
-    const dist = 240 + rand() * 2900;
+  for (let i = 0; i < 110; i++) {
+    const angle = (i / 110) * Math.PI * 2 + rand() * 0.35;
+    const dist = 480 + rand() * 7600;
     const cx = Math.cos(angle) * dist;
-    const cy = 235 + rand() * 115;
+    const cy = 465 + rand() * 165; // Soars majestically above the 342m Alpine Cordillera peaks
     const cz = Math.sin(angle) * dist;
 
     const baseCount = 3 + Math.floor(rand() * 2);
     for (let b = 0; b < baseCount; b++) {
-      const spreadX = (b - (baseCount - 1) * 0.5) * (42 + rand() * 24);
-      const spreadZ = (rand() - 0.5) * 44;
+      const spreadX = (b - (baseCount - 1) * 0.5) * (62 + rand() * 34);
+      const spreadZ = (rand() - 0.5) * 64;
       cloudBasePuffs.push({
         x: cx + spreadX,
-        y: cy - 2 + (rand() - 0.5) * 6,
+        y: cy - 3 + (rand() - 0.5) * 8,
         z: cz + spreadZ,
-        sx: 115 + rand() * 88,
-        sy: 44 + rand() * 28,
+        sx: 165 + rand() * 125,
+        sy: 58 + rand() * 36,
       });
     }
 
     const topCount = 2 + Math.floor(rand() * 3);
     for (let t = 0; t < topCount; t++) {
-      const spreadX = (t - (topCount - 1) * 0.5) * (34 + rand() * 20);
-      const spreadZ = (rand() - 0.5) * 34;
+      const spreadX = (t - (topCount - 1) * 0.5) * (48 + rand() * 28);
+      const spreadZ = (rand() - 0.5) * 48;
       cloudTopPuffs.push({
         x: cx + spreadX,
-        y: cy + 14 + rand() * 12,
+        y: cy + 18 + rand() * 16,
         z: cz + spreadZ,
-        sx: 92 + rand() * 68,
-        sy: 40 + rand() * 24,
+        sx: 132 + rand() * 96,
+        sy: 52 + rand() * 32,
       });
     }
   }
@@ -4582,6 +7711,92 @@ export function buildCoastalIslandWorld(
   cloudTopInst.frustumCulled = false;
   cloudsGroup.add(cloudBaseInst, cloudTopInst);
   root.add(cloudsGroup);
+
+  // LOW-ALTITUDE AMAZONIAN HUMIDITY MIST / CANOPY VAPOR (1 draw call total, frustum-culled!)
+  const amazonMistMat = trackMat(
+    new THREE.MeshBasicMaterial({
+      map: cloudTexA,
+      color: 0xe6f4ec,
+      transparent: true,
+      opacity: 0.16,
+      depthWrite: false,
+      side: THREE.DoubleSide,
+      fog: true,
+    })
+  );
+  const amazonMistDayColor = new THREE.Color(0xe6f5ec);
+  const amazonMistDuskColor = new THREE.Color(0xf5c89e);
+  const amazonMistNightColor = new THREE.Color(0x284056);
+  const tmpAmazonMistColor = new THREE.Color();
+
+  const amazonMistSpecs: Array<{ x: number; y: number; z: number; sx: number; sz: number; yaw: number; tilt: number }> = [];
+  // Soft morning vapor banks hovering along winding Amazonian rivers
+  for (const river of FOREST_RIVERS) {
+    for (let i = 2; i < river.points.length - 2; i += 3) {
+      const rp = river.points[i];
+      amazonMistSpecs.push({
+        x: rp.x + (rand() - 0.5) * 70,
+        y: rp.waterY + 12 + rand() * 14,
+        z: rp.z + (rand() - 0.5) * 70,
+        sx: 165 + rand() * 135,
+        sz: 120 + rand() * 95,
+        yaw: rand() * Math.PI * 2,
+        tilt: (rand() - 0.5) * 0.08,
+      });
+    }
+  }
+  // Soft vapor sheets drifting across humid Amazonian hill valleys & reservoir basin
+  for (let i = 0; i < FOREST_HILLS.length; i++) {
+    const h = FOREST_HILLS[i];
+    const ang = rand() * Math.PI * 2;
+    const mx = h.x + Math.cos(ang) * h.r * 0.65;
+    const mz = h.z + Math.sin(ang) * h.r * 0.65;
+    const my = getTerrainHeight(mx, mz) + 22 + rand() * 18;
+    amazonMistSpecs.push({
+      x: mx,
+      y: my,
+      z: mz,
+      sx: 210 + rand() * 155,
+      sz: 165 + rand() * 120,
+      yaw: rand() * Math.PI * 2,
+      tilt: (rand() - 0.5) * 0.07,
+    });
+  }
+  // Gentle vapor wisps over the eastern Reservoir Lake
+  for (let i = 0; i < 6; i++) {
+    const a = (i / 6) * Math.PI * 2;
+    amazonMistSpecs.push({
+      x: LAKE_CENTER_X + Math.cos(a) * LAKE_RADIUS_X * 0.45,
+      y: LAKE_WATER_LEVEL + 9 + rand() * 10,
+      z: LAKE_CENTER_Z + Math.sin(a) * LAKE_RADIUS_Z * 0.45,
+      sx: 220 + rand() * 110,
+      sz: 170 + rand() * 90,
+      yaw: rand() * Math.PI * 2,
+      tilt: 0.03,
+    });
+  }
+  const amazonMistGeo = trackGeo(new THREE.PlaneGeometry(1, 1));
+  amazonMistGeo.rotateX(-Math.PI / 2);
+  const amazonMistInst = new THREE.InstancedMesh(amazonMistGeo, amazonMistMat, amazonMistSpecs.length);
+  const mistBox = new THREE.Box3();
+  for (let i = 0; i < amazonMistSpecs.length; i++) {
+    const m = amazonMistSpecs[i];
+    cloudDummy.position.set(m.x, m.y, m.z);
+    cloudDummy.rotation.set(m.tilt, m.yaw, 0);
+    cloudDummy.scale.set(m.sx, 1, m.sz);
+    cloudDummy.updateMatrix();
+    amazonMistInst.setMatrixAt(i, cloudDummy.matrix);
+    mistBox.expandByPoint(cloudDummy.position);
+  }
+  amazonMistInst.instanceMatrix.needsUpdate = true;
+  amazonMistInst.castShadow = false;
+  amazonMistInst.frustumCulled = true;
+  amazonMistInst.computeBoundingSphere();
+  vegRootGroup.add(amazonMistInst);
+  const mistSphere = new THREE.Sphere();
+  mistBox.getBoundingSphere(mistSphere);
+  mistSphere.radius += 220;
+  spatialLOD.addFoliageChunk(mistSphere, amazonMistInst);
 
   // Soft circular radial-glow star texture (guaranteed 100% round dots, never squares)
   const createRoundStarTexture = (): THREE.CanvasTexture => {
@@ -4625,7 +7840,7 @@ export function buildCoastalIslandWorld(
       const v = rand();
       const theta = u * Math.PI * 2;
       const phi = Math.acos(0.1 + v * 0.9);
-      const r = 6800;
+      const r = 18500;
       posArr[i * 3] = r * Math.sin(phi) * Math.cos(theta);
       posArr[i * 3 + 1] = r * Math.cos(phi);
       posArr[i * 3 + 2] = r * Math.sin(phi) * Math.sin(theta);
@@ -4894,7 +8109,7 @@ export function buildCoastalIslandWorld(
   const tmpBlizTop = new THREE.Color();
   const tmpBlizBot = new THREE.Color();
 
-  const oceanDayColor = new THREE.Color(0x0b96cf);
+  const oceanDayColor = new THREE.Color(0x0b8ec9);
   const oceanDuskColor = new THREE.Color(0x274c6e);
   const oceanNightColor = new THREE.Color(0x092440);
   const oceanStormColor = new THREE.Color(0x0d2536);
@@ -4907,6 +8122,13 @@ export function buildCoastalIslandWorld(
   const lakeStormColor = new THREE.Color(0x113244);
   const lakeBlizzardColor = new THREE.Color(0x24627a);
   const tmpLakeColor = new THREE.Color();
+
+  const riverDayColor = new THREE.Color(0x1b4736);
+  const riverDuskColor = new THREE.Color(0x233d3a);
+  const riverNightColor = new THREE.Color(0x0a1c19);
+  const riverStormColor = new THREE.Color(0x142c24);
+  const riverBlizzardColor = new THREE.Color(0x224640);
+  const tmpRiverColor = new THREE.Color();
 
   const sunGlintDayColor = new THREE.Color(0xfff6e3);
   const sunGlintDuskColor = new THREE.Color(0xffb56e);
@@ -5027,13 +8249,13 @@ export function buildCoastalIslandWorld(
       if (!(obj instanceof THREE.Mesh) || obj instanceof THREE.InstancedMesh) return;
       if (isUnderSkipped(obj)) return;
       if (
-        obj === terrainMesh ||
+        terrainChunks.has(obj) ||
         obj === oceanMesh ||
-        obj === coastFoamMesh ||
         obj === lakeMesh ||
         obj === lakeFoamMesh ||
         obj === pondWater ||
-        obj === riverMesh
+        obj === riverMesh ||
+        obj === riverBankMesh
       ) {
         return;
       }
@@ -5138,6 +8360,8 @@ export function buildCoastalIslandWorld(
     rigFlameInst,
     rigCoreInst,
     rigHaloInst,
+    rigSmokeInst,
+    rigWindsockInst,
     osvInst,
   ]);
   for (let i = 0; i < snowLayers.length; i++) noCullSet.add(snowLayers[i].points);
@@ -5186,6 +8410,13 @@ export function buildCoastalIslandWorld(
       1
     );
 
+    // Keep infinite world-locked ocean centered under helicopter (grid-snapped so waves never slide!)
+    oceanMesh.position.set(
+      Math.round(heliX / oceanSnap) * oceanSnap,
+      OCEAN_LEVEL,
+      Math.round(heliZ / oceanSnap) * oceanSnap
+    );
+
     // GTA-STYLE SPATIAL LOD & FRUSTUM CULLING UPDATE (O CONE + O LONGE)
     if (cameraPos && cameraFrustum) {
       spatialLOD.update(cameraPos, cameraFrustum, currentQuality, weather, lampOnFactor);
@@ -5224,12 +8455,15 @@ export function buildCoastalIslandWorld(
     if (stormBlend > 0.005) tmpLakeColor.lerp(lakeStormColor, stormBlend * 0.84);
     if (blizzardBlend > 0.005) tmpLakeColor.lerp(lakeBlizzardColor, blizzardBlend * 0.68);
     lakeMat.color.copy(tmpLakeColor);
-    riverMat.color.copy(tmpLakeColor);
+
+    tmpRiverColor.copy(riverDayColor).lerp(riverNightColor, nightFactor);
+    if (duskFactor > 0.01) tmpRiverColor.lerp(riverDuskColor, duskFactor * 0.55);
+    if (stormBlend > 0.005) tmpRiverColor.lerp(riverStormColor, stormBlend * 0.82);
+    if (blizzardBlend > 0.005) tmpRiverColor.lerp(riverBlizzardColor, blizzardBlend * 0.68);
+    riverMat.color.copy(tmpRiverColor);
+    riverReflectUniform.value = 1.0 - nightFactor * 0.72;
 
     const harshWeather = Math.max(stormBlend, blizzardBlend * 0.55);
-    const surfWave =
-      1 + Math.sin(elapsed * (1.7 + harshWeather * 2.5)) * (0.005 + harshWeather * 0.0035);
-    coastFoamMesh.scale.set(surfWave, 1, surfWave);
     shorelineFoamMat.opacity =
       THREE.MathUtils.lerp(0.36, 0.64, harshWeather) *
       (0.55 + (1 - nightFactor) * 0.45) *
@@ -5241,6 +8475,9 @@ export function buildCoastalIslandWorld(
       rigVisibleFlags[r] = !cameraFrustum || cameraFrustum.intersectsSphere(rigSpheres[r]);
       if (rigVisibleFlags[r]) anyRigInView = true;
     }
+    const sockFreq = weather === 'STORM' ? 6.4 : weather === 'BLIZZARD' ? 5.2 : 1.9;
+    const sockAmp = weather === 'STORM' ? 0.44 : weather === 'BLIZZARD' ? 0.39 : 0.32;
+    const sockYaw = Math.sin(elapsed * sockFreq) * sockAmp + 0.3;
     if (anyRigInView) {
       for (let i = 0; i < rigLegFoamCoords.length; i++) {
         const f = rigLegFoamCoords[i];
@@ -5255,13 +8492,22 @@ export function buildCoastalIslandWorld(
         rigFoamInst.setMatrixAt(i, _animDummy.matrix);
       }
       rigFoamInst.instanceMatrix.needsUpdate = true;
+
+      for (let i = 0; i < rigWindsockCoords.length; i++) {
+        const ws = rigWindsockCoords[i];
+        if (!rigVisibleFlags[ws.rigIdx]) continue;
+        _animDummy.position.set(ws.x, ws.y, ws.z);
+        _animDummy.rotation.set(0, sockYaw + i * 0.25, 0);
+        _animDummy.scale.setScalar(1);
+        _animDummy.updateMatrix();
+        rigWindsockInst.setMatrixAt(i, _animDummy.matrix);
+      }
+      rigWindsockInst.instanceMatrix.needsUpdate = true;
     }
 
     radarDish.rotation.y += dt * 1.45;
     summitRadarDish.rotation.y += dt * 1.1;
-    const sockFreq = weather === 'STORM' ? 6.4 : weather === 'BLIZZARD' ? 5.2 : 1.9;
-    const sockAmp = weather === 'STORM' ? 0.44 : weather === 'BLIZZARD' ? 0.39 : 0.32;
-    windsock.rotation.y = Math.sin(elapsed * sockFreq) * sockAmp + 0.3;
+    windsock.rotation.y = sockYaw;
     cloudsGroup.rotation.y +=
       dt * THREE.MathUtils.lerp(0.0035, 0.014, Math.max(stormBlend, blizzardBlend * 0.72));
 
@@ -5414,6 +8660,8 @@ export function buildCoastalIslandWorld(
       0.55 + Math.max(duskFactor * 1.15 + nightFactor * 2.4, stormBlend * 2.55, blizzardBlend * 2.15);
     padBeaconMatA.emissiveIntensity = blinkA * padBoost;
     padBeaconMatB.emissiveIntensity = blinkB * padBoost;
+    rigPadGreenMat.emissiveIntensity =
+      0.7 + Math.max(duskFactor * 1.4 + nightFactor * 2.8, stormBlend * 2.7, blizzardBlend * 2.3);
 
     const rigRedPulse = Math.sin(elapsed * 4.4) > 0.1 ? 1 : 0.12;
     const rigBeaconBoost = Math.max(
@@ -5431,8 +8679,8 @@ export function buildCoastalIslandWorld(
       skyRedPulse *
       (0.85 + Math.max(duskFactor * 1.5 + nightFactor * 3.6, stormBlend * 3.1, blizzardBlend * 2.4));
 
-    // O CONE: Instanced Oil Rig Flares animate only for rigs currently inside camera frustum
-    const flareStormScale = 1 + harshWeather * 0.24;
+    // O CONE: Instanced Oil Rig Flares + rising smoke plumes animate only for rigs currently inside camera frustum
+    const flareStormScale = 1 + harshWeather * 0.26;
     let avgFlareFlicker = 0.9;
     if (anyRigInView) {
       for (let i = 0; i < rigFlareCoords.length; i++) {
@@ -5444,16 +8692,16 @@ export function buildCoastalIslandWorld(
           Math.cos(elapsed * 23.1 + rf.phase * 1.4) * 0.12;
         if (i === 0) avgFlareFlicker = f;
         _animDummy.rotation.set(0, 0, 0);
-        _animDummy.position.set(rf.x, rf.y + 17.5, rf.z);
+        _animDummy.position.set(rf.x, rf.y + 7.0, rf.z);
         _animDummy.scale.set(
           (0.92 + f * 0.18) * flareStormScale,
-          f * 1.18 * flareStormScale,
+          f * 1.2 * flareStormScale,
           (0.92 + f * 0.18) * flareStormScale
         );
         _animDummy.updateMatrix();
         rigFlameInst.setMatrixAt(i, _animDummy.matrix);
 
-        _animDummy.position.set(rf.x, rf.y + 16.0, rf.z);
+        _animDummy.position.set(rf.x, rf.y + 4.4, rf.z);
         _animDummy.scale.set(
           0.95 * flareStormScale,
           (0.9 + f * 0.2) * flareStormScale,
@@ -5462,18 +8710,32 @@ export function buildCoastalIslandWorld(
         _animDummy.updateMatrix();
         rigCoreInst.setMatrixAt(i, _animDummy.matrix);
 
-        _animDummy.position.set(rf.x, rf.y + 18.2, rf.z);
+        _animDummy.position.set(rf.x, rf.y + 8.5, rf.z);
         _animDummy.scale.setScalar((0.95 + f * 0.26) * (1 + harshWeather * 0.35));
         _animDummy.updateMatrix();
         rigHaloInst.setMatrixAt(i, _animDummy.matrix);
+
+        for (let p = 0; p < 4; p++) {
+          const cycle = (elapsed * (0.28 + harshWeather * 0.12) + p * 0.25 + rf.phase * 0.17) % 1;
+          const driftX = cycle * (16 + harshWeather * 10);
+          const driftY = 14.5 + cycle * 32.0;
+          const driftZ = -cycle * (9 + harshWeather * 6);
+          const puffScale = (0.72 + cycle * 1.55) * (1 - cycle * 0.22);
+          _animDummy.position.set(rf.x + driftX, rf.y + driftY, rf.z + driftZ);
+          _animDummy.scale.setScalar(puffScale);
+          _animDummy.updateMatrix();
+          rigSmokeInst.setMatrixAt(i * 4 + p, _animDummy.matrix);
+        }
       }
       rigFlameInst.instanceMatrix.needsUpdate = true;
       rigCoreInst.instanceMatrix.needsUpdate = true;
       rigHaloInst.instanceMatrix.needsUpdate = true;
+      rigSmokeInst.instanceMatrix.needsUpdate = true;
     }
     rigFlareHaloMat.opacity =
       (0.22 + Math.max(duskFactor * 0.24 + nightFactor * 0.42, stormBlend * 0.38, blizzardBlend * 0.3)) *
       avgFlareFlicker;
+    rigFlareSmokeMat.opacity = THREE.MathUtils.lerp(0.54, 0.24, nightFactor);
 
     // O CONE: Smoothly glide 14 instanced ski lift gondolas whenever ski mountain is inside frustum
     const skiLiftInView = !cameraFrustum || cameraFrustum.intersectsSphere(skiLiftSphere);
@@ -5516,6 +8778,9 @@ export function buildCoastalIslandWorld(
       ? THREE.MathUtils.smoothstep(nightFactor, 0.78, 0.98) * 0.95 * starVis
       : 0;
     starGroup.visible = starOpacity > 0.01;
+    if (starGroup.visible) {
+      starGroup.position.set(heliX, 0, heliZ);
+    }
     for (let i = 0; i < starMaterials.length; i++) {
       starMaterials[i].opacity = starOpacity;
     }
@@ -5560,6 +8825,17 @@ export function buildCoastalIslandWorld(
     cloudBaseMat.color.copy(tmpCloudBotColor);
     cloudTopMat.opacity = topOpacity;
     cloudBaseMat.opacity = Math.min(0.92, botOpacity);
+
+    // Subtle Amazonian canopy humidity vapor color & gentle breathing opacity
+    tmpAmazonMistColor.copy(amazonMistDayColor).lerp(amazonMistNightColor, nightFactor);
+    if (duskFactor > 0.01) {
+      tmpAmazonMistColor.lerp(amazonMistDuskColor, duskFactor * 0.85);
+    }
+    amazonMistMat.color.copy(tmpAmazonMistColor);
+    const mistWeatherBoost = weather === 'FOG' ? 0.14 : weather === 'STORM' ? 0.08 : 0.0;
+    const mistBaseOp = THREE.MathUtils.lerp(0.17, 0.09, nightFactor) + mistWeatherBoost;
+    amazonMistMat.opacity = mistBaseOp + Math.sin(elapsed * 0.32) * 0.018;
+    amazonMistInst.position.y = Math.sin(elapsed * 0.22) * 1.8;
 
     // Dense high-speed wind-slanted 3D rain streaks around camera/helicopter (frustum-trimmed behind camera!)
     const hasCamCone = cameraPos !== undefined && camForward !== undefined;
@@ -5759,6 +9035,10 @@ export function buildCoastalIslandWorld(
     const cloudFrac = quality === 'low' ? 0.55 : quality === 'medium' ? 0.78 : 1.0;
     cloudBaseInst.count = Math.max(12, Math.floor(totalCloudBaseCount * cloudFrac));
     cloudTopInst.count = Math.max(12, Math.floor(totalCloudTopCount * cloudFrac));
+    const allowSkyscraperShadows = quality === 'high' || quality === 'ultra';
+    cityShadowCasters.forEach((m) => {
+      m.castShadow = allowSkyscraperShadows;
+    });
   };
 
   return {

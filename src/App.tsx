@@ -26,6 +26,7 @@ import type {
 
 const INITIAL_TELEMETRY: TelemetryState = {
   speedKnots: 0,
+  maxPowerActive: false,
   altitudeFeet: 10,
   aglFeet: 0,
   verticalSpeedFpm: 0,

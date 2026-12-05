@@ -41,8 +41,6 @@ import {
   OIL_RIGS,
   SNOW_REGION,
   WIND_TURBINES,
-  WORLD_BOUNDARY_WARN_RADIUS,
-  WORLD_FLIGHT_RADIUS,
 } from './WorldData';
 import type {
   AchievementId,
@@ -456,6 +454,12 @@ export class HelicopterEngine {
   private boundaryToastCooldown = 0;
   private notifCounter = 0;
 
+  // Dual-band realistic speed & Shift Max Power / Cruise state
+  private maxPowerBlend = 0;
+  private maxPowerActive = false;
+  private cruiseHoldAltitudeY = 0;
+  private cruiseAltHoldLocked = false;
+
   // Camera smoothing & Phase 8 cinematic orbital swoop transition state
   private camPosCurrent = new THREE.Vector3();
   private camLookCurrent = new THREE.Vector3();
@@ -546,7 +550,7 @@ export class HelicopterEngine {
     this.fog = new THREE.FogExp2(initFogColor, this.fogDensityCurrent);
     this.scene.fog = this.fog;
 
-    this.skyDomeGeo = new THREE.SphereGeometry(10500, 32, 20);
+    this.skyDomeGeo = new THREE.SphereGeometry(21000, 32, 20);
     this.skyDomeMat = new THREE.ShaderMaterial({
       uniforms: {
         uTime: { value: 0 },
@@ -742,7 +746,7 @@ export class HelicopterEngine {
     this.sunGlowSprite = new THREE.Sprite(this.sunGlowMat);
     this.sunGlowSprite.renderOrder = -5;
     this.sunGlowSprite.frustumCulled = false;
-    this.sunGlowSprite.scale.set(2150, 2150, 1);
+    this.sunGlowSprite.scale.set(3800, 3800, 1);
     this.scene.add(this.sunGlowSprite);
 
     // Studio environment map for metallic & glass PBR reflections (skyscrapers & AS365 Dauphin)
@@ -754,7 +758,7 @@ export class HelicopterEngine {
     const aspect =
       (container.clientWidth || window.innerWidth) /
       Math.max(1, container.clientHeight || window.innerHeight);
-    this.camera = new THREE.PerspectiveCamera(58, aspect, 0.5, 13500);
+    this.camera = new THREE.PerspectiveCamera(58, aspect, 0.5, 25000);
 
     // Outdoor lighting rig dynamically driven by solar arc (Day/Dusk/Night) & Storm Lightning
     this.hemiLight = new THREE.HemisphereLight(0x87cefa, 0x4a5d4e, 0.65);
@@ -1336,6 +1340,9 @@ export class HelicopterEngine {
     }
     this.isScoopingWater = false;
     this.isDumpingWater = false;
+    this.maxPowerBlend = 0;
+    this.maxPowerActive = false;
+    this.cruiseAltHoldLocked = false;
     this.fuel = 100;
     this.hull = 100;
 
@@ -1842,9 +1849,9 @@ export class HelicopterEngine {
     (this.scene.background as THREE.Color).copy(_tmpFogCol);
     this.fog.color.copy(_tmpFogCol);
 
-    // 2. Smooth Exponential FogExp2 Density (Long-range aerial perspective for 2x Mega Map without cutting horizon)
-    const baseClearDensity = THREE.MathUtils.lerp(0.00017, 0.00017, night);
-    const clearDensity = THREE.MathUtils.lerp(baseClearDensity, 0.00023, dusk * 0.9);
+    // 2. Smooth Exponential FogExp2 Density (Continental-range aerial perspective for 10x Open World)
+    const baseClearDensity = THREE.MathUtils.lerp(0.000082, 0.000082, night);
+    const clearDensity = THREE.MathUtils.lerp(baseClearDensity, 0.00011, dusk * 0.9);
     const stormOrBlizDensity = THREE.MathUtils.lerp(
       THREE.MathUtils.lerp(clearDensity, 0.00175, this.blizzardFactor),
       0.00185,
@@ -2765,9 +2772,16 @@ export class HelicopterEngine {
     const pitchIn = (this.keys.has('KeyW') ? 1 : 0) - (this.keys.has('KeyS') ? 1 : 0);
     const yawIn = (this.keys.has('KeyA') ? 1 : 0) - (this.keys.has('KeyD') ? 1 : 0);
     const strafeIn = (this.keys.has('KeyE') ? 1 : 0) - (this.keys.has('KeyQ') ? 1 : 0);
+    const shiftHeld = this.keys.has('ShiftLeft') || this.keys.has('ShiftRight');
+    const explicitDescend =
+      this.keys.has('ControlLeft') ||
+      this.keys.has('ControlRight') ||
+      this.keys.has('ArrowDown');
+    // Shift + W engages Max Power / Cruise without descending; hovering with Shift (when not cruising) still descends smoothly
+    const legacyHoverShiftDescend = shiftHeld && pitchIn <= 0 && this.maxPowerBlend < 0.08;
     const climbIn =
       (this.keys.has('Space') || this.keys.has('ArrowUp') ? 1 : 0) -
-      (this.keys.has('ShiftLeft') || this.keys.has('ShiftRight') || this.keys.has('ArrowDown') ? 1 : 0);
+      (explicitDescend || legacyHoverShiftDescend ? 1 : 0);
 
     const hasFuel = this.fuel > 0.05;
     const effectiveClimb = hasFuel ? climbIn : -0.6;
@@ -2775,16 +2789,32 @@ export class HelicopterEngine {
     const effectiveStrafe = hasFuel ? strafeIn : 0;
     const effectiveYaw = hasFuel ? yawIn : 0;
 
+    const maxPowerRequested = !this.isLanded && hasFuel && effectivePitch > 0 && shiftHeld;
+    this.maxPowerActive = maxPowerRequested;
+    this.maxPowerBlend = THREE.MathUtils.damp(
+      this.maxPowerBlend,
+      maxPowerRequested ? 1 : 0,
+      maxPowerRequested ? 2.1 : 1.65,
+      dt
+    );
+    if (this.maxPowerBlend < 0.002) this.maxPowerBlend = 0;
+
     this.prevVel.copy(this.vel);
 
     const targetRpm = !hasFuel
       ? 0.2
       : this.isLanded && effectiveClimb <= 0
         ? 0.42
-        : 0.92 + Math.max(0, effectiveClimb) * 0.16 + Math.abs(effectivePitch) * 0.06;
+        : 0.92 +
+          Math.max(0, effectiveClimb) * 0.14 +
+          Math.abs(effectivePitch) * 0.05 +
+          this.maxPowerBlend * 0.14;
     this.rotorRpm = THREE.MathUtils.damp(this.rotorRpm, targetRpm, 3.2, dt);
 
     if (this.isLanded) {
+      this.maxPowerActive = false;
+      this.maxPowerBlend = THREE.MathUtils.damp(this.maxPowerBlend, 0, 5, dt);
+      this.cruiseAltHoldLocked = false;
       if (effectiveClimb > 0 && hasFuel) {
         this.isLanded = false;
         this.landedPad = null;
@@ -2815,6 +2845,7 @@ export class HelicopterEngine {
 
     const phys = this.activeSpec.physics;
     const turbineMult = 1 + this.upgrades.turbine * 0.095;
+    const speedUpgradeMult = 1 + this.upgrades.turbine * 0.045;
     const fuelUpgradeMult = 1 / (1 + this.upgrades.aux_tank * 0.18);
     const stormWindMult = Math.max(0.25, 1 - this.upgrades.reinforced_hull * 0.25);
     const hardLandingThresholdEff = phys.hardLandingThreshold + this.upgrades.reinforced_hull * 1.4;
@@ -2826,7 +2857,10 @@ export class HelicopterEngine {
     const heavyClimbMult = carryingHeavy ? 0.78 : 1.0;
     const heavyYawMult = carryingHeavy ? 0.82 : 1.0;
 
-    const effMaxSpeed = phys.maxSpeed * turbineMult * heavySpeedMult;
+    // Dual-band realistic speeds: Normal (75-90 KTS) vs Shift Max Power / Cruise (118-165 KTS)
+    const effNormalSpeed = phys.normalSpeed * speedUpgradeMult * heavySpeedMult;
+    const effCruiseMaxSpeed = phys.maxSpeed * speedUpgradeMult * heavySpeedMult;
+    const targetSpeedCap = THREE.MathUtils.lerp(effNormalSpeed, effCruiseMaxSpeed, this.maxPowerBlend);
     const effForwardAccel = phys.forwardAccel * turbineMult * heavyAccelMult;
     const effStrafeAccel = phys.strafeAccel * turbineMult * heavyAccelMult;
     const effClimbSpeed = phys.climbSpeed * turbineMult * heavyClimbMult;
@@ -2860,21 +2894,24 @@ export class HelicopterEngine {
         windRollJitter = Math.sin(this.elapsedSec * 2.9) * 0.028 * stormWindMult;
       }
 
-      const targetPitch = -effectivePitch * 0.34;
+      // Deeper, realistic high-speed nose-down aerodynamic pitch when holding Shift + W
+      const forwardPitchMag = THREE.MathUtils.lerp(0.34, 0.46, this.maxPowerBlend);
+      const targetPitch =
+        effectivePitch > 0 ? -effectivePitch * forwardPitchMag : -effectivePitch * 0.34;
       const turnBank =
         effectiveYaw *
-        THREE.MathUtils.clamp(0.18 + Math.abs(forwardSpeed) * 0.008, 0.16, 0.38);
+        THREE.MathUtils.clamp(0.18 + Math.abs(forwardSpeed) * 0.0055, 0.16, 0.42);
       const strafeBank = -effectiveStrafe * 0.3;
       const targetRoll = THREE.MathUtils.clamp(
         turnBank + strafeBank + windRollJitter,
-        -0.46,
-        0.46
+        -0.48,
+        0.48
       );
 
       this.pitch = THREE.MathUtils.damp(
         this.pitch,
         targetPitch,
-        effectivePitch !== 0 ? 5.2 : 3.6,
+        effectivePitch !== 0 ? 4.8 : 3.4,
         dt
       );
       this.roll = THREE.MathUtils.damp(
@@ -2884,32 +2921,60 @@ export class HelicopterEngine {
         dt
       );
 
-      const forwardAccel = -this.pitch * effForwardAccel;
+      // Calibrated thrust-to-drag curve so normal W smoothly reaches 75-90 KTS and Shift+W reaches true model KTS
+      const dragCoeff = 1.18;
+      let forwardAccel = 0;
+      if (this.pitch < 0) {
+        const pitchRatio = Math.min(1.05, -this.pitch / Math.max(0.34, forwardPitchMag));
+        const cruiseThrust = targetSpeedCap * dragCoeff * 1.02;
+        const accelAuthority = Math.max(effForwardAccel * 0.34, cruiseThrust);
+        forwardAccel = pitchRatio * accelAuthority;
+      } else {
+        forwardAccel = -this.pitch * effForwardAccel * 0.95;
+      }
+
       const strafeAccel = effectiveStrafe * effStrafeAccel;
       this.vel.x += (_vecForward.x * forwardAccel + _vecRight.x * strafeAccel) * dt;
       this.vel.z += (_vecForward.z * forwardAccel + _vecRight.z * strafeAccel) * dt;
 
-      const horizDrag = Math.exp(-1.18 * dt);
+      const horizDrag = Math.exp(-dragCoeff * dt);
       this.vel.x *= horizDrag;
       this.vel.z *= horizDrag;
 
+      // Soft overspeed glide-down when releasing Shift (gradual deceleration back to normal range with zero jerk)
       const hSpeed = Math.hypot(this.vel.x, this.vel.z);
-      if (hSpeed > effMaxSpeed) {
-        const s = effMaxSpeed / hSpeed;
+      if (hSpeed > targetSpeedCap) {
+        const dampedSpeed = THREE.MathUtils.damp(hSpeed, targetSpeedCap, 2.8, dt);
+        const s = dampedSpeed / hSpeed;
         this.vel.x *= s;
         this.vel.z *= s;
       }
 
-      const targetVy = !hasFuel
-        ? -7.5
-        : effectiveClimb > 0
-          ? effClimbSpeed
-          : effectiveClimb < 0
-            ? carryingHeavy
-              ? -9.4
-              : -8.2
-            : 0;
-      this.vel.y = THREE.MathUtils.damp(this.vel.y, targetVy, effectiveClimb !== 0 ? 4.0 : 3.4, dt);
+      // Automatic altitude stabilization while cruising in Max Power (no nose-dive sink during Shift+W!)
+      let targetVy: number;
+      let vyDampLambda = effectiveClimb !== 0 ? 4.0 : 3.4;
+      if (!hasFuel) {
+        this.cruiseAltHoldLocked = false;
+        targetVy = -7.5;
+      } else if (effectiveClimb > 0) {
+        this.cruiseAltHoldLocked = false;
+        targetVy = effClimbSpeed;
+      } else if (effectiveClimb < 0) {
+        this.cruiseAltHoldLocked = false;
+        targetVy = carryingHeavy ? -9.4 : -8.2;
+      } else if (maxPowerRequested || this.maxPowerBlend > 0.12) {
+        if (!this.cruiseAltHoldLocked) {
+          this.cruiseHoldAltitudeY = this.pos.y;
+          this.cruiseAltHoldLocked = true;
+        }
+        const altErr = this.cruiseHoldAltitudeY - this.pos.y;
+        targetVy = THREE.MathUtils.clamp(altErr * 1.85, -4.5, 4.5);
+        vyDampLambda = 6.5;
+      } else {
+        this.cruiseAltHoldLocked = false;
+        targetVy = 0;
+      }
+      this.vel.y = THREE.MathUtils.damp(this.vel.y, targetVy, vyDampLambda, dt);
 
       const prevX = this.pos.x;
       const prevZ = this.pos.z;
@@ -2917,36 +2982,13 @@ export class HelicopterEngine {
       this.pos.y += this.vel.y * dt;
       this.pos.z += this.vel.z * dt;
 
-      // Expanded flight bounds covering the 2x Mega Island, Snow Range & all 3 Far Offshore Oil Rigs (+760m open sea margin)
+      // Unlimited open-world horizontal flight (no invisible walls) + high altitude ceiling clearing the 342m Cordillera
       if (this.boundaryToastCooldown > 0) {
         this.boundaryToastCooldown = Math.max(0, this.boundaryToastCooldown - dt);
       }
-      const maxRange = WORLD_FLIGHT_RADIUS;
-      const radialDist = Math.hypot(this.pos.x, this.pos.z);
-      if (radialDist > WORLD_BOUNDARY_WARN_RADIUS && this.boundaryToastCooldown <= 0) {
-        this.boundaryToastCooldown = 10;
-        this.pushNotification(
-          'Limite da Área de Operação',
-          'Você passou das plataformas de petróleo — retorne em direção à ilha.',
-          'warning'
-        );
-      }
-      if (radialDist > maxRange) {
-        const clampScale = maxRange / radialDist;
-        this.pos.x *= clampScale;
-        this.pos.z *= clampScale;
-        // Gently damp outward radial velocity while letting the pilot turn smoothly along the boundary
-        const nx = this.pos.x / maxRange;
-        const nz = this.pos.z / maxRange;
-        const outwardVel = this.vel.x * nx + this.vel.z * nz;
-        if (outwardVel > 0) {
-          this.vel.x -= nx * outwardVel * 1.25;
-          this.vel.z -= nz * outwardVel * 1.25;
-        }
-      }
 
-      if (this.pos.y > 275) {
-        this.pos.y = 275;
+      if (this.pos.y > 950) {
+        this.pos.y = 950;
         if (this.vel.y > 0) this.vel.y = 0;
       }
 
@@ -3077,12 +3119,14 @@ export class HelicopterEngine {
         }
       }
 
-      // Extended fuel autonomy (~50% lower burn) for comfortable cross-map & far offshore Oil Rig flights
+      // Extended fuel autonomy + realistic +30% fuel consumption while holding Shift Max Power
+      const maxPowerFuelMult = 1 + this.maxPowerBlend * 0.3;
       const fuelBurn =
         (0.048 + Math.max(0, effectiveClimb) * 0.028 + Math.abs(effectivePitch) * 0.018) *
         phys.fuelBurnMult *
         fuelUpgradeMult *
         (carryingHeavy ? 1.15 : 1.0) *
+        maxPowerFuelMult *
         dt;
       this.fuel = Math.max(0, this.fuel - fuelBurn);
     }
@@ -3139,8 +3183,13 @@ export class HelicopterEngine {
       }
     }
 
-    const load = Math.min(1, Math.max(0, effectiveClimb) * 0.65 + Math.abs(effectivePitch) * 0.35);
-    this.audio.updateFlightSound(this.rotorRpm, load, true);
+    const load = Math.min(
+      1,
+      Math.max(0, effectiveClimb) * 0.65 +
+        Math.abs(effectivePitch) * 0.35 +
+        this.maxPowerBlend * 0.28
+    );
+    this.audio.updateFlightSound(this.rotorRpm, load, true, this.maxPowerBlend);
   }
 
   private stepBambiBucket(dt: number): void {
@@ -3667,14 +3716,14 @@ export class HelicopterEngine {
       }
     };
 
-    // 1. PRIORITY 1: Offshore Oil Rigs (Alpha, Bravo, Charlie — helideck edge, catwalk, flare tower deck)
+    // 1. PRIORITY 1: Offshore Oil Rigs (Alpha, Bravo, Charlie — cantilevered helideck rim, main deck catwalk, process overlook)
     for (let i = 0; i < OIL_RIGS.length; i++) {
       const rig = OIL_RIGS[i];
-      if (Math.hypot(rig.x - this.pos.x, rig.z - this.pos.z) > 135) continue;
-      considerCandidate(rig.padX + 11.5, rig.padY + 2.2, rig.padZ + 11.5, 165, null);
-      considerCandidate(rig.padX - 11.5, rig.padY + 2.2, rig.padZ + 10.5, 165, null);
-      considerCandidate(rig.x + 25, 19.6, rig.z + 18, 162, null);
-      considerCandidate(rig.x + 20, 25.4, rig.z - 17, 160, null);
+      if (Math.hypot(rig.x - this.pos.x, rig.z - this.pos.z) > 220) continue;
+      considerCandidate(rig.padX - 15.5, rig.padY + 2.4, rig.padZ + 12.5, 165, null);
+      considerCandidate(rig.padX - 15.5, rig.padY + 2.4, rig.padZ - 12.5, 165, null);
+      considerCandidate(rig.x - 16, rig.deckY + 3.2, rig.z + 46, 162, null);
+      considerCandidate(rig.x + 56, rig.deckY + 11.8, rig.z - 8, 160, null);
     }
 
     // 2. PRIORITY 2: Moving Ships & Offshore Boats (anchors in real-time to ship bow/deck!)
@@ -3863,9 +3912,21 @@ export class HelicopterEngine {
       this.camera.position.copy(this.camPosCurrent);
 
       const speed = Math.hypot(this.vel.x, this.vel.z);
-      const targetFov = 58 + THREE.MathUtils.clamp(speed * 0.2, 0, 9);
-      this.camera.fov = THREE.MathUtils.damp(this.camera.fov, targetFov, 4, dt);
+      const speedKnots = speed * 1.94384;
+      const normalFovBoost = THREE.MathUtils.clamp((speedKnots / 90) * 3.2, 0, 3.2);
+      const cruiseFovBoost = THREE.MathUtils.clamp(((speedKnots - 85) / 80) * 8.2, 0, 8.2);
+      const targetFov = 58 + normalFovBoost + cruiseFovBoost;
+      this.camera.fov = THREE.MathUtils.damp(this.camera.fov, targetFov, 3.4, dt);
       this.camera.updateProjectionMatrix();
+
+      // Subtle aerodynamic micro-vibration above 130 KTS for real high-speed sensation
+      if (speedKnots > 130 && !this.isLanded) {
+        const highSpeedRatio = THREE.MathUtils.clamp((speedKnots - 130) / 35, 0, 1);
+        const vibAmp = highSpeedRatio * 0.052;
+        const t = this.elapsedSec;
+        this.camera.position.x += (Math.sin(t * 47.3) * 0.65 + Math.cos(t * 73.1) * 0.35) * vibAmp;
+        this.camera.position.y += (Math.cos(t * 53.7) * 0.65 + Math.sin(t * 81.9) * 0.35) * vibAmp;
+      }
 
       if (this.cameraShake > 0.005) {
         this.camera.position.x += (Math.random() - 0.5) * this.cameraShake * 1.4;
@@ -3892,9 +3953,20 @@ export class HelicopterEngine {
       this.camera.up.lerp(_vecCockpitUp, 1 - Math.exp(-14 * dt));
 
       const speed = Math.hypot(this.vel.x, this.vel.z);
-      const targetFov = 64 + THREE.MathUtils.clamp(speed * 0.14, 0, 7);
-      this.camera.fov = THREE.MathUtils.damp(this.camera.fov, targetFov, 5, dt);
+      const speedKnots = speed * 1.94384;
+      const normalFovBoost = THREE.MathUtils.clamp((speedKnots / 90) * 2.4, 0, 2.4);
+      const cruiseFovBoost = THREE.MathUtils.clamp(((speedKnots - 85) / 80) * 7.0, 0, 7.0);
+      const targetFov = 64 + normalFovBoost + cruiseFovBoost;
+      this.camera.fov = THREE.MathUtils.damp(this.camera.fov, targetFov, 4.0, dt);
       this.camera.updateProjectionMatrix();
+
+      if (speedKnots > 130 && !this.isLanded) {
+        const highSpeedRatio = THREE.MathUtils.clamp((speedKnots - 130) / 35, 0, 1);
+        const vibAmp = highSpeedRatio * 0.015;
+        const t = this.elapsedSec;
+        this.camera.position.x += (Math.sin(t * 49.1) * 0.65 + Math.cos(t * 77.3) * 0.35) * vibAmp;
+        this.camera.position.y += (Math.cos(t * 55.9) * 0.65 + Math.sin(t * 83.7) * 0.35) * vibAmp;
+      }
 
       if (this.cameraShake > 0.005) {
         this.camera.position.x += (Math.random() - 0.5) * this.cameraShake * 0.45;
@@ -4375,6 +4447,7 @@ export class HelicopterEngine {
 
     this.callbacks.onTelemetry({
       speedKnots,
+      maxPowerActive: this.maxPowerActive,
       altitudeFeet,
       aglFeet,
       verticalSpeedFpm,
@@ -4586,7 +4659,7 @@ export class HelicopterEngine {
         this.sunGlowSprite.visible = true;
         this.sunGlowSprite.position
           .copy(this.camera.position)
-          .addScaledVector(_vecSunDir, 8400);
+          .addScaledVector(_vecSunDir, 16500);
         const lookSunDot = THREE.MathUtils.clamp(_vecCamForward.dot(_vecSunDir), 0, 1);
         const glareBoost = Math.pow(lookSunDot, 3.0);
         this.sunGlowMat.opacity = THREE.MathUtils.clamp(
@@ -4594,7 +4667,7 @@ export class HelicopterEngine {
           0,
           0.92
         );
-        const glowScale = 1950 + glareBoost * 1050;
+        const glowScale = 3800 + glareBoost * 2000;
         this.sunGlowSprite.scale.set(glowScale, glowScale, 1);
         this.sunGlowMat.rotation = this.elapsedSec * 0.045;
       } else {

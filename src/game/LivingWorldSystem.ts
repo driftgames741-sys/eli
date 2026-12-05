@@ -3,29 +3,38 @@ import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js
 import {
   BEACH_PAD_POS,
   getIslandCoastRadius,
+  getSafeFallbackAvenuePose,
+  getUrbanAxisHalfWidth,
+  isMainAvenueAxis,
+  isPointOnValidPavedRoad,
   OCEAN_LEVEL,
   OIL_RIGS,
+  PAVED_HIGHWAYS,
+  PAVED_URBAN_GRAPH,
   PORT_QUAY_POS,
-  URBAN_BOUNDS,
-  URBAN_ROAD_NODES,
+  URBAN_INTERSECTION_SURFACE_Y,
+  URBAN_ROAD_SURFACE_Y,
+  URBAN_ROUNDABOUT_SURFACE_Y,
+  URBAN_ROUNDABOUTS,
+  type PavedUrbanNode,
 } from './WorldData';
-import { createTrafficLightDotTexture } from './SpatialLOD';
 import type { WeatherMode } from './types';
 
-interface RoadNode {
-  id: number;
-  x: number;
-  z: number;
-  neighbors: number[];
+const AMBIENT_ROAD_NODES: PavedUrbanNode[] = PAVED_URBAN_GRAPH.nodes;
+
+const VALID_CITY_NODE_IDS: number[] = AMBIENT_ROAD_NODES.filter((n) => n.neighbors.length > 0).map(
+  (n) => n.id
+);
+
+function findRoundaboutAt(x: number, z: number) {
+  for (let i = 0; i < URBAN_ROUNDABOUTS.length; i++) {
+    const rb = URBAN_ROUNDABOUTS[i];
+    if (Math.abs(rb.x - x) < 1 && Math.abs(rb.z - z) < 1) return rb;
+  }
+  return null;
 }
 
-// Shared validated flat urban avenue graph (6x5 expanded avenues, y = 3.04m)
-const AMBIENT_ROAD_NODES: RoadNode[] = URBAN_ROAD_NODES.map((n, id) => ({
-  id,
-  x: n.x,
-  z: n.z,
-  neighbors: n.neighbors,
-}));
+const PRECOMPUTED_HIGHWAYS = PAVED_HIGHWAYS;
 
 const CAR_PALETTE = [
   0xeab308, // City Taxi Yellow
@@ -42,17 +51,62 @@ const CAR_PALETTE = [
   0x14b8a6, // Teal
 ];
 
+const TRUCK_CAB_PALETTE = [0xf8fafc, 0x2563eb, 0xdc2626, 0xeab308, 0x475569, 0x0f766e];
+const TRUCK_CARGO_PALETTE = [0xf1f5f9, 0xe2e8f0, 0xfef3c7, 0xdbeafe, 0xfed7aa];
+
 interface AmbientCar {
+  kind: 'city' | 'highway';
+  isTruck: boolean;
+  // City graph state machine
+  cityPhase: 'straight' | 'turn';
   fromNode: number;
   toNode: number;
+  nextNode: number;
+  laneSlot: 0 | 1;
+  nextLaneSlot: 0 | 1;
+  distAlong: number;
+  segStartS: number;
+  segEndS: number;
+  segTotalLen: number;
+  turnU: number;
+  turnLen: number;
+  turnIsRoundabout: boolean;
+  turnIsStraight: boolean;
+  p0x: number;
+  p0z: number;
+  p1x: number;
+  p1z: number;
+  p2x: number;
+  p2z: number;
+  rbX: number;
+  rbZ: number;
+  rbR0: number;
+  rbR2: number;
+  rbRMid: number;
+  rbTheta0: number;
+  rbDTheta: number;
+  // Highway state machine
+  hwPhase: 'drive' | 'end_uturn' | 'rb_loop';
+  hwIdx: number;
+  segIdx: number;
+  dir: 1 | -1;
   progress: number;
+  turnAngleStart: number;
+  uturnCx: number;
+  uturnCz: number;
+  uturnY: number;
+  uturnR: number;
+  // Shared kinematics & appearance
   speed: number;
   x: number;
+  y: number;
   z: number;
   yaw: number;
+  pitch: number;
   laneOffset: number;
   lengthScale: number;
   colorHex: number;
+  cargoColorHex: number;
 }
 
 interface AmbientShip {
@@ -96,15 +150,10 @@ const _childDummy = new THREE.Object3D();
 const _shipMat = new THREE.Matrix4();
 const _wingMat = new THREE.Matrix4();
 const _gullMat = new THREE.Matrix4();
+const _zeroScaleMat = new THREE.Matrix4().makeScale(0, 0, 0);
 const _tmpColor = new THREE.Color();
 const _tmpVantage = new THREE.Vector3();
 const _cullSphere = new THREE.Sphere();
-const _dotQuat = new THREE.Quaternion();
-const _dotLookMat = new THREE.Matrix4();
-const _dotUp = new THREE.Vector3(0, 1, 0);
-const _dotPos = new THREE.Vector3();
-const _dotScale = new THREE.Vector3();
-const _dotMat = new THREE.Matrix4();
 
 function prepColoredPart(
   raw: THREE.BufferGeometry,
@@ -148,11 +197,12 @@ function shortestAngleDiff(from: number, to: number): number {
 }
 
 /**
- * Phase 7 Living World System (60 FPS):
- * - 22 instanced low-poly urban traffic cars respecting avenue lanes & smooth intersection turns,
- *   with automatic night headlights, taillights, and asphalt headlight pools.
- * - 5 low-poly ships/boats cruising circular offshore routes with animated foam wakes & night nav lights.
- * - 3 daytime coastal seagulls soaring in graceful circles near the island shores.
+ * Living World System (60 FPS):
+ * - Simulated urban + highway vehicles (cars & light box trucks) strictly locked to PAVED_URBAN_GRAPH
+ *   & PAVED_HIGHWAYS, rendering up to the 48 closest frustum-visible vehicles within 250m with unified
+ *   chassis, headlights, taillights, and asphalt glow pools (zero ghost headlights, zero shadows).
+ * - 7 offshore ships/boats cruising shipping routes with animated foam wakes & night nav lights.
+ * - Daytime coastal seagulls soaring in graceful circles near the shores.
  */
 export class LivingWorldSystem {
   public readonly root = new THREE.Group();
@@ -161,23 +211,24 @@ export class LivingWorldSystem {
   private materials: THREE.Material[] = [];
   private textures: THREE.Texture[] = [];
 
-  // Instanced city traffic (near <220m: full 3D; far 220-760m at night: twin light dots only)
-  private readonly carCount = 76;
+  // Instanced city + highway traffic (cars + light box trucks)
+  private readonly cityCarCount = 56;
+  private readonly highwayCarCount = 28;
+  private readonly maxRenderedCars = 48;
+  private readonly maxCarCullDist = 250;
+  private readonly nearIndices = new Int32Array(48);
+  private readonly nearDistSqs = new Float32Array(48);
   private cars: AmbientCar[] = [];
   private carBodyInst: THREE.InstancedMesh;
   private carCabinInst: THREE.InstancedMesh;
+  private truckCargoInst: THREE.InstancedMesh;
   private carHeadlightInst: THREE.InstancedMesh;
   private carTaillightInst: THREE.InstancedMesh;
   private carBeamInst: THREE.InstancedMesh;
-  private farCarHeadDotInst: THREE.InstancedMesh;
-  private farCarTailDotInst: THREE.InstancedMesh;
-  private urbanCullSphere: THREE.Sphere;
 
   private carHeadlightMat: THREE.MeshLambertMaterial;
   private carTaillightMat: THREE.MeshLambertMaterial;
   private carBeamMat: THREE.MeshBasicMaterial;
-  private farCarHeadDotMat: THREE.MeshBasicMaterial;
-  private farCarTailDotMat: THREE.MeshBasicMaterial;
 
   // Maritime traffic vessels (1 merged cargo mesh + 3 InstancedMeshes for boats + 1 wake + 3 night nav InstancedMeshes)
   private ships: AmbientShip[] = [];
@@ -200,17 +251,26 @@ export class LivingWorldSystem {
   constructor() {
     this.root.name = 'LivingWorldSystem';
 
-    // === 1. INSTANCED URBAN CAR TRAFFIC ===
-    const bodyGeo = this.trackGeo(new THREE.BoxGeometry(1.74, 0.56, 3.62));
+    // === 1. INSTANCED URBAN & HIGHWAY TRAFFIC (CARS + LIGHT TRUCKS WITH GROUNDED WHEELS) ===
+    const bodyParts: THREE.BufferGeometry[] = [
+      prepColoredPart(new THREE.BoxGeometry(1.72, 0.5, 3.58), 0xffffff, 0, 0.48, 0),
+    ];
+    for (const wx of [-0.74, 0.74]) {
+      for (const wz of [-1.1, 1.1]) {
+        const wheelRaw = new THREE.CylinderGeometry(0.25, 0.25, 0.22, 8);
+        wheelRaw.rotateZ(Math.PI / 2);
+        bodyParts.push(prepColoredPart(wheelRaw, 0x111827, wx, 0.25, wz));
+      }
+    }
+    const bodyGeo = this.trackGeo(mergeGeometries(bodyParts, false)!);
+    for (const p of bodyParts) p.dispose();
     const bodyMat = this.trackMat(
       new THREE.MeshLambertMaterial({
         color: 0xffffff,
+        vertexColors: true,
       })
     );
-    this.carBodyInst = new THREE.InstancedMesh(bodyGeo, bodyMat, this.carCount);
-    this.carBodyInst.castShadow = false;
-    this.carBodyInst.receiveShadow = true;
-    this.carBodyInst.frustumCulled = false;
+    this.carBodyInst = new THREE.InstancedMesh(bodyGeo, bodyMat, this.maxRenderedCars);
 
     const cabinGeo = this.trackGeo(new THREE.BoxGeometry(1.44, 0.48, 1.82));
     const cabinMat = this.trackMat(
@@ -218,8 +278,19 @@ export class LivingWorldSystem {
         color: 0x1e293b,
       })
     );
-    this.carCabinInst = new THREE.InstancedMesh(cabinGeo, cabinMat, this.carCount);
-    this.carCabinInst.frustumCulled = false;
+    this.carCabinInst = new THREE.InstancedMesh(cabinGeo, cabinMat, this.maxRenderedCars);
+
+    const truckCargoGeo = this.trackGeo(new THREE.BoxGeometry(1.88, 1.38, 2.75));
+    const truckCargoMat = this.trackMat(
+      new THREE.MeshLambertMaterial({
+        color: 0xffffff,
+      })
+    );
+    this.truckCargoInst = new THREE.InstancedMesh(
+      truckCargoGeo,
+      truckCargoMat,
+      this.maxRenderedCars
+    );
 
     const headlightGeo = this.trackGeo(new THREE.BoxGeometry(1.38, 0.15, 0.12));
     this.carHeadlightMat = this.trackMat(
@@ -232,9 +303,8 @@ export class LivingWorldSystem {
     this.carHeadlightInst = new THREE.InstancedMesh(
       headlightGeo,
       this.carHeadlightMat,
-      this.carCount
+      this.maxRenderedCars
     );
-    this.carHeadlightInst.frustumCulled = false;
 
     const taillightGeo = this.trackGeo(new THREE.BoxGeometry(1.38, 0.14, 0.12));
     this.carTaillightMat = this.trackMat(
@@ -247,9 +317,8 @@ export class LivingWorldSystem {
     this.carTaillightInst = new THREE.InstancedMesh(
       taillightGeo,
       this.carTaillightMat,
-      this.carCount
+      this.maxRenderedCars
     );
-    this.carTaillightInst.frustumCulled = false;
 
     const beamGeo = this.trackGeo(new THREE.PlaneGeometry(2.3, 6.8));
     beamGeo.rotateX(-Math.PI / 2);
@@ -263,83 +332,35 @@ export class LivingWorldSystem {
         blending: THREE.AdditiveBlending,
       })
     );
-    this.carBeamInst = new THREE.InstancedMesh(beamGeo, this.carBeamMat, this.carCount);
-    this.carBeamInst.frustumCulled = false;
+    this.carBeamInst = new THREE.InstancedMesh(beamGeo, this.carBeamMat, this.maxRenderedCars);
 
-    // Far-distance (>220m) GTA-style night traffic twin headlight & twin taillight dot billboards
-    const lightDotTex = createTrafficLightDotTexture();
-    this.textures.push(lightDotTex);
-    const farDotGeo = this.trackGeo(new THREE.PlaneGeometry(1.15, 1.15));
-    this.farCarHeadDotMat = this.trackMat(
-      new THREE.MeshBasicMaterial({
-        map: lightDotTex,
-        color: 0xfff6cf,
-        transparent: true,
-        opacity: 0,
-        depthWrite: false,
-        blending: THREE.AdditiveBlending,
-        fog: true,
-      })
-    );
-    this.farCarTailDotMat = this.trackMat(
-      new THREE.MeshBasicMaterial({
-        map: lightDotTex,
-        color: 0xff2b2b,
-        transparent: true,
-        opacity: 0,
-        depthWrite: false,
-        blending: THREE.AdditiveBlending,
-        fog: true,
-      })
-    );
-    this.farCarHeadDotInst = new THREE.InstancedMesh(
-      farDotGeo,
-      this.farCarHeadDotMat,
-      this.carCount * 2
-    );
-    this.farCarTailDotInst = new THREE.InstancedMesh(
-      farDotGeo,
-      this.farCarTailDotMat,
-      this.carCount * 2
-    );
-    this.farCarHeadDotInst.count = 0;
-    this.farCarTailDotInst.count = 0;
-    this.farCarHeadDotInst.visible = false;
-    this.farCarTailDotInst.visible = false;
-
-    // Compute tight urban bounding sphere so instanced city traffic is frustum-culled when looking away from the city
-    const urbanCenterX = (URBAN_BOUNDS.minX + URBAN_BOUNDS.maxX) * 0.5;
-    const urbanCenterZ = (URBAN_BOUNDS.minZ + URBAN_BOUNDS.maxZ) * 0.5;
-    const urbanHalfDiag = Math.hypot(
-      (URBAN_BOUNDS.maxX - URBAN_BOUNDS.minX) * 0.5,
-      (URBAN_BOUNDS.maxZ - URBAN_BOUNDS.minZ) * 0.5
-    );
-    this.urbanCullSphere = new THREE.Sphere(
-      new THREE.Vector3(urbanCenterX, 5, urbanCenterZ),
-      urbanHalfDiag + 40
-    );
+    // Zero shadow casting/receiving and zero orphaned slots across all traffic meshes
     for (const inst of [
       this.carBodyInst,
       this.carCabinInst,
+      this.truckCargoInst,
       this.carHeadlightInst,
       this.carTaillightInst,
       this.carBeamInst,
-      this.farCarHeadDotInst,
-      this.farCarTailDotInst,
     ]) {
       inst.castShadow = false;
-      inst.boundingSphere = this.urbanCullSphere.clone();
-      inst.frustumCulled = true;
+      inst.receiveShadow = false;
+      inst.frustumCulled = false;
+      inst.count = 0;
+      inst.visible = false;
+      for (let s = 0; s < this.maxRenderedCars; s++) {
+        inst.setMatrixAt(s, _zeroScaleMat);
+      }
+      inst.instanceMatrix.needsUpdate = true;
     }
 
     this.root.add(
       this.carBodyInst,
       this.carCabinInst,
+      this.truckCargoInst,
       this.carHeadlightInst,
       this.carTaillightInst,
-      this.carBeamInst,
-      this.farCarHeadDotInst,
-      this.farCarTailDotInst
+      this.carBeamInst
     );
 
     this.initAmbientCars();
@@ -361,56 +382,375 @@ export class LivingWorldSystem {
     return m;
   }
 
+  private isSegmentMainAvenue(fromNode: PavedUrbanNode, toNode: PavedUrbanNode): boolean {
+    if (Math.abs(fromNode.x - toNode.x) < 1) {
+      return isMainAvenueAxis('ns', fromNode.x);
+    }
+    return isMainAvenueAxis('ew', fromNode.z);
+  }
+
+  private getCityLaneOffset(
+    fromNode: PavedUrbanNode,
+    toNode: PavedUrbanNode,
+    laneSlot: 0 | 1
+  ): number {
+    if (this.isSegmentMainAvenue(fromNode, toNode)) {
+      // Exact centers of inner & middle painted lanes on 22m Main Avenues
+      return laneSlot === 0 ? 2.25 : 5.05;
+    }
+    // Exact center of right-hand lane on 13m Secondary Streets
+    return 2.6;
+  }
+
+  private getNodeExitTrim(node: PavedUrbanNode, dirX: number, dirZ: number): number {
+    const rb = findRoundaboutAt(node.x, node.z);
+    if (rb) return rb.outerRadius - 2.0; // 32.0m seamless asphalt join with 34m roundabout ring
+    if (Math.abs(dirX) > Math.abs(dirZ)) {
+      // Travelling E-W across a N-S street
+      return getUrbanAxisHalfWidth('ns', node.x) + 1.0;
+    }
+    // Travelling N-S across an E-W street
+    return getUrbanAxisHalfWidth('ew', node.z) + 1.0;
+  }
+
+  private pickNextCityNeighbor(arrivedId: number, prevId: number, rng: () => number): number {
+    const arrivedNode = AMBIENT_ROAD_NODES[arrivedId];
+    const neighbors = arrivedNode.neighbors;
+    let validMainCount = 0;
+    let validOtherCount = 0;
+    for (let n = 0; n < neighbors.length; n++) {
+      const nbId = neighbors[n];
+      if (nbId === prevId) continue;
+      if (this.isSegmentMainAvenue(arrivedNode, AMBIENT_ROAD_NODES[nbId])) {
+        validMainCount++;
+      } else {
+        validOtherCount++;
+      }
+    }
+    const useMain = validMainCount > 0 && (validOtherCount === 0 || rng() < 0.74);
+    const countPool = useMain ? validMainCount : validOtherCount;
+    if (countPool > 0) {
+      let pick = Math.floor(rng() * countPool);
+      for (let n = 0; n < neighbors.length; n++) {
+        const nbId = neighbors[n];
+        if (nbId === prevId) continue;
+        const isMain = this.isSegmentMainAvenue(arrivedNode, AMBIENT_ROAD_NODES[nbId]);
+        if (isMain === useMain) {
+          if (pick === 0) return nbId;
+          pick--;
+        }
+      }
+    }
+    return neighbors[0];
+  }
+
+  private evalCityRoundaboutPoint(
+    c: AmbientCar,
+    u: number
+  ): { x: number; z: number } {
+    const theta = c.rbTheta0 + c.rbDTheta * u;
+    const baseR = THREE.MathUtils.lerp(c.rbR0, c.rbR2, u);
+    const blend = Math.pow(Math.sin(Math.PI * u), 0.72);
+    // Stay strictly inside paved roundabout lanes [15.5m..31.0m], never crossing the 12.5m green center island
+    const r = Math.max(15.5, Math.min(32.5, THREE.MathUtils.lerp(baseR, c.rbRMid, blend)));
+    return {
+      x: c.rbX + Math.cos(theta) * r,
+      z: c.rbZ + Math.sin(theta) * r,
+    };
+  }
+
+  private beginCityTurn(c: AmbientCar, rng: () => number): void {
+    const nodeA = AMBIENT_ROAD_NODES[c.fromNode];
+    const nodeB = AMBIENT_ROAD_NODES[c.toNode];
+    const nextId = this.pickNextCityNeighbor(c.toNode, c.fromNode, rng);
+    const nodeC = AMBIENT_ROAD_NODES[nextId];
+
+    const dxIn = nodeB.x - nodeA.x;
+    const dzIn = nodeB.z - nodeA.z;
+    const lenIn = Math.max(1, Math.hypot(dxIn, dzIn));
+    const dirInX = dxIn / lenIn;
+    const dirInZ = dzIn / lenIn;
+    const rightInX = -dirInZ;
+    const rightInZ = dirInX;
+
+    const dxOut = nodeC.x - nodeB.x;
+    const dzOut = nodeC.z - nodeB.z;
+    const lenOut = Math.max(1, Math.hypot(dxOut, dzOut));
+    const dirOutX = dxOut / lenOut;
+    const dirOutZ = dzOut / lenOut;
+    const rightOutX = -dirOutZ;
+    const rightOutZ = dirOutX;
+
+    const trimIn = this.getNodeExitTrim(nodeB, dirInX, dirInZ);
+    const trimOut = this.getNodeExitTrim(nodeB, dirOutX, dirOutZ);
+
+    const nextSlot: 0 | 1 = rng() < 0.55 ? 0 : 1;
+    const laneIn = c.laneOffset;
+    const laneOut = this.getCityLaneOffset(nodeB, nodeC, nextSlot);
+
+    const p0x = nodeB.x - dirInX * trimIn + rightInX * laneIn;
+    const p0z = nodeB.z - dirInZ * trimIn + rightInZ * laneIn;
+    const p2x = nodeB.x + dirOutX * trimOut + rightOutX * laneOut;
+    const p2z = nodeB.z + dirOutZ * trimOut + rightOutZ * laneOut;
+
+    c.nextNode = nextId;
+    c.nextLaneSlot = nextSlot;
+    c.p0x = p0x;
+    c.p0z = p0z;
+    c.p2x = p2x;
+    c.p2z = p2z;
+    c.turnU = 0;
+
+    const rb = findRoundaboutAt(nodeB.x, nodeB.z);
+    if (rb) {
+      c.turnIsRoundabout = true;
+      c.turnIsStraight = false;
+      c.rbX = rb.x;
+      c.rbZ = rb.z;
+      c.rbR0 = Math.hypot(p0x - rb.x, p0z - rb.z);
+      c.rbR2 = Math.hypot(p2x - rb.x, p2z - rb.z);
+      // Inner lane (19.0m) or outer lane (27.2m) strictly inside paved roundabout ring (12.5m..34.0m)
+      c.rbRMid = c.laneSlot === 0 ? 19.2 : 27.0;
+      const theta0 = Math.atan2(p0z - rb.z, p0x - rb.x);
+      const theta2 = Math.atan2(p2z - rb.z, p2x - rb.x);
+      let dTheta = theta2 - theta0;
+      while (dTheta >= 0) dTheta -= Math.PI * 2;
+      if (dTheta > -0.25) dTheta -= Math.PI * 2;
+      c.rbTheta0 = theta0;
+      c.rbDTheta = dTheta;
+
+      // Exact chord-summed arc length across 10 steps for smooth constant-speed circulation
+      let arcLen = 0;
+      let prevX = p0x;
+      let prevZ = p0z;
+      for (let s = 1; s <= 10; s++) {
+        const pt = this.evalCityRoundaboutPoint(c, s / 10);
+        arcLen += Math.hypot(pt.x - prevX, pt.z - prevZ);
+        prevX = pt.x;
+        prevZ = pt.z;
+      }
+      c.turnLen = Math.max(8, arcLen);
+    } else {
+      c.turnIsRoundabout = false;
+      const dot = dirInX * dirOutX + dirInZ * dirOutZ;
+      if (dot > 0.9) {
+        c.turnIsStraight = true;
+        c.p1x = (p0x + p2x) * 0.5;
+        c.p1z = (p0z + p2z) * 0.5;
+        c.turnLen = Math.max(4, Math.hypot(p2x - p0x, p2z - p0z));
+      } else {
+        c.turnIsStraight = false;
+        // Exact intersection of incoming & outgoing lane lines (guaranteed strictly inside intersection pad!)
+        const alongIn = dirInX * (p2x - nodeB.x) + dirInZ * (p2z - nodeB.z);
+        const alongOut = dirOutX * (p0x - nodeB.x) + dirOutZ * (p0z - nodeB.z);
+        c.p1x = nodeB.x + dirInX * alongIn + dirOutX * alongOut;
+        c.p1z = nodeB.z + dirInZ * alongIn + dirOutZ * alongOut;
+        const d01 = Math.hypot(c.p1x - p0x, c.p1z - p0z);
+        const d12 = Math.hypot(p2x - c.p1x, p2z - c.p1z);
+        const d02 = Math.hypot(p2x - p0x, p2z - p0z);
+        c.turnLen = Math.max(4, 0.5 * (d01 + d12 + d02));
+      }
+    }
+    c.cityPhase = 'turn';
+  }
+
+  private evalHighwaySample(
+    hwIdx: number,
+    segIdx: number,
+    dir: 1 | -1,
+    progress: number,
+    laneOffset: number
+  ): { x: number; y: number; z: number; yaw: number; pitch: number } {
+    const pts = PRECOMPUTED_HIGHWAYS[hwIdx].pts;
+    const pA = pts[segIdx];
+    const pB = pts[Math.min(pts.length - 1, segIdx + 1)];
+    const t = dir === 1 ? progress : 1 - progress;
+
+    // Interpolate smooth mitered right-hand normal from segment endpoints so curve transitions have zero jump
+    const nx = THREE.MathUtils.lerp(pA.nx, pB.nx, t) * dir;
+    const nz = THREE.MathUtils.lerp(pA.nz, pB.nz, t) * dir;
+    const nLen = Math.hypot(nx, nz) || 1;
+    const rx = nx / nLen;
+    const rz = nz / nLen;
+
+    const x = THREE.MathUtils.lerp(pA.x, pB.x, t) + rx * laneOffset;
+    const y = THREE.MathUtils.lerp(pA.y, pB.y, t);
+    const z = THREE.MathUtils.lerp(pA.z, pB.z, t) + rz * laneOffset;
+
+    const dx = (pB.x - pA.x) * dir;
+    const dz = (pB.z - pA.z) * dir;
+    const segLen = Math.max(1, Math.hypot(dx, dz));
+    const yaw = Math.atan2(dx, dz);
+    const pitch = -Math.atan2((pB.y - pA.y) * dir, segLen);
+    return { x, y, z, yaw, pitch };
+  }
+
   private initAmbientCars(): void {
-    // Deterministic well-distributed starting positions across the entire urban avenue grid
     let seed = 4219;
     const rand = () => {
       seed = (seed * 16807) % 2147483647;
       return (seed - 1) / 2147483646;
     };
 
-    for (let i = 0; i < this.carCount; i++) {
-      const fromIdx = i % AMBIENT_ROAD_NODES.length;
+    // 1. City Traffic (82 vehicles strictly inside paved right-hand lanes)
+    for (let i = 0; i < this.cityCarCount; i++) {
+      const fromIdx = VALID_CITY_NODE_IDS[i % VALID_CITY_NODE_IDS.length];
       const fromNode = AMBIENT_ROAD_NODES[fromIdx];
-      const toIdx = fromNode.neighbors[Math.floor(rand() * fromNode.neighbors.length)];
+      const mainNbs = fromNode.neighbors.filter((nbId) =>
+        this.isSegmentMainAvenue(fromNode, AMBIENT_ROAD_NODES[nbId])
+      );
+      const pool = mainNbs.length > 0 && rand() < 0.72 ? mainNbs : fromNode.neighbors;
+      const toIdx = pool[Math.floor(rand() * pool.length)];
       const toNode = AMBIENT_ROAD_NODES[toIdx];
-      const progress = 0.08 + rand() * 0.84;
+      const laneSlot: 0 | 1 = rand() < 0.55 ? 0 : 1;
+      const laneOffset = this.getCityLaneOffset(fromNode, toNode, laneSlot);
 
       const dx = toNode.x - fromNode.x;
       const dz = toNode.z - fromNode.z;
-      const segLen = Math.max(1, Math.hypot(dx, dz));
-      const dirX = dx / segLen;
-      const dirZ = dz / segLen;
-      // Right-hand lane perpendicular vector (+Z forward -> right is -X)
+      const segTotalLen = Math.max(1, Math.hypot(dx, dz));
+      const dirX = dx / segTotalLen;
+      const dirZ = dz / segTotalLen;
       const rightX = -dirZ;
       const rightZ = dirX;
-      const laneOffset = 2.35;
 
-      const x = THREE.MathUtils.lerp(fromNode.x, toNode.x, progress) + rightX * laneOffset;
-      const z = THREE.MathUtils.lerp(fromNode.z, toNode.z, progress) + rightZ * laneOffset;
+      const segStartS = this.getNodeExitTrim(fromNode, dirX, dirZ);
+      const segEndS = Math.max(segStartS + 10, segTotalLen - this.getNodeExitTrim(toNode, dirX, dirZ));
+      const distAlong = segStartS + rand() * (segEndS - segStartS);
+
+      const x = fromNode.x + dirX * distAlong + rightX * laneOffset;
+      const z = fromNode.z + dirZ * distAlong + rightZ * laneOffset;
       const yaw = Math.atan2(dirX, dirZ);
 
-      const colorHex = CAR_PALETTE[i % CAR_PALETTE.length];
+      const isTruck = i % 4 === 3;
+      const colorHex = isTruck
+        ? TRUCK_CAB_PALETTE[i % TRUCK_CAB_PALETTE.length]
+        : CAR_PALETTE[i % CAR_PALETTE.length];
+      const cargoColorHex = TRUCK_CARGO_PALETTE[i % TRUCK_CARGO_PALETTE.length];
+
       this.cars.push({
+        kind: 'city',
+        isTruck,
+        cityPhase: 'straight',
         fromNode: fromIdx,
         toNode: toIdx,
-        progress,
-        speed: 8.2 + rand() * 3.2, // Calm city speed (distinct from fast 18.8 m/s Police Pursuit suspect)
+        nextNode: toIdx,
+        laneSlot,
+        nextLaneSlot: laneSlot,
+        distAlong,
+        segStartS,
+        segEndS,
+        segTotalLen,
+        turnU: 0,
+        turnLen: 16,
+        turnIsRoundabout: false,
+        turnIsStraight: true,
+        p0x: x,
+        p0z: z,
+        p1x: x,
+        p1z: z,
+        p2x: x,
+        p2z: z,
+        rbX: 0,
+        rbZ: 0,
+        rbR0: 33,
+        rbR2: 33,
+        rbRMid: 23,
+        rbTheta0: 0,
+        rbDTheta: 0,
+        hwPhase: 'drive',
+        hwIdx: 0,
+        segIdx: 0,
+        dir: 1,
+        progress: 0,
+        turnAngleStart: 0,
+        uturnCx: 0,
+        uturnCz: 0,
+        uturnY: 0,
+        uturnR: 3.6,
+        speed: isTruck ? 7.4 + rand() * 2.2 : 8.5 + rand() * 3.4,
         x,
+        y: URBAN_ROAD_SURFACE_Y,
         z,
         yaw,
+        pitch: 0,
         laneOffset,
-        lengthScale: 0.92 + rand() * 0.18,
+        lengthScale: isTruck ? 1.26 + rand() * 0.12 : 0.92 + rand() * 0.18,
         colorHex,
+        cargoColorHex,
       });
-
-      _tmpColor.setHex(colorHex);
-      this.carBodyInst.setColorAt(i, _tmpColor);
     }
 
-    if (this.carBodyInst.instanceColor) {
-      this.carBodyInst.instanceColor.needsUpdate = true;
+    // 2. Highway Traffic (46 vehicles strictly inside right-hand lanes of all 5 paved highways)
+    for (let j = 0; j < this.highwayCarCount; j++) {
+      const hwIdx = j % PRECOMPUTED_HIGHWAYS.length;
+      const pts = PRECOMPUTED_HIGHWAYS[hwIdx].pts;
+      const maxSeg = Math.max(0, pts.length - 2);
+      const segIdx = maxSeg > 0 ? Math.floor(rand() * (maxSeg + 1)) : 0;
+      const dir: 1 | -1 = j % 2 === 0 ? 1 : -1;
+      const progress = 0.1 + rand() * 0.8;
+      const laneOffset = 3.6; // Exact tire-track center inside highway half-width (8..9m)
+
+      const sample = this.evalHighwaySample(hwIdx, segIdx, dir, progress, laneOffset);
+
+      const isTruck = j % 3 === 2;
+      const colorHex = isTruck
+        ? TRUCK_CAB_PALETTE[j % TRUCK_CAB_PALETTE.length]
+        : CAR_PALETTE[(j + 3) % CAR_PALETTE.length];
+      const cargoColorHex = TRUCK_CARGO_PALETTE[j % TRUCK_CARGO_PALETTE.length];
+
+      this.cars.push({
+        kind: 'highway',
+        isTruck,
+        cityPhase: 'straight',
+        fromNode: 0,
+        toNode: 0,
+        nextNode: 0,
+        laneSlot: 0,
+        nextLaneSlot: 0,
+        distAlong: 0,
+        segStartS: 0,
+        segEndS: 1,
+        segTotalLen: 1,
+        turnU: 0,
+        turnLen: 10,
+        turnIsRoundabout: false,
+        turnIsStraight: true,
+        p0x: 0,
+        p0z: 0,
+        p1x: 0,
+        p1z: 0,
+        p2x: 0,
+        p2z: 0,
+        rbX: 0,
+        rbZ: 0,
+        rbR0: 33,
+        rbR2: 33,
+        rbRMid: 23,
+        rbTheta0: 0,
+        rbDTheta: 0,
+        hwPhase: 'drive',
+        hwIdx,
+        segIdx,
+        dir,
+        progress,
+        turnAngleStart: 0,
+        uturnCx: 0,
+        uturnCz: 0,
+        uturnY: sample.y,
+        uturnR: laneOffset,
+        speed: isTruck ? 16.5 + rand() * 3.8 : 20.5 + rand() * 5.2,
+        x: sample.x,
+        y: sample.y,
+        z: sample.z,
+        yaw: sample.yaw,
+        pitch: sample.pitch,
+        laneOffset,
+        lengthScale: isTruck ? 1.3 + rand() * 0.12 : 0.96 + rand() * 0.16,
+        colorHex,
+        cargoColorHex,
+      });
     }
+
     this.syncCarInstances(0, undefined, undefined);
   }
 
@@ -437,10 +777,10 @@ export class LivingWorldSystem {
         scale: 1.85,
         centerX: 120,
         centerZ: 80,
-        radiusX: 2420,
-        radiusZ: 2260,
+        radiusX: 6450,
+        radiusZ: 6250,
         startAngle: 0.42,
-        angularSpeed: 0.0046,
+        angularSpeed: 0.0018,
       },
       // 2. Offshore Supply Boat looping near Oil Rig Alpha (Far SE)
       {
@@ -451,10 +791,10 @@ export class LivingWorldSystem {
         scale: 1.12,
         centerX: OIL_RIGS[0].x,
         centerZ: OIL_RIGS[0].z,
-        radiusX: 185,
-        radiusZ: 165,
+        radiusX: 235,
+        radiusZ: 215,
         startAngle: 2.1,
-        angularSpeed: -0.028,
+        angularSpeed: -0.025,
       },
       // 3. Offshore Supply Boat looping near Oil Rig Bravo (Far NE)
       {
@@ -465,10 +805,10 @@ export class LivingWorldSystem {
         scale: 1.1,
         centerX: OIL_RIGS[1].x,
         centerZ: OIL_RIGS[1].z,
-        radiusX: 195,
-        radiusZ: 170,
+        radiusX: 245,
+        radiusZ: 220,
         startAngle: 0.6,
-        angularSpeed: 0.026,
+        angularSpeed: 0.024,
       },
       // 4. Offshore Supply Boat looping near Oil Rig Charlie (Far W/SW)
       {
@@ -479,10 +819,10 @@ export class LivingWorldSystem {
         scale: 1.1,
         centerX: OIL_RIGS[2].x,
         centerZ: OIL_RIGS[2].z,
-        radiusX: 180,
-        radiusZ: 165,
+        radiusX: 230,
+        radiusZ: 210,
         startAngle: 4.1,
-        angularSpeed: -0.029,
+        angularSpeed: -0.026,
       },
       // 5. Sleek White Coastal Yacht sailing off Costa do Sol Beach & South-West Desert Coast
       {
@@ -493,10 +833,10 @@ export class LivingWorldSystem {
         scale: 1.04,
         centerX: 180,
         centerZ: 240,
-        radiusX: 2140,
-        radiusZ: 1980,
+        radiusX: 5980,
+        radiusZ: 5650,
         startAngle: 1.12,
-        angularSpeed: 0.0056,
+        angularSpeed: 0.0022,
       },
       // 6. Coastal Fishing Trawler circling West Harbor Bay & North-West sea cliffs
       {
@@ -507,10 +847,10 @@ export class LivingWorldSystem {
         scale: 1.1,
         centerX: -140,
         centerZ: -80,
-        radiusX: 2220,
-        radiusZ: 2180,
+        radiusX: 6150,
+        radiusZ: 6050,
         startAngle: 3.1,
-        angularSpeed: -0.0052,
+        angularSpeed: -0.002,
       },
       // 7. Blue & Yellow Island Cruiser cruising North-East / East outer coastline
       {
@@ -521,10 +861,10 @@ export class LivingWorldSystem {
         scale: 1.0,
         centerX: 140,
         centerZ: -110,
-        radiusX: 2320,
-        radiusZ: 2240,
+        radiusX: 6320,
+        radiusZ: 6150,
         startAngle: -0.45,
-        angularSpeed: 0.0054,
+        angularSpeed: 0.0021,
       },
     ];
 
@@ -735,7 +1075,7 @@ export class LivingWorldSystem {
     const gullSpecs = [
       { cx: BEACH_PAD_POS.x + 80, cz: BEACH_PAD_POS.z + 180, r: 145, alt: 40, speed: 0.28, phase: 0.0 },
       { cx: PORT_QUAY_POS.x - 160, cz: PORT_QUAY_POS.z, r: 135, alt: 48, speed: -0.26, phase: 2.1 },
-      { cx: 1740, cz: 160, r: 140, alt: 54, speed: 0.27, phase: 4.3 },
+      { cx: 5350, cz: 220, r: 165, alt: 54, speed: 0.27, phase: 4.3 },
       { cx: BEACH_PAD_POS.x - 120, cz: BEACH_PAD_POS.z + 240, r: 120, alt: 34, speed: -0.3, phase: 1.2 },
     ];
 
@@ -788,160 +1128,195 @@ export class LivingWorldSystem {
     }
   }
 
+  private teleportCarToValidAvenue(c: AmbientCar, fallbackSeed: number): void {
+    const pose = getSafeFallbackAvenuePose(fallbackSeed);
+    c.kind = 'city';
+    c.cityPhase = 'straight';
+    c.fromNode = pose.fromNode;
+    c.toNode = pose.toNode;
+    c.nextNode = pose.toNode;
+    c.laneSlot = pose.laneSlot;
+    c.nextLaneSlot = pose.laneSlot;
+    c.laneOffset = pose.laneOffset;
+    c.distAlong = pose.distAlong;
+    c.segStartS = pose.segStartS;
+    c.segEndS = pose.segEndS;
+    c.segTotalLen = pose.segTotalLen;
+    c.turnU = 0;
+    c.x = pose.x;
+    c.y = pose.y;
+    c.z = pose.z;
+    c.yaw = pose.yaw;
+    c.pitch = 0;
+  }
+
   private syncCarInstances(
     lightsFactor: number,
     cameraPos?: THREE.Vector3,
     cameraFrustum?: THREE.Frustum
   ): void {
-    const roadY = 3.06;
-    const showNightDots = lightsFactor > 0.1;
-    const nearDistSqMax = 220 * 220;
-    const farDistSqMax = 780 * 780;
+    const cullDistSqMax = this.maxCarCullDist * this.maxCarCullDist;
+    const showBeams = lightsFactor > 0.08;
+    const maxSlots = this.maxRenderedCars;
 
-    let nearIdx = 0;
-    let farDotIdx = 0;
+    let nearCount = 0;
 
     for (let i = 0; i < this.cars.length; i++) {
       const c = this.cars[i];
+      if (!isPointOnValidPavedRoad(c.x, c.z, 0.2)) {
+        this.teleportCarToValidAvenue(c, i);
+      }
+      const roadY = c.y;
 
       let distSq = 0;
       if (cameraPos) {
         const dx = c.x - cameraPos.x;
-        const dy = roadY + 0.6 - cameraPos.y;
+        const dy = roadY + 0.8 - cameraPos.y;
         const dz = c.z - cameraPos.z;
         distSq = dx * dx + dy * dy + dz * dz;
-
-        if (distSq > farDistSqMax) continue;
-        if (!showNightDots && distSq > nearDistSqMax) continue;
+        if (distSq > cullDistSqMax) continue;
       }
 
       if (cameraFrustum) {
-        _cullSphere.center.set(c.x, roadY + 0.8, c.z);
-        _cullSphere.radius = 5.5;
+        _cullSphere.center.set(c.x, roadY + 0.9, c.z);
+        _cullSphere.radius = c.isTruck ? 6.5 : 5.5;
         if (!cameraFrustum.intersectsSphere(_cullSphere)) continue;
       }
 
-      const sinY = Math.sin(c.yaw);
-      const cosY = Math.cos(c.yaw);
-
-      // NEAR LOD (<= 220m): Full 3D car body, cabin, headlights, taillights & asphalt beam
-      if (!cameraPos || distSq <= nearDistSqMax) {
-        // 1. Lower Chassis
-        _dummy.position.set(c.x, roadY + 0.42, c.z);
-        _dummy.rotation.set(0, c.yaw, 0);
-        _dummy.scale.set(1, 1, c.lengthScale);
-        _dummy.updateMatrix();
-        this.carBodyInst.setMatrixAt(nearIdx, _dummy.matrix);
-        _tmpColor.setHex(c.colorHex);
-        this.carBodyInst.setColorAt(nearIdx, _tmpColor);
-
-        // 2. Greenhouse Cabin (slightly aft of center)
-        _dummy.position.set(c.x - sinY * 0.16, roadY + 0.92, c.z - cosY * 0.16);
-        _dummy.rotation.set(0, c.yaw, 0);
-        _dummy.scale.set(1, 1, c.lengthScale);
-        _dummy.updateMatrix();
-        this.carCabinInst.setMatrixAt(nearIdx, _dummy.matrix);
-
-        // 3. Front Headlights (+Z)
-        const frontDist = 1.82 * c.lengthScale;
-        _dummy.position.set(c.x + sinY * frontDist, roadY + 0.48, c.z + cosY * frontDist);
-        _dummy.rotation.set(0, c.yaw, 0);
-        _dummy.scale.set(1, 1, 1);
-        _dummy.updateMatrix();
-        this.carHeadlightInst.setMatrixAt(nearIdx, _dummy.matrix);
-
-        // 4. Rear Taillights (-Z)
-        const rearDist = 1.82 * c.lengthScale;
-        _dummy.position.set(c.x - sinY * rearDist, roadY + 0.5, c.z - cosY * rearDist);
-        _dummy.rotation.set(0, c.yaw, 0);
-        _dummy.scale.set(1, 1, 1);
-        _dummy.updateMatrix();
-        this.carTaillightInst.setMatrixAt(nearIdx, _dummy.matrix);
-
-        // 5. Forward Headlight Asphalt Glow Pool
-        if (lightsFactor > 0.08) {
-          const beamDist = 5.1 * c.lengthScale;
-          _dummy.position.set(c.x + sinY * beamDist, roadY + 0.07, c.z + cosY * beamDist);
-          _dummy.rotation.set(0, c.yaw, 0);
-          _dummy.scale.set(1, 1, 1);
-          _dummy.updateMatrix();
-          this.carBeamInst.setMatrixAt(nearIdx, _dummy.matrix);
+      // Insertion-sort up to maxRenderedCars (48) closest visible vehicles
+      if (nearCount < maxSlots) {
+        let pos = nearCount;
+        while (pos > 0 && this.nearDistSqs[pos - 1] > distSq) {
+          this.nearDistSqs[pos] = this.nearDistSqs[pos - 1];
+          this.nearIndices[pos] = this.nearIndices[pos - 1];
+          pos--;
         }
-
-        nearIdx++;
-      } else if (showNightDots && cameraPos) {
-        // FAR LOD (> 220m, at dusk/night/storm): Hide 3D mesh, show ONLY 2 crisp twin headlight + 2 twin taillight dots!
-        const dist = Math.sqrt(distSq);
-        const dotSize = THREE.MathUtils.clamp(0.95 + (dist - 220) * 0.0042, 0.95, 2.85);
-        _dotScale.set(dotSize, dotSize, 1);
-
-        // Lateral right axis perpendicular to heading (+Z fwd -> right is cosY, -sinY)
-        const rx = cosY * 0.62;
-        const rz = -sinY * 0.62;
-        const fwdDist = 1.75 * c.lengthScale;
-        const fx = c.x + sinY * fwdDist;
-        const fz = c.z + cosY * fwdDist;
-        const bx = c.x - sinY * fwdDist;
-        const bz = c.z - cosY * fwdDist;
-        const dotY = roadY + 0.72;
-
-        // Compute billboard orientation facing camera once per car
-        _dotPos.set(c.x, dotY, c.z);
-        _dotLookMat.lookAt(cameraPos, _dotPos, _dotUp);
-        _dotQuat.setFromRotationMatrix(_dotLookMat);
-
-        // Left & Right front headlights (2 glowing points)
-        _dotPos.set(fx + rx, dotY, fz + rz);
-        _dotMat.compose(_dotPos, _dotQuat, _dotScale);
-        this.farCarHeadDotInst.setMatrixAt(farDotIdx, _dotMat);
-
-        _dotPos.set(fx - rx, dotY, fz - rz);
-        _dotMat.compose(_dotPos, _dotQuat, _dotScale);
-        this.farCarHeadDotInst.setMatrixAt(farDotIdx + 1, _dotMat);
-
-        // Left & Right rear taillights (2 glowing red points)
-        _dotPos.set(bx + rx, dotY, bz + rz);
-        _dotMat.compose(_dotPos, _dotQuat, _dotScale);
-        this.farCarTailDotInst.setMatrixAt(farDotIdx, _dotMat);
-
-        _dotPos.set(bx - rx, dotY, bz - rz);
-        _dotMat.compose(_dotPos, _dotQuat, _dotScale);
-        this.farCarTailDotInst.setMatrixAt(farDotIdx + 1, _dotMat);
-
-        farDotIdx += 2;
+        this.nearDistSqs[pos] = distSq;
+        this.nearIndices[pos] = i;
+        nearCount++;
+      } else if (distSq < this.nearDistSqs[maxSlots - 1]) {
+        let pos = maxSlots - 1;
+        while (pos > 0 && this.nearDistSqs[pos - 1] > distSq) {
+          this.nearDistSqs[pos] = this.nearDistSqs[pos - 1];
+          this.nearIndices[pos] = this.nearIndices[pos - 1];
+          pos--;
+        }
+        this.nearDistSqs[pos] = distSq;
+        this.nearIndices[pos] = i;
       }
     }
 
-    const hasNear = nearIdx > 0;
-    this.carBodyInst.count = nearIdx;
-    this.carCabinInst.count = nearIdx;
-    this.carHeadlightInst.count = nearIdx;
-    this.carTaillightInst.count = nearIdx;
-    this.carBeamInst.count = lightsFactor > 0.08 ? nearIdx : 0;
+    let truckIdx = 0;
+
+    for (let slot = 0; slot < nearCount; slot++) {
+      const c = this.cars[this.nearIndices[slot]];
+      const roadY = c.y;
+      const sinY = Math.sin(c.yaw);
+      const cosY = Math.cos(c.yaw);
+      const widthScale = c.isTruck ? 1.1 : 1.0;
+
+      // 1. Grounded Chassis + 4 Tires (tire bottoms sit flush at local y = 0.0 -> roadY)
+      _dummy.position.set(c.x, roadY, c.z);
+      _dummy.rotation.set(c.pitch, c.yaw, 0, 'YXZ');
+      _dummy.scale.set(widthScale, c.isTruck ? 1.05 : 1, c.lengthScale);
+      _dummy.updateMatrix();
+      this.carBodyInst.setMatrixAt(slot, _dummy.matrix);
+      _tmpColor.setHex(c.colorHex);
+      this.carBodyInst.setColorAt(slot, _tmpColor);
+
+      // 2. Cabin (forward elevated cab for trucks, mid-aft greenhouse for cars)
+      if (c.isTruck) {
+        const cabFwd = 1.12 * c.lengthScale;
+        _dummy.position.set(c.x + sinY * cabFwd, roadY + 1.07, c.z + cosY * cabFwd);
+        _dummy.rotation.set(c.pitch, c.yaw, 0, 'YXZ');
+        _dummy.scale.set(1.12, 1.36, 0.72);
+        _dummy.updateMatrix();
+        this.carCabinInst.setMatrixAt(slot, _dummy.matrix);
+
+        // Rear box cargo module seated flush on truck bed
+        const cargoAft = 0.64 * c.lengthScale;
+        _dummy.position.set(c.x - sinY * cargoAft, roadY + 1.42, c.z - cosY * cargoAft);
+        _dummy.rotation.set(c.pitch, c.yaw, 0, 'YXZ');
+        _dummy.scale.set(1, 1, c.lengthScale * 0.85);
+        _dummy.updateMatrix();
+        this.truckCargoInst.setMatrixAt(truckIdx, _dummy.matrix);
+        _tmpColor.setHex(c.cargoColorHex);
+        this.truckCargoInst.setColorAt(truckIdx, _tmpColor);
+        truckIdx++;
+      } else {
+        _dummy.position.set(c.x - sinY * 0.16, roadY + 0.96, c.z - cosY * 0.16);
+        _dummy.rotation.set(c.pitch, c.yaw, 0, 'YXZ');
+        _dummy.scale.set(1, 1, c.lengthScale);
+        _dummy.updateMatrix();
+        this.carCabinInst.setMatrixAt(slot, _dummy.matrix);
+      }
+
+      // 3. Front Headlights (+Z) — strictly bound to same car transform
+      const frontDist = 1.8 * c.lengthScale;
+      _dummy.position.set(c.x + sinY * frontDist, roadY + 0.5, c.z + cosY * frontDist);
+      _dummy.rotation.set(c.pitch, c.yaw, 0, 'YXZ');
+      _dummy.scale.set(widthScale, 1, 1);
+      _dummy.updateMatrix();
+      this.carHeadlightInst.setMatrixAt(slot, _dummy.matrix);
+
+      // 4. Rear Taillights (-Z) — strictly bound to same car transform
+      const rearDist = 1.8 * c.lengthScale;
+      _dummy.position.set(c.x - sinY * rearDist, roadY + 0.52, c.z - cosY * rearDist);
+      _dummy.rotation.set(c.pitch, c.yaw, 0, 'YXZ');
+      _dummy.scale.set(widthScale, 1, 1);
+      _dummy.updateMatrix();
+      this.carTaillightInst.setMatrixAt(slot, _dummy.matrix);
+
+      // 5. Forward Headlight Asphalt Glow Pool — strictly bound to same car transform
+      if (showBeams) {
+        const beamDist = 5.1 * c.lengthScale;
+        _dummy.position.set(c.x + sinY * beamDist, roadY + 0.06, c.z + cosY * beamDist);
+        _dummy.rotation.set(c.pitch, c.yaw, 0, 'YXZ');
+        _dummy.scale.set(widthScale, 1, 1);
+        _dummy.updateMatrix();
+        this.carBeamInst.setMatrixAt(slot, _dummy.matrix);
+      } else {
+        this.carBeamInst.setMatrixAt(slot, _zeroScaleMat);
+      }
+    }
+
+    // Zero-scale all trailing unused slots so zero orphaned headlights or bodies can ever linger
+    for (let slot = nearCount; slot < maxSlots; slot++) {
+      this.carBodyInst.setMatrixAt(slot, _zeroScaleMat);
+      this.carCabinInst.setMatrixAt(slot, _zeroScaleMat);
+      this.carHeadlightInst.setMatrixAt(slot, _zeroScaleMat);
+      this.carTaillightInst.setMatrixAt(slot, _zeroScaleMat);
+      this.carBeamInst.setMatrixAt(slot, _zeroScaleMat);
+    }
+    for (let slot = truckIdx; slot < maxSlots; slot++) {
+      this.truckCargoInst.setMatrixAt(slot, _zeroScaleMat);
+    }
+
+    const hasNear = nearCount > 0;
+    this.carBodyInst.count = nearCount;
+    this.carCabinInst.count = nearCount;
+    this.carHeadlightInst.count = nearCount;
+    this.carTaillightInst.count = nearCount;
+    this.carBeamInst.count = hasNear && showBeams ? nearCount : 0;
 
     this.carBodyInst.visible = hasNear;
     this.carCabinInst.visible = hasNear;
     this.carHeadlightInst.visible = hasNear;
     this.carTaillightInst.visible = hasNear;
-    this.carBeamInst.visible = hasNear && lightsFactor > 0.08;
+    this.carBeamInst.visible = hasNear && showBeams;
 
-    if (hasNear) {
-      this.carBodyInst.instanceMatrix.needsUpdate = true;
-      if (this.carBodyInst.instanceColor) this.carBodyInst.instanceColor.needsUpdate = true;
-      this.carCabinInst.instanceMatrix.needsUpdate = true;
-      this.carHeadlightInst.instanceMatrix.needsUpdate = true;
-      this.carTaillightInst.instanceMatrix.needsUpdate = true;
-      if (lightsFactor > 0.08) this.carBeamInst.instanceMatrix.needsUpdate = true;
-    }
+    this.truckCargoInst.count = truckIdx;
+    this.truckCargoInst.visible = truckIdx > 0;
 
-    const hasFarDots = showNightDots && farDotIdx > 0;
-    this.farCarHeadDotInst.count = farDotIdx;
-    this.farCarTailDotInst.count = farDotIdx;
-    this.farCarHeadDotInst.visible = hasFarDots;
-    this.farCarTailDotInst.visible = hasFarDots;
-    if (hasFarDots) {
-      this.farCarHeadDotInst.instanceMatrix.needsUpdate = true;
-      this.farCarTailDotInst.instanceMatrix.needsUpdate = true;
+    this.carBodyInst.instanceMatrix.needsUpdate = true;
+    if (hasNear && this.carBodyInst.instanceColor) this.carBodyInst.instanceColor.needsUpdate = true;
+    this.carCabinInst.instanceMatrix.needsUpdate = true;
+    this.carHeadlightInst.instanceMatrix.needsUpdate = true;
+    this.carTaillightInst.instanceMatrix.needsUpdate = true;
+    this.carBeamInst.instanceMatrix.needsUpdate = true;
+    this.truckCargoInst.instanceMatrix.needsUpdate = true;
+    if (truckIdx > 0 && this.truckCargoInst.instanceColor) {
+      this.truckCargoInst.instanceColor.needsUpdate = true;
     }
   }
 
@@ -996,89 +1371,251 @@ export class LivingWorldSystem {
       1
     );
 
-    // 1. Update Car Headlights, Taillights, Asphalt Pools & Far Night Light Dots
+    // 1. Update Car Headlights, Taillights & Asphalt Glow Pools
     this.carHeadlightMat.emissiveIntensity = 0.12 + lightsFactor * 4.6;
     this.carTaillightMat.emissiveIntensity = 0.1 + lightsFactor * 4.0;
     this.carBeamMat.opacity = lightsFactor * (weather === 'STORM' ? 0.28 : 0.24);
-    this.farCarHeadDotMat.opacity = lightsFactor * 0.92;
-    this.farCarTailDotMat.opacity = lightsFactor * 0.86;
 
-    // 2. O CONE: Check if the entire city district is inside camera frustum & within max traffic range
-    const cityInView =
-      !cameraFrustum ||
-      (cameraFrustum.intersectsSphere(this.urbanCullSphere) &&
-        (!cameraPos ||
-          cameraPos.distanceTo(this.urbanCullSphere.center) - this.urbanCullSphere.radius < 820));
+    // 2. Advance City & Inter-Biome Highway Vehicles strictly along asphalt lanes & clean turns
+    const yawBlend = 1 - Math.exp(-12.0 * dt);
+    const pitchBlend = 1 - Math.exp(-14.0 * dt);
 
-    if (cityInView) {
-      // Advance Ambient City Cars along the validated road grid (zero-GC neighbor selection)
-      const posBlend = 1 - Math.exp(-8.0 * dt);
-      const yawBlend = 1 - Math.exp(-7.5 * dt);
-      for (let i = 0; i < this.cars.length; i++) {
-        const c = this.cars[i];
-        const fromNode = AMBIENT_ROAD_NODES[c.fromNode];
-        const toNode = AMBIENT_ROAD_NODES[c.toNode];
-        const segLen = Math.max(1, Math.hypot(toNode.x - fromNode.x, toNode.z - fromNode.z));
+    for (let i = 0; i < this.cars.length; i++) {
+      const c = this.cars[i];
 
-        c.progress += (c.speed * dt) / segLen;
-        if (c.progress >= 1) {
-          c.progress -= 1;
-          const arrivedId = c.toNode;
-          const arrivedNode = AMBIENT_ROAD_NODES[arrivedId];
-          const neighbors = arrivedNode.neighbors;
-          let validCount = 0;
-          for (let n = 0; n < neighbors.length; n++) {
-            if (neighbors[n] !== c.fromNode) validCount++;
+      if (c.kind === 'city') {
+        if (c.cityPhase === 'straight') {
+          c.distAlong += c.speed * dt;
+          if (c.distAlong >= c.segEndS) {
+            const overshoot = c.distAlong - c.segEndS;
+            this.beginCityTurn(c, Math.random);
+            c.turnU = Math.min(0.95, overshoot / c.turnLen);
+          } else {
+            const fromNode = AMBIENT_ROAD_NODES[c.fromNode];
+            const toNode = AMBIENT_ROAD_NODES[c.toNode];
+            const dirX = (toNode.x - fromNode.x) / c.segTotalLen;
+            const dirZ = (toNode.z - fromNode.z) / c.segTotalLen;
+            const rightX = -dirZ;
+            const rightZ = dirX;
+
+            c.x = fromNode.x + dirX * c.distAlong + rightX * c.laneOffset;
+            c.y = URBAN_ROAD_SURFACE_Y;
+            c.z = fromNode.z + dirZ * c.distAlong + rightZ * c.laneOffset;
+            c.yaw = Math.atan2(dirX, dirZ);
+            c.pitch = 0;
           }
-          let nextId = neighbors[0];
-          if (validCount > 0) {
-            let pick = Math.floor(Math.random() * validCount);
-            for (let n = 0; n < neighbors.length; n++) {
-              if (neighbors[n] !== c.fromNode) {
-                if (pick === 0) {
-                  nextId = neighbors[n];
+        }
+
+        if (c.cityPhase === 'turn') {
+          c.turnU += (c.speed * dt) / c.turnLen;
+          if (c.turnU >= 1) {
+            const leftoverDist = (c.turnU - 1) * c.turnLen;
+            c.fromNode = c.toNode;
+            c.toNode = c.nextNode;
+            c.laneSlot = c.nextLaneSlot;
+            const newFrom = AMBIENT_ROAD_NODES[c.fromNode];
+            const newTo = AMBIENT_ROAD_NODES[c.toNode];
+            const dx = newTo.x - newFrom.x;
+            const dz = newTo.z - newFrom.z;
+            const totalLen = Math.max(1, Math.hypot(dx, dz));
+            const dirX = dx / totalLen;
+            const dirZ = dz / totalLen;
+            const rightX = -dirZ;
+            const rightZ = dirX;
+
+            c.laneOffset = this.getCityLaneOffset(newFrom, newTo, c.laneSlot);
+            c.segTotalLen = totalLen;
+            c.segStartS = this.getNodeExitTrim(newFrom, dirX, dirZ);
+            c.segEndS = Math.max(
+              c.segStartS + 10,
+              totalLen - this.getNodeExitTrim(newTo, dirX, dirZ)
+            );
+            c.distAlong = Math.min(c.segEndS - 0.5, c.segStartS + leftoverDist);
+            c.cityPhase = 'straight';
+
+            c.x = newFrom.x + dirX * c.distAlong + rightX * c.laneOffset;
+            c.y = URBAN_ROAD_SURFACE_Y;
+            c.z = newFrom.z + dirZ * c.distAlong + rightZ * c.laneOffset;
+            c.yaw = Math.atan2(dirX, dirZ);
+            c.pitch = 0;
+          } else {
+            const u = c.turnU;
+            if (c.turnIsRoundabout) {
+              const p = this.evalCityRoundaboutPoint(c, u);
+              const uNext = Math.min(1, u + 0.02);
+              const uPrev = Math.max(0, u - 0.02);
+              const pNext = this.evalCityRoundaboutPoint(c, uNext);
+              const pPrev = this.evalCityRoundaboutPoint(c, uPrev);
+              c.x = p.x;
+              c.y = URBAN_ROUNDABOUT_SURFACE_Y;
+              c.z = p.z;
+              c.yaw = Math.atan2(pNext.x - pPrev.x, pNext.z - pPrev.z);
+              c.pitch = 0;
+            } else if (c.turnIsStraight) {
+              c.x = THREE.MathUtils.lerp(c.p0x, c.p2x, u);
+              c.y = URBAN_INTERSECTION_SURFACE_Y;
+              c.z = THREE.MathUtils.lerp(c.p0z, c.p2z, u);
+              c.yaw = Math.atan2(c.p2x - c.p0x, c.p2z - c.p0z);
+              c.pitch = 0;
+            } else {
+              // Exact quadratic Bezier arc strictly inside the paved intersection pad
+              const omt = 1 - u;
+              c.x = omt * omt * c.p0x + 2 * omt * u * c.p1x + u * u * c.p2x;
+              c.y = URBAN_INTERSECTION_SURFACE_Y;
+              c.z = omt * omt * c.p0z + 2 * omt * u * c.p1z + u * u * c.p2z;
+              const tx = 2 * omt * (c.p1x - c.p0x) + 2 * u * (c.p2x - c.p1x);
+              const tz = 2 * omt * (c.p1z - c.p0z) + 2 * u * (c.p2z - c.p1z);
+              c.yaw = Math.atan2(tx, tz);
+              c.pitch = 0;
+            }
+          }
+        }
+      } else {
+        // Inter-Biome Highway Vehicle (strictly lane-locked with clean asphalt U-turns & roundabout loops)
+        const hw = PRECOMPUTED_HIGHWAYS[c.hwIdx];
+        const pts = hw.pts;
+        const maxSeg = Math.max(0, pts.length - 2);
+
+        if (c.hwPhase === 'drive') {
+          const segLen = pts[c.segIdx].segLen;
+          c.progress += (c.speed * dt) / segLen;
+
+          if (c.dir === 1 && c.segIdx === maxSeg) {
+            // Stop slightly before end cap to execute a clean 180° asphalt U-turn on the roadway
+            const endStopT = Math.max(0.25, (segLen - 4.5) / segLen);
+            if (c.progress >= endStopT) {
+              const pLast = pts[pts.length - 1];
+              const pPrev = pts[pts.length - 2];
+              const dx = pLast.x - pPrev.x;
+              const dz = pLast.z - pPrev.z;
+              const lastLen = Math.max(1, Math.hypot(dx, dz));
+              const dirX = dx / lastLen;
+              const dirZ = dz / lastLen;
+              c.uturnCx = pLast.x - dirX * 4.5;
+              c.uturnCz = pLast.z - dirZ * 4.5;
+              c.uturnY = THREE.MathUtils.lerp(pPrev.y, pLast.y, endStopT);
+              c.uturnR = c.laneOffset;
+              // Right-hand side normal of outbound direction -> angle around U-turn center
+              c.turnAngleStart = Math.atan2(dirX, -dirZ);
+              c.turnLen = Math.PI * c.uturnR;
+              c.turnU = ((c.progress - endStopT) * segLen) / c.turnLen;
+              c.hwPhase = 'end_uturn';
+            }
+          } else {
+            while (c.progress >= 1 && c.hwPhase === 'drive') {
+              c.progress -= 1;
+              if (c.dir === 1) {
+                if (c.segIdx < maxSeg) {
+                  c.segIdx++;
+                }
+              } else {
+                if (c.segIdx > 0) {
+                  c.segIdx--;
+                } else {
+                  // Arrived back at highway's Roundabout entrance: loop counter-clockwise on roundabout asphalt!
+                  const p0 = pts[0];
+                  const p0InX = p0.x - p0.nx * c.laneOffset;
+                  const p0InZ = p0.z - p0.nz * c.laneOffset;
+                  const p0OutX = p0.x + p0.nx * c.laneOffset;
+                  const p0OutZ = p0.z + p0.nz * c.laneOffset;
+
+                  c.rbX = hw.rbX;
+                  c.rbZ = hw.rbZ;
+                  c.rbR0 = Math.hypot(p0InX - hw.rbX, p0InZ - hw.rbZ);
+                  c.rbR2 = Math.hypot(p0OutX - hw.rbX, p0OutZ - hw.rbZ);
+                  c.rbRMid = (hw.rbInnerR + hw.rbOuterR) * 0.5;
+                  c.uturnY = p0.y;
+                  c.rbTheta0 = Math.atan2(p0InZ - hw.rbZ, p0InX - hw.rbX);
+                  const theta2 = Math.atan2(p0OutZ - hw.rbZ, p0OutX - hw.rbX);
+                  let dTheta = theta2 - c.rbTheta0;
+                  while (dTheta >= 0) dTheta -= Math.PI * 2;
+                  if (dTheta > -0.35) dTheta -= Math.PI * 2;
+                  c.rbDTheta = dTheta;
+                  c.turnLen = Math.max(24, Math.abs(dTheta) * c.rbRMid);
+                  c.turnU = (c.progress * pts[0].segLen) / c.turnLen;
+                  c.hwPhase = 'rb_loop';
                   break;
                 }
-                pick--;
               }
             }
           }
-          c.fromNode = arrivedId;
-          c.toNode = nextId;
+
+          if (c.hwPhase === 'drive') {
+            const sample = this.evalHighwaySample(
+              c.hwIdx,
+              c.segIdx,
+              c.dir,
+              c.progress,
+              c.laneOffset
+            );
+            c.x = sample.x;
+            c.y = sample.y;
+            c.z = sample.z;
+            c.yaw += shortestAngleDiff(c.yaw, sample.yaw) * yawBlend;
+            c.pitch += (sample.pitch - c.pitch) * pitchBlend;
+          }
         }
 
-        const curFrom = AMBIENT_ROAD_NODES[c.fromNode];
-        const curTo = AMBIENT_ROAD_NODES[c.toNode];
-        const dx = curTo.x - curFrom.x;
-        const dz = curTo.z - curFrom.z;
-        const len = Math.max(1, Math.hypot(dx, dz));
-        const dirX = dx / len;
-        const dirZ = dz / len;
-        const rightX = -dirZ;
-        const rightZ = dirX;
-
-        const targetX = THREE.MathUtils.lerp(curFrom.x, curTo.x, c.progress) + rightX * c.laneOffset;
-        const targetZ = THREE.MathUtils.lerp(curFrom.z, curTo.z, c.progress) + rightZ * c.laneOffset;
-
-        c.x += (targetX - c.x) * posBlend;
-        c.z += (targetZ - c.z) * posBlend;
-
-        const desiredYaw = Math.atan2(dirX, dirZ);
-        const yawDiff = shortestAngleDiff(c.yaw, desiredYaw);
-        c.yaw += yawDiff * yawBlend;
+        if (c.hwPhase === 'end_uturn') {
+          c.turnU += (c.speed * dt) / c.turnLen;
+          if (c.turnU >= 1) {
+            const leftover = (c.turnU - 1) * c.turnLen;
+            c.hwPhase = 'drive';
+            c.dir = -1;
+            c.segIdx = maxSeg;
+            const segLen = pts[maxSeg].segLen;
+            const endStopT = Math.max(0.25, (segLen - 4.5) / segLen);
+            c.progress = Math.min(0.95, 1 - endStopT + leftover / segLen);
+            const sample = this.evalHighwaySample(c.hwIdx, c.segIdx, c.dir, c.progress, c.laneOffset);
+            c.x = sample.x;
+            c.y = sample.y;
+            c.z = sample.z;
+            c.yaw = sample.yaw;
+            c.pitch = sample.pitch;
+          } else {
+            // Sweeps counter-clockwise 180° inside the highway pavement (max offset <= laneOffset = 3.6m << 8m)
+            const a = c.turnAngleStart - c.turnU * Math.PI;
+            c.x = c.uturnCx + Math.cos(a) * c.uturnR;
+            c.y = c.uturnY;
+            c.z = c.uturnCz + Math.sin(a) * c.uturnR;
+            c.yaw = Math.atan2(Math.sin(a), -Math.cos(a));
+            c.pitch = 0;
+          }
+        } else if (c.hwPhase === 'rb_loop') {
+          c.turnU += (c.speed * dt) / c.turnLen;
+          if (c.turnU >= 1) {
+            const leftover = (c.turnU - 1) * c.turnLen;
+            c.hwPhase = 'drive';
+            c.dir = 1;
+            c.segIdx = 0;
+            c.progress = Math.min(0.9, leftover / pts[0].segLen);
+            const sample = this.evalHighwaySample(c.hwIdx, c.segIdx, c.dir, c.progress, c.laneOffset);
+            c.x = sample.x;
+            c.y = sample.y;
+            c.z = sample.z;
+            c.yaw = sample.yaw;
+            c.pitch = sample.pitch;
+          } else {
+            const u = c.turnU;
+            const p = this.evalCityRoundaboutPoint(c, u);
+            const pNext = this.evalCityRoundaboutPoint(c, Math.min(1, u + 0.015));
+            const pPrev = this.evalCityRoundaboutPoint(c, Math.max(0, u - 0.015));
+            c.x = p.x;
+            c.y = THREE.MathUtils.lerp(c.uturnY, URBAN_ROUNDABOUT_SURFACE_Y, Math.sin(Math.PI * u));
+            c.z = p.z;
+            c.yaw = Math.atan2(pNext.x - pPrev.x, pNext.z - pPrev.z);
+            c.pitch = 0;
+          }
+        }
       }
 
-      this.syncCarInstances(lightsFactor, cameraPos, cameraFrustum);
-    } else {
-      // City is behind the camera or too far: pause all car visual uploads & hide meshes
-      this.carBodyInst.visible = false;
-      this.carCabinInst.visible = false;
-      this.carHeadlightInst.visible = false;
-      this.carTaillightInst.visible = false;
-      this.carBeamInst.visible = false;
-      this.farCarHeadDotInst.visible = false;
-      this.farCarTailDotInst.visible = false;
+      // Safety verification before syncing matrices: if vehicle is outside valid black asphalt, teleport to valid city avenue
+      if (!isPointOnValidPavedRoad(c.x, c.z, 0.25)) {
+        this.teleportCarToValidAvenue(c, i + Math.floor(elapsed * 7));
+      }
     }
+
+    this.syncCarInstances(lightsFactor, cameraPos, cameraFrustum);
 
     // 3. Advance Offshore Ships/Boats (batched InstancedMesh + 1 merged Cargo Mesh)
     if (!this.shipsKinematicsSteppedThisFrame) {

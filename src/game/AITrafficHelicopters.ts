@@ -79,8 +79,8 @@ export class AITrafficHelicopters {
         callsign: 'EXEC-01',
         variant: 'executive_blue',
         accentColor: '#38bdf8',
-        speedMin: 46,
-        speedMax: 68,
+        speedMin: 58,
+        speedMax: 86,
         strobeOffset: 0.0,
       },
       {
@@ -88,8 +88,8 @@ export class AITrafficHelicopters {
         callsign: 'NEWS-02',
         variant: 'press_yellow',
         accentColor: '#fde047',
-        speedMin: 40,
-        speedMax: 58,
+        speedMin: 52,
+        speedMax: 74,
         strobeOffset: 0.58,
       },
     ];
@@ -184,9 +184,9 @@ export class AITrafficHelicopters {
   }
 
   private rollCruiseAltitude(originPad: HelipadData | null, destPad: HelipadData): number {
-    // Always safely above 198m pointed spire skyscrapers, 138m Pine Peak, and Summit Radar Station
-    const baseClearance = Math.max(210, originPad ? originPad.y + 24 : 0, destPad.y + 24);
-    return baseClearance + 14 + Math.random() * 44;
+    // Always safely above 342m Alpine Cordillera peaks, tall skyscrapers, and Summit Radar Station
+    const baseClearance = Math.max(365, originPad ? originPad.y + 28 : 0, destPad.y + 28);
+    return baseClearance + 16 + Math.random() * 52;
   }
 
   private pickNextDestination(

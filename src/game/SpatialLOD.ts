@@ -3,7 +3,7 @@ import type { GraphicsQuality, WeatherMode } from './types';
 
 export interface FoliageChunk {
   sphere: THREE.Sphere;
-  group: THREE.Group;
+  group: THREE.Object3D;
   isVisible: boolean;
 }
 
@@ -52,7 +52,7 @@ export class SpatialLODManager {
   private foliageChunks: FoliageChunk[] = [];
   private detailLayers: SpatialDetailLayer[] = [];
 
-  public addFoliageChunk(sphere: THREE.Sphere, group: THREE.Group): void {
+  public addFoliageChunk(sphere: THREE.Sphere, group: THREE.Object3D): void {
     group.frustumCulled = true;
     this.foliageChunks.push({
       sphere,
@@ -118,7 +118,7 @@ export class SpatialLODManager {
       } else {
         const baseDist =
           quality === 'low' ? layer.maxDistLow : layer.maxDistHigh * qualityMult;
-        const maxDist = Math.max(450, baseDist * weatherDistMult);
+        const maxDist = Math.max(250, baseDist * weatherDistMult);
         const edgeDist = Math.max(
           0,
           cameraPos.distanceTo(layer.sphere.center) - layer.sphere.radius * 0.65

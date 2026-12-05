@@ -45,7 +45,7 @@ export function Minimap({ staticData, telemetry, onOpenFullMap }: MinimapProps) 
     const cx = size / 2;
     const cy = size / 2;
     const radius = size / 2 - 4;
-    const scale = radius / 1850;
+    const scale = radius / 4600;
 
     // 1. Clip to circular radar aperture
     ctx.save();
@@ -220,6 +220,26 @@ export function Minimap({ staticData, telemetry, onOpenFullMap }: MinimapProps) 
       for (const b of staticData.cityBlocks) {
         ctx.fillRect(b.x - b.w / 2, b.z - b.d / 2, b.w, b.d);
       }
+
+      // 4B. Inter-Biome Paved Highway Network
+      if (staticData.highways && staticData.highways.length > 0) {
+        ctx.lineCap = 'round';
+        ctx.lineJoin = 'round';
+        for (const hw of staticData.highways) {
+          if (hw.points.length < 2) continue;
+          ctx.beginPath();
+          hw.points.forEach((pt, idx) => {
+            if (idx === 0) ctx.moveTo(pt.x, pt.z);
+            else ctx.lineTo(pt.x, pt.z);
+          });
+          ctx.strokeStyle = '#1e293b';
+          ctx.lineWidth = Math.max(58, hw.width * 2.8);
+          ctx.stroke();
+          ctx.strokeStyle = 'rgba(250, 204, 21, 0.72)';
+          ctx.lineWidth = 14;
+          ctx.stroke();
+        }
+      }
       ctx.restore();
 
       // Varied Coastline Edge Strokes (sand ONLY at Costa do Sol; gray seawall / rocky cliffs elsewhere)
@@ -270,11 +290,11 @@ export function Minimap({ staticData, telemetry, onOpenFullMap }: MinimapProps) 
       ctx.translate(rig.x, rig.z);
       ctx.fillStyle = '#334155';
       ctx.strokeStyle = '#fb923c';
-      ctx.lineWidth = 12;
-      ctx.fillRect(-58, -46, 116, 92);
-      ctx.strokeRect(-58, -46, 116, 92);
+      ctx.lineWidth = 26;
+      ctx.fillRect(-130, -104, 260, 208);
+      ctx.strokeRect(-130, -104, 260, 208);
       ctx.beginPath();
-      ctx.arc(24, -14, 18, 0, Math.PI * 2);
+      ctx.arc(54, -30, 40, 0, Math.PI * 2);
       ctx.fillStyle = '#f97316';
       ctx.fill();
       ctx.restore();
@@ -288,16 +308,16 @@ export function Minimap({ staticData, telemetry, onOpenFullMap }: MinimapProps) 
 
       if (isTarget) {
         ctx.beginPath();
-        ctx.arc(pad.x, pad.z, 76, 0, Math.PI * 2);
+        ctx.arc(pad.x, pad.z, 175, 0, Math.PI * 2);
         ctx.fillStyle = 'rgba(52, 211, 153, 0.34)';
         ctx.fill();
-        ctx.lineWidth = 13;
+        ctx.lineWidth = 28;
         ctx.strokeStyle = '#34d399';
         ctx.stroke();
       }
 
       ctx.beginPath();
-      ctx.arc(pad.x, pad.z, pad.isBase ? 44 : 35, 0, Math.PI * 2);
+      ctx.arc(pad.x, pad.z, pad.isBase ? 105 : 82, 0, Math.PI * 2);
       ctx.fillStyle =
         pad.biome === 'oilrig'
           ? '#163b36'
@@ -313,7 +333,7 @@ export function Minimap({ staticData, telemetry, onOpenFullMap }: MinimapProps) 
                     ? '#1e293b'
                     : '#273242';
       ctx.fill();
-      ctx.lineWidth = 10;
+      ctx.lineWidth = 22;
       ctx.strokeStyle = isTarget
         ? '#34d399'
         : pad.biome === 'oilrig'
@@ -333,10 +353,10 @@ export function Minimap({ staticData, telemetry, onOpenFullMap }: MinimapProps) 
       ctx.translate(pad.x, pad.z);
       ctx.rotate(-telemetry.yawRad);
       ctx.fillStyle = isTarget ? '#34d399' : pad.biome === 'snow' ? '#e0f2fe' : '#fde047';
-      ctx.font = 'bold 40px "JetBrains Mono", monospace';
+      ctx.font = 'bold 92px "JetBrains Mono", monospace';
       ctx.textAlign = 'center';
       ctx.textBaseline = 'middle';
-      ctx.fillText('H', 0, 3);
+      ctx.fillText('H', 0, 6);
       ctx.restore();
     }
 
@@ -345,10 +365,10 @@ export function Minimap({ staticData, telemetry, onOpenFullMap }: MinimapProps) 
     if (activeFire) {
       const blink = blinkPhase;
       ctx.beginPath();
-      ctx.arc(activeFire.x, activeFire.z, blink ? 52 : 34, 0, Math.PI * 2);
+      ctx.arc(activeFire.x, activeFire.z, blink ? 120 : 80, 0, Math.PI * 2);
       ctx.fillStyle = blink ? 'rgba(239, 68, 68, 0.45)' : 'rgba(249, 115, 22, 0.25)';
       ctx.fill();
-      ctx.lineWidth = 9;
+      ctx.lineWidth = 20;
       ctx.strokeStyle = blink ? '#ef4444' : '#fb923c';
       ctx.stroke();
 
@@ -358,10 +378,10 @@ export function Minimap({ staticData, telemetry, onOpenFullMap }: MinimapProps) 
       ctx.rotate(-telemetry.yawRad);
       ctx.fillStyle = blink ? '#ef4444' : '#facc15';
       ctx.beginPath();
-      ctx.moveTo(0, -24);
-      ctx.lineTo(17, 7);
-      ctx.lineTo(0, 20);
-      ctx.lineTo(-17, 7);
+      ctx.moveTo(0, -56);
+      ctx.lineTo(40, 16);
+      ctx.lineTo(0, 46);
+      ctx.lineTo(-40, 16);
       ctx.closePath();
       ctx.fill();
       ctx.restore();
@@ -372,15 +392,15 @@ export function Minimap({ staticData, telemetry, onOpenFullMap }: MinimapProps) 
     if (activePursuit) {
       const blueOn = blinkPhase;
       ctx.beginPath();
-      ctx.arc(activePursuit.x, activePursuit.z, blueOn ? 48 : 38, 0, Math.PI * 2);
+      ctx.arc(activePursuit.x, activePursuit.z, blueOn ? 112 : 88, 0, Math.PI * 2);
       ctx.fillStyle = blueOn ? 'rgba(59, 130, 246, 0.42)' : 'rgba(239, 68, 68, 0.42)';
       ctx.fill();
-      ctx.lineWidth = 9;
+      ctx.lineWidth = 20;
       ctx.strokeStyle = blueOn ? '#3b82f6' : '#ef4444';
       ctx.stroke();
 
       ctx.beginPath();
-      ctx.arc(activePursuit.x, activePursuit.z, 18, 0, Math.PI * 2);
+      ctx.arc(activePursuit.x, activePursuit.z, 42, 0, Math.PI * 2);
       ctx.fillStyle = blueOn ? '#ef4444' : '#60a5fa';
       ctx.fill();
     }
@@ -398,10 +418,10 @@ export function Minimap({ staticData, telemetry, onOpenFullMap }: MinimapProps) 
             ? 'rgba(251, 146, 60, 0.45)'
             : 'rgba(251, 146, 60, 0.2)';
       ctx.beginPath();
-      ctx.arc(activeWinch.x, activeWinch.z, blinkPhase ? 50 : 34, 0, Math.PI * 2);
+      ctx.arc(activeWinch.x, activeWinch.z, blinkPhase ? 116 : 80, 0, Math.PI * 2);
       ctx.fillStyle = flareFill;
       ctx.fill();
-      ctx.lineWidth = 9;
+      ctx.lineWidth = 20;
       ctx.strokeStyle = flareColor;
       ctx.stroke();
 
@@ -409,8 +429,8 @@ export function Minimap({ staticData, telemetry, onOpenFullMap }: MinimapProps) 
       ctx.translate(activeWinch.x, activeWinch.z);
       ctx.rotate(-telemetry.yawRad);
       ctx.fillStyle = '#ffffff';
-      ctx.fillRect(-17, -6, 34, 12);
-      ctx.fillRect(-6, -17, 12, 34);
+      ctx.fillRect(-40, -14, 80, 28);
+      ctx.fillRect(-14, -40, 28, 80);
       ctx.restore();
     }
 
@@ -421,7 +441,7 @@ export function Minimap({ staticData, telemetry, onOpenFullMap }: MinimapProps) 
       const tx = isCarrying ? activeCargo.dropX : activeCargo.cargoX;
       const tz = isCarrying ? activeCargo.dropZ : activeCargo.cargoZ;
       ctx.beginPath();
-      ctx.arc(tx, tz, blinkPhase ? 50 : 34, 0, Math.PI * 2);
+      ctx.arc(tx, tz, blinkPhase ? 116 : 80, 0, Math.PI * 2);
       ctx.fillStyle = isCarrying
         ? blinkPhase
           ? 'rgba(52, 211, 153, 0.42)'
@@ -430,7 +450,7 @@ export function Minimap({ staticData, telemetry, onOpenFullMap }: MinimapProps) 
           ? 'rgba(250, 204, 21, 0.45)'
           : 'rgba(245, 158, 11, 0.22)';
       ctx.fill();
-      ctx.lineWidth = 9;
+      ctx.lineWidth = 20;
       ctx.strokeStyle = isCarrying ? '#34d399' : '#facc15';
       ctx.stroke();
 
@@ -438,10 +458,10 @@ export function Minimap({ staticData, telemetry, onOpenFullMap }: MinimapProps) 
       ctx.translate(tx, tz);
       ctx.rotate(-telemetry.yawRad);
       ctx.fillStyle = isCarrying ? '#34d399' : '#facc15';
-      ctx.fillRect(-15, -15, 30, 30);
+      ctx.fillRect(-35, -35, 70, 70);
       ctx.strokeStyle = '#0f172a';
-      ctx.lineWidth = 5;
-      ctx.strokeRect(-15, -15, 30, 30);
+      ctx.lineWidth = 11;
+      ctx.strokeRect(-35, -35, 70, 70);
       ctx.restore();
     }
 
@@ -452,12 +472,12 @@ export function Minimap({ staticData, telemetry, onOpenFullMap }: MinimapProps) 
       ctx.rotate(-ai.yawRad);
       ctx.fillStyle = ai.state === 'PARKED' ? '#94e2f8' : '#22d3ee';
       ctx.strokeStyle = '#ffffff';
-      ctx.lineWidth = 5.5;
+      ctx.lineWidth = 12;
       ctx.beginPath();
-      ctx.moveTo(0, -28);
-      ctx.lineTo(19, 19);
-      ctx.lineTo(0, 9.5);
-      ctx.lineTo(-19, 19);
+      ctx.moveTo(0, -64);
+      ctx.lineTo(44, 44);
+      ctx.lineTo(0, 22);
+      ctx.lineTo(-44, 44);
       ctx.closePath();
       ctx.fill();
       ctx.stroke();

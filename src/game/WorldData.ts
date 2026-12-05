@@ -3,172 +3,248 @@ import type { BuildingCollider, BuildingSpec, HelipadData, MinimapStaticData } f
 export type CoastBiome = 'port' | 'snow' | 'forest' | 'beach' | 'desert';
 
 export const OCEAN_LEVEL = 0;
-export const ISLAND_MAX_RADIUS = 2600;
-// Navigable airspace radius covering all 3 far offshore Oil Rigs (farthest: Alpha at ~3,436m) + >750m open sea loop margin
-export const WORLD_FLIGHT_RADIUS = 4200;
-export const WORLD_BOUNDARY_WARN_RADIUS = 3980;
+export const ISLAND_MAX_RADIUS = 7200;
+// Unlimited flight (no invisible radial barriers — kept at 100 km for compatibility)
+export const WORLD_FLIGHT_RADIUS = 100000;
+export const WORLD_BOUNDARY_WARN_RADIUS = 99000;
 
-// === BIOME 1: 2x EXPANDED URBAN CENTER, PORT ZONE & STADIUM PARK (Center / West) ===
-export const URBAN_BOUNDS = {
-  minX: -790,
-  maxX: 430,
-  minZ: -440,
-  maxZ: 510,
-};
-
-// Grand Urban Park (West half: ornamental lake & trees; East half: Arena Central Stadium)
-export const PARK_RECT = {
-  minX: -140,
-  maxX: 140,
-  minZ: -75,
-  maxZ: 115,
-};
-
-export const STADIUM_POS = {
-  x: 68,
-  z: 20,
-  rx: 52,
-  rz: 64,
-};
-
-export const PARK_POND_POS = {
-  x: -66,
-  z: 20,
-  rx: 38,
-  rz: 48,
-};
-
-// Shared 9x8 flat urban avenue grid (used by WorldBuilder, LivingWorldSystem, SpecialMissionsSystem, TacticalMapModal)
-export const URBAN_NS_AXES = [-720, -610, -500, -390, -280, -160, 160, 270, 380] as const;
-export const URBAN_EW_AXES = [-380, -280, -180, -90, 130, 230, 330, 440] as const;
-
-export interface UrbanRoadNode {
-  x: number;
-  z: number;
-  neighbors: number[];
+// ---------------------------------------------------------------------------
+// Deterministic Zero-Allocation 2D Value Noise, FBM & Ridged FBM
+// ---------------------------------------------------------------------------
+function hash2(ix: number, iz: number): number {
+  const n = Math.sin(ix * 127.1 + iz * 311.7) * 43758.5453123;
+  return n - Math.floor(n);
 }
 
-export const URBAN_ROAD_NODES: UrbanRoadNode[] = (() => {
-  const nodes: UrbanRoadNode[] = [];
-  const cols = URBAN_NS_AXES.length;
-  const rows = URBAN_EW_AXES.length;
-  for (let r = 0; r < rows; r++) {
-    for (let c = 0; c < cols; c++) {
-      const neighbors: number[] = [];
-      if (c > 0) neighbors.push(r * cols + (c - 1));
-      if (c < cols - 1) neighbors.push(r * cols + (c + 1));
-      if (r > 0) neighbors.push((r - 1) * cols + c);
-      if (r < rows - 1) neighbors.push((r + 1) * cols + c);
-      nodes.push({
-        x: URBAN_NS_AXES[c],
-        z: URBAN_EW_AXES[r],
-        neighbors,
-      });
-    }
-  }
-  return nodes;
-})();
+export function valueNoise2D(x: number, z: number): number {
+  const ix = Math.floor(x);
+  const iz = Math.floor(z);
+  const fx = x - ix;
+  const fz = z - iz;
+  const ux = fx * fx * (3 - 2 * fx);
+  const uz = fz * fz * (3 - 2 * fz);
+  const a = hash2(ix, iz);
+  const b = hash2(ix + 1, iz);
+  const c = hash2(ix, iz + 1);
+  const d = hash2(ix + 1, iz + 1);
+  return a + (b - a) * ux + (c - a) * uz + (a - b - c + d) * ux * uz;
+}
 
-export const URBAN_ROAD_SEGMENTS: Array<{ x1: number; z1: number; x2: number; z2: number }> = (() => {
-  const segs: Array<{ x1: number; z1: number; x2: number; z2: number }> = [];
-  const minX = URBAN_NS_AXES[0];
-  const maxX = URBAN_NS_AXES[URBAN_NS_AXES.length - 1];
-  const minZ = URBAN_EW_AXES[0];
-  const maxZ = URBAN_EW_AXES[URBAN_EW_AXES.length - 1];
-  for (const x of URBAN_NS_AXES) {
-    segs.push({ x1: x, z1: minZ, x2: x, z2: maxZ });
+export function fbm2D(x: number, z: number, octaves = 4): number {
+  let sum = 0;
+  let amp = 0.5;
+  let freq = 1;
+  let norm = 0;
+  for (let i = 0; i < octaves; i++) {
+    sum += amp * valueNoise2D(x * freq, z * freq);
+    norm += amp;
+    // Slight domain rotation to prevent grid artifacts
+    const nx = x * 0.8 - z * 0.6 + 17.3;
+    const nz = x * 0.6 + z * 0.8 + 31.7;
+    x = nx;
+    z = nz;
+    freq *= 2.02;
+    amp *= 0.5;
   }
-  for (const z of URBAN_EW_AXES) {
-    segs.push({ x1: minX, z1: z, x2: maxX, z2: z });
-  }
-  return segs;
-})();
+  return sum / norm;
+}
 
-// Coastal Airbase HQ (West-Southwest flat coastal plateau near city & expanded port)
+export function ridgedFbm2D(x: number, z: number, octaves = 4): number {
+  let sum = 0;
+  let amp = 0.5;
+  let freq = 1;
+  let norm = 0;
+  for (let i = 0; i < octaves; i++) {
+    const n = 1 - Math.abs(valueNoise2D(x * freq, z * freq) * 2 - 1);
+    sum += amp * n * n;
+    norm += amp;
+    const nx = x * 0.82 - z * 0.57 + 11.4;
+    const nz = x * 0.57 + z * 0.82 + 23.9;
+    x = nx;
+    z = nz;
+    freq *= 2.05;
+    amp *= 0.48;
+  }
+  return sum / norm;
+}
+
+function smoothstep(edge0: number, edge1: number, x: number): number {
+  const t = Math.max(0, Math.min(1, (x - edge0) / (edge1 - edge0)));
+  return t * t * (3 - 2 * t);
+}
+
+// ============================================================================
+// 10x CONTINENTAL METROPOLIS (Giant City, Park, Stadium, Airbase HQ & Port)
+// ============================================================================
+export const URBAN_BOUNDS = {
+  minX: -2060,
+  maxX: 1180,
+  minZ: -1240,
+  maxZ: 1360,
+};
+
+// Grand Central Park nestled inside the giant metropolis (trimmed cleanly inside surrounding streets)
+export const PARK_RECT = {
+  minX: -468,
+  maxX: 340,
+  minZ: -260,
+  maxZ: 268,
+};
+
+// Arena Central Stadium in the southern metropolitan district
+export const STADIUM_POS = {
+  x: -960,
+  z: 760,
+  rx: 145,
+  rz: 108,
+};
+
+// Decorative Park Lake inside Central Park
+export const PARK_POND_POS = {
+  x: -80,
+  z: 10,
+  rx: 120,
+  rz: 84,
+};
+
+// Expanded Metropolitan Avenue Grid (15 N-S x 12 E-W wide arterial corridors)
+export const URBAN_NS_AXES = [
+  -1980, -1760, -1540, -1320, -1100, -880, -660, -480, -240, 0, 240, 480, 720, 940, 1140,
+] as const;
+export const URBAN_EW_AXES = [
+  -1160, -940, -720, -500, -280, -40, 280, 500, 720, 940, 1140, 1320,
+] as const;
+
+// Primary Multi-Lane Arterial Avenues (22m wide, 3 lanes/direction) vs Secondary Grid Streets (13m wide)
+export const MAIN_NS_AXES = new Set<number>([-1980, -1540, -1100, -660, -240, 240, 720, 1140]);
+export const MAIN_EW_AXES = new Set<number>([-1160, -720, -280, 280, 720, 940, 1320]);
+
+export function isMainAvenueAxis(axis: 'ns' | 'ew', coord: number): boolean {
+  return axis === 'ns' ? MAIN_NS_AXES.has(coord) : MAIN_EW_AXES.has(coord);
+}
+
+export function getUrbanAxisHalfWidth(axis: 'ns' | 'ew', coord: number): number {
+  return isMainAvenueAxis(axis, coord) ? 11.0 : 6.5;
+}
+
+export interface UrbanRoundaboutSpec {
+  id: string;
+  x: number;
+  z: number;
+  outerRadius: number;
+  innerRadius: number;
+}
+
+// 4 Landscaped Highway Interchange Roundabouts connecting City Main Avenues to Inter-Biome Highways
+export const URBAN_ROUNDABOUTS: UrbanRoundaboutSpec[] = [
+  { id: 'rb_beach', x: 240, z: 1320, outerRadius: 34, innerRadius: 12.5 },
+  { id: 'rb_forest', x: 1140, z: 280, outerRadius: 34, innerRadius: 12.5 },
+  { id: 'rb_snow', x: -240, z: -1160, outerRadius: 34, innerRadius: 12.5 },
+  { id: 'rb_desert', x: -1540, z: 1320, outerRadius: 34, innerRadius: 12.5 },
+];
+
+// Coastal Airbase HQ — West Coast adjacent to Metropolis & Desert Highway
 export const AIRBASE_CENTER = {
-  x: -910,
-  z: 425,
+  x: -2380,
+  z: 1080,
 };
 
-// 2x Expanded West Harbor Seawall & Container Port Terminal Quay (6 cranes + 2 warehouses + 2 moored ships)
+// Deep Maritime Container Port on the West Harbor Bay
 export const PORT_QUAY_POS = {
-  x: -1010,
-  z: -20,
-  dockY: 3.3,
+  x: -2680,
+  z: -40,
+  dockY: 3.15,
 };
 
-// === BIOME 2: 2x EXPANDED DENSE FOREST, RESERVOIR LAKE, 2 SINUOUS RIVERS & FARM ZONE (East / Interior) ===
+// ============================================================================
+// 10x AMAZONIAN FOREST BIOME (East — Plains, Forested Hills, Lake, Dam & Rivers)
+// ============================================================================
 export const FOREST_REGION = {
-  x: 1030,
-  z: 40,
-  rx: 690,
-  rz: 740,
+  x: 2940,
+  z: 160,
+  rx: 2280,
+  rz: 2380,
 };
 
-// Interior reservoir lake centered in the eastern forest highlands (closed 360° basin)
-export const LAKE_CENTER_X = 930;
-export const LAKE_CENTER_Z = -140;
-export const LAKE_RADIUS_X = 215;
-export const LAKE_RADIUS_Z = 162;
-export const LAKE_WATER_LEVEL = 14.0;
+// Expanded Hydroelectric Reservoir Lake
+export const LAKE_CENTER_X = 2420;
+export const LAKE_CENTER_Z = -480;
+export const LAKE_RADIUS_X = 520;
+export const LAKE_RADIUS_Z = 390;
+export const LAKE_WATER_LEVEL = 24.0;
 
-// Concrete dam embedded across the south-western embankment of the reservoir
-export const DAM_X = 775;
-export const DAM_Z = 10;
-export const DAM_Y = 25.0;
-export const DAM_ROTATION_Y = -0.78;
+// Concrete Hydroelectric Dam at SW lip of Reservoir Lake
+export const DAM_X = 2020;
+export const DAM_Z = -110;
+export const DAM_Y = 35.0;
+export const DAM_ROTATION_Y = -0.76;
 
-// Dedicated flat solid plateau for the Dam Overlook Helipad (H-05)
-export const DAM_PAD_X = 635;
-export const DAM_PAD_Z = 185;
-export const DAM_PAD_Y = 21.0;
+// Dam Overlook Helipad (H-05)
+export const DAM_PAD_X = 1830;
+export const DAM_PAD_Z = 80;
+export const DAM_PAD_Y = 26.0;
 
-// Ranger Station, Tall Fire Watchtower & Forest Base Helipad (FLO-1)
+// Deep Amazonian Forest Ranger Base Helipad (FLO-1)
 export const FOREST_PAD_POS = {
-  x: 1125,
-  z: 330,
-  y: 22.0,
+  x: 3320,
+  z: 980,
+  baseY: 22.0,
 };
 
-// Forest Campsite Clearing with tents & flickering campfire
+// Secondary Forest Lumber / Research Camp
 export const FOREST_CAMP_POS = {
-  x: 965,
-  z: 375,
+  x: 3780,
+  z: -160,
 };
 
-// Additional Forest Guard Cabins in scenic clearings
+// Wooden Outpost Cabins scattered across the Amazonian hills & clearings
 export const FOREST_OUTPOST_CABINS = [
-  { x: 1265, z: -265, rotY: 0.45 },
-  { x: 1455, z: 65, rotY: -0.6 },
-  { x: 865, z: -435, rotY: 0.9 },
+  { x: 2820, z: 460, rotY: 0.42 },
+  { x: 3820, z: -220, rotY: -0.78 },
+  { x: 3120, z: -1180, rotY: 1.15 },
+  { x: 4220, z: 680, rotY: -0.35 },
+  { x: 2560, z: 1220, rotY: 0.85 },
 ] as const;
 
-// Dramatic rolling hills & ridges inside the 2x Forest (well clear of rivers, lake & farm)
+// 18 Lush Vegetated Amazonian Hills & Ridges (58m–158m) — dense forest & giant Samaúma climb slopes!
 export const FOREST_HILLS = [
-  { x: 1380, z: -230, r: 155, height: 54 },
-  { x: 1560, z: 165, r: 165, height: 62 },
-  { x: 1185, z: 605, r: 145, height: 48 },
-  { x: 1095, z: -415, r: 135, height: 46 },
-  { x: 1495, z: -615, r: 140, height: 52 },
-  { x: 660, z: -225, r: 115, height: 40 },
+  { x: 2240, z: -1380, r: 420, peakY: 112 },
+  { x: 3180, z: -1240, r: 480, peakY: 138 },
+  { x: 3920, z: -860, r: 510, peakY: 148 },
+  { x: 3420, z: -340, r: 380, peakY: 96 },
+  { x: 4460, z: -240, r: 460, peakY: 132 },
+  { x: 2740, z: 320, r: 360, peakY: 84 },
+  { x: 3680, z: 320, r: 440, peakY: 122 },
+  { x: 4540, z: 480, r: 490, peakY: 154 },
+  { x: 2880, z: 1120, r: 370, peakY: 88 },
+  { x: 3980, z: 1240, r: 460, peakY: 136 },
+  { x: 4680, z: 1320, r: 430, peakY: 124 },
+  { x: 3240, z: 1860, r: 420, peakY: 108 },
+  { x: 4120, z: 2040, r: 450, peakY: 118 },
+  { x: 1820, z: -820, r: 340, peakY: 74 },
+  { x: 2620, z: -1960, r: 460, peakY: 142 },
+  { x: 3620, z: -1760, r: 520, peakY: 158 },
+  { x: 1640, z: 920, r: 310, peakY: 64 },
+  { x: 2480, z: 2220, r: 380, peakY: 78 },
 ] as const;
 
-// === FARM & PLANTATION ZONE ("Fazenda Vale Verde") on Forest Southern Edge ===
+// Fertile Valley Farm / Plantation Region ("Fazenda Vale Verde")
 export const FARM_REGION = {
-  x: 785,
-  z: 550,
-  rx: 185,
-  rz: 145,
-  groundY: 14.5,
+  x: 2040,
+  z: 1680,
+  rx: 480,
+  rz: 370,
+  groundY: 11.5,
 };
 
 export const FARM_PAD_POS = {
-  x: 680,
-  z: 540,
-  y: 14.5,
+  x: 1940,
+  z: 1610,
 };
 
-// === 2 SINUOUS FOREST RIVERS (Carved into terrain + usable for Bambi Bucket & Firekite water scooping!) ===
+// ---------------------------------------------------------------------------
+// Winding Amazonian Rivers (2 long multi-kilometer waterways flowing to sea)
+// ---------------------------------------------------------------------------
 export interface RiverPoint {
   x: number;
   z: number;
@@ -179,32 +255,28 @@ export interface ForestRiverSpec {
   id: string;
   name: string;
   width: number;
+  points: RiverPoint[];
   minX: number;
   maxX: number;
   minZ: number;
   maxZ: number;
-  points: RiverPoint[];
 }
 
-function createRiverSpec(
-  id: string,
-  name: string,
-  width: number,
-  controlPoints: RiverPoint[],
-  subdivisionsPerSeg = 6
-): ForestRiverSpec {
-  const points: RiverPoint[] = [];
-  for (let i = 0; i < controlPoints.length - 1; i++) {
-    const p0 = controlPoints[Math.max(0, i - 1)];
-    const p1 = controlPoints[i];
-    const p2 = controlPoints[i + 1];
-    const p3 = controlPoints[Math.min(controlPoints.length - 1, i + 2)];
-    const steps = i === controlPoints.length - 2 ? subdivisionsPerSeg : subdivisionsPerSeg;
-    for (let s = 0; s < steps; s++) {
-      const t = s / subdivisionsPerSeg;
+function interpolateRiverPath(
+  ctrl: Array<{ x: number; z: number; waterY: number }>,
+  stepsPerSeg: number
+): RiverPoint[] {
+  const out: RiverPoint[] = [];
+  for (let i = 0; i < ctrl.length - 1; i++) {
+    const p0 = ctrl[Math.max(0, i - 1)];
+    const p1 = ctrl[i];
+    const p2 = ctrl[i + 1];
+    const p3 = ctrl[Math.min(ctrl.length - 1, i + 2)];
+    const count = i === ctrl.length - 2 ? stepsPerSeg : stepsPerSeg - 1;
+    for (let s = 0; s <= count; s++) {
+      const t = s / stepsPerSeg;
       const t2 = t * t;
       const t3 = t2 * t;
-      // Catmull-Rom smooth spline
       const x =
         0.5 *
         (2 * p1.x +
@@ -218,88 +290,101 @@ function createRiverSpec(
           (2 * p0.z - 5 * p1.z + 4 * p2.z - p3.z) * t2 +
           (-p0.z + 3 * p1.z - 3 * p2.z + p3.z) * t3);
       const waterY = p1.waterY + (p2.waterY - p1.waterY) * t;
-      points.push({ x, z, waterY });
+      out.push({ x, z, waterY });
     }
   }
-  points.push(controlPoints[controlPoints.length - 1]);
+  return out;
+}
 
+function makeRiverSpec(
+  id: string,
+  name: string,
+  width: number,
+  ctrl: Array<{ x: number; z: number; waterY: number }>
+): ForestRiverSpec {
+  const points = interpolateRiverPath(ctrl, 12);
   let minX = Infinity;
   let maxX = -Infinity;
   let minZ = Infinity;
   let maxZ = -Infinity;
-  for (const pt of points) {
-    if (pt.x < minX) minX = pt.x;
-    if (pt.x > maxX) maxX = pt.x;
-    if (pt.z < minZ) minZ = pt.z;
-    if (pt.z > maxZ) maxZ = pt.z;
+  for (const p of points) {
+    if (p.x < minX) minX = p.x;
+    if (p.x > maxX) maxX = p.x;
+    if (p.z < minZ) minZ = p.z;
+    if (p.z > maxZ) maxZ = p.z;
   }
-  const pad = width * 2.8;
   return {
     id,
     name,
     width,
-    minX: minX - pad,
-    maxX: maxX + pad,
-    minZ: minZ - pad,
-    maxZ: maxZ + pad,
     points,
+    minX: minX - width * 4.2,
+    maxX: maxX + width * 4.2,
+    minZ: minZ - width * 4.2,
+    maxZ: maxZ + width * 4.2,
   };
 }
 
 export const FOREST_RIVERS: ForestRiverSpec[] = [
-  // River 1: Rio das Esmeraldas — winds from Eastern Reservoir through forest valleys out to SE rocky coast
-  createRiverSpec('river_emerald', 'Rio das Esmeraldas', 26, [
-    { x: 1095, z: -70, waterY: 13.8 },
-    { x: 1210, z: 20, waterY: 12.6 },
-    { x: 1320, z: 125, waterY: 11.4 },
-    { x: 1275, z: 255, waterY: 10.0 },
-    { x: 1355, z: 390, waterY: 8.4 },
-    { x: 1470, z: 505, waterY: 6.4 },
-    { x: 1585, z: 645, waterY: 3.6 },
-    { x: 1715, z: 795, waterY: 0.4 },
+  // River 1: Rio Amazonas Leste (Reservoir Dam -> lush jungle canyons -> East Atlantic coast)
+  makeRiverSpec('river_east', 'Rio Esmeralda', 46, [
+    { x: 2040, z: -130, waterY: 16.5 },
+    { x: 2360, z: 220, waterY: 12.8 },
+    { x: 2880, z: 540, waterY: 9.6 },
+    { x: 3420, z: 420, waterY: 6.8 },
+    { x: 4060, z: 720, waterY: 4.1 },
+    { x: 4720, z: 980, waterY: 1.8 },
+    { x: 5340, z: 1140, waterY: 0.7 },
+    { x: 5755, z: 1255, waterY: 0.0 },
   ]),
-  // River 2: Rio da Serra — descends from northern alpine foothills through northern forest to East ocean
-  createRiverSpec('river_serra', 'Rio da Serra', 22, [
-    { x: 760, z: -760, waterY: 16.5 },
-    { x: 915, z: -650, waterY: 14.5 },
-    { x: 1075, z: -575, waterY: 12.6 },
-    { x: 1235, z: -475, waterY: 10.6 },
-    { x: 1390, z: -505, waterY: 8.5 },
-    { x: 1545, z: -415, waterY: 5.8 },
-    { x: 1685, z: -315, waterY: 2.8 },
-    { x: 1845, z: -215, waterY: 0.4 },
+  // River 2: Rio Vale Verde (Central Amazonian highlands -> past Farm Valley -> SE Coast)
+  makeRiverSpec('river_valley', 'Rio Vale Verde', 38, [
+    { x: 3040, z: 1380, waterY: 12.2 },
+    { x: 2680, z: 1680, waterY: 8.8 },
+    { x: 2440, z: 2140, waterY: 5.9 },
+    { x: 2880, z: 2680, waterY: 3.4 },
+    { x: 3440, z: 3040, waterY: 1.3 },
+    { x: 3945, z: 3310, waterY: 0.0 },
   ]),
 ];
 
 export interface RiverSample {
+  inRiver: boolean;
   inside: boolean;
-  waterY: number;
-  dist: number;
-  width: number;
   carveFactor: number;
+  width: number;
+  dist: number;
+  halfWidth: number;
+  waterY: number;
 }
 
-/**
- * Fast distance query against the 2 sinuous forest rivers (with AABB early-exit for 60 FPS terrain queries).
- */
+const _riverResult: RiverSample = {
+  inRiver: false,
+  inside: false,
+  carveFactor: 0,
+  width: 40,
+  dist: 9999,
+  halfWidth: 20,
+  waterY: 0,
+};
+
 export function getRiverSample(x: number, z: number): RiverSample {
-  let bestDistSq = Infinity;
-  let bestWaterY = OCEAN_LEVEL;
-  let bestWidth = 24;
+  let bestDistSq = 1e12;
+  let bestHalfW = 20;
+  let bestWaterY = 0;
 
   for (let r = 0; r < FOREST_RIVERS.length; r++) {
-    const river = FOREST_RIVERS[r];
-    if (x < river.minX || x > river.maxX || z < river.minZ || z > river.maxZ) continue;
-    const pts = river.points;
+    const rev = FOREST_RIVERS[r];
+    if (x < rev.minX || x > rev.maxX || z < rev.minZ || z > rev.maxZ) continue;
+    const pts = rev.points;
+    const hw = rev.width * 0.5;
     for (let i = 0; i < pts.length - 1; i++) {
       const a = pts[i];
       const b = pts[i + 1];
       const abx = b.x - a.x;
       const abz = b.z - a.z;
-      const abLenSq = abx * abx + abz * abz;
-      let t = abLenSq > 0.001 ? ((x - a.x) * abx + (z - a.z) * abz) / abLenSq : 0;
-      if (t < 0) t = 0;
-      else if (t > 1) t = 1;
+      const lenSq = abx * abx + abz * abz;
+      const t = lenSq > 1e-4 ? Math.max(0, Math.min(1, ((x - a.x) * abx + (z - a.z) * abz) / lenSq)) : 0;
       const px = a.x + abx * t;
       const pz = a.z + abz * t;
       const dx = x - px;
@@ -307,151 +392,182 @@ export function getRiverSample(x: number, z: number): RiverSample {
       const dSq = dx * dx + dz * dz;
       if (dSq < bestDistSq) {
         bestDistSq = dSq;
+        bestHalfW = hw;
         bestWaterY = a.waterY + (b.waterY - a.waterY) * t;
-        bestWidth = river.width;
       }
     }
   }
 
-  if (bestDistSq === Infinity) {
-    return { inside: false, waterY: OCEAN_LEVEL, dist: 9999, width: 24, carveFactor: 0 };
-  }
   const dist = Math.sqrt(bestDistSq);
-  const halfW = bestWidth * 0.5;
-  const carveFactor = 1 - smoothstep(halfW * 0.68, halfW * 2.35, dist);
-  return {
-    inside: dist <= halfW * 1.04,
-    waterY: bestWaterY,
-    dist,
-    width: bestWidth,
-    carveFactor,
-  };
+  const inside = dist <= bestHalfW;
+  _riverResult.inRiver = inside;
+  _riverResult.inside = inside;
+  _riverResult.dist = dist;
+  _riverResult.halfWidth = bestHalfW;
+  _riverResult.width = bestHalfW * 2;
+  _riverResult.carveFactor =
+    dist < bestHalfW * 3.2 ? 1 - smoothstep(bestHalfW * 0.85, bestHalfW * 3.2, dist) : 0;
+  _riverResult.waterY = bestWaterY;
+  return _riverResult;
 }
 
-// === BIOME 3: 2x EXPANDED SNOW MOUNTAIN RANGE & LARGER ALPINE VILLAGE (North Massif) ===
+// ============================================================================
+// 10x SNOW BIOME (North — Vast Snow Plains + Towering Alpine Cordillera)
+// ============================================================================
 export const SNOW_REGION = {
-  x: 45,
-  z: -1290,
-  rx: 920,
-  rz: 660,
+  x: 120,
+  z: -3680,
+  rx: 2920,
+  rz: 1960,
 };
 
+// Highest Alpine Summit Helipad ("Pine Peak", H-06) — demands a real climb!
 export const SNOW_PEAK_POS = {
-  x: 170,
-  z: -1385,
-  summitY: 138.0,
+  x: 520,
+  z: -4160,
+  summitY: 318.0,
 };
 
+// Ski Village Lodge sitting on the broad southern Snow Plains shelf
 export const SKI_BASE_POS = {
-  x: -30,
-  z: -910,
+  x: -180,
+  z: -2620,
+  baseY: 36.0,
+};
+
+// New Polar Plains Outpost Helipad (NEV-2) in the expansive Western Snow Plains
+export const SNOW_PLAINS_PAD_POS = {
+  x: -1360,
+  z: -2720,
   baseY: 34.0,
 };
 
-// 12 Sculpted Alpine Peaks & Deep Glacial Valleys
+// 18 Towering Alpine Cordillera Peaks (122m–344m) flanking broad Snow Plains
 export const SNOW_PEAKS = [
-  { x: 170, z: -1385, r: 215, height: 138 },    // Main Pine Peak Summit (H-06)
-  { x: 615, z: -1180, r: 195, height: 114 },    // East Alpine Horn (Summit Radar Station)
-  { x: -345, z: -1265, r: 205, height: 122 },   // West Glacier Peak
-  { x: 90, z: -1645, r: 185, height: 134 },     // North Ridge Crest
-  { x: 845, z: -960, r: 165, height: 94 },      // Far East Spire
-  { x: -640, z: -1010, r: 165, height: 88 },    // West Snow Shoulder
-  { x: -380, z: -1560, r: 170, height: 118 },   // North-West Summit
-  { x: 435, z: -1520, r: 175, height: 126 },    // North-East Icehorn
-  { x: -125, z: -1495, r: 165, height: 112 },   // Central Glacier Spire
-  { x: -555, z: -1330, r: 155, height: 102 },   // Western Frost Peak
-  { x: 355, z: -1035, r: 150, height: 84 },     // Ski Ridge East
-  { x: -245, z: -1045, r: 148, height: 82 },    // Ski Ridge West
+  { x: 520, z: -4160, r: 760, peakY: 318 }, // Pine Peak Summit (H-06)
+  { x: -480, z: -4240, r: 820, peakY: 342 }, // Monte Glacial (Highest Peak)
+  { x: -1480, z: -3960, r: 740, peakY: 296 }, // Pico Aurora Oeste
+  { x: -2220, z: -3480, r: 640, peakY: 238 }, // Serra Polar Oeste
+  { x: 1460, z: -4320, r: 780, peakY: 326 }, // Cordilheira Leste Alta
+  { x: 1840, z: -3480, r: 640, peakY: 268 }, // Summit Radar Peak
+  { x: 2380, z: -3780, r: 680, peakY: 248 }, // Espigão Nordeste
+  { x: 2640, z: -2920, r: 580, peakY: 186 }, // Contraforte Boreal
+  { x: -880, z: -4860, r: 720, peakY: 292 }, // Pico Ártico Norte
+  { x: 160, z: -4980, r: 760, peakY: 312 }, // Cume Norte Extremo
+  { x: 1120, z: -4940, r: 710, peakY: 284 }, // Crista Gelada
+  { x: -1880, z: -4540, r: 620, peakY: 224 }, // Pico do Vento
+  { x: 960, z: -3320, r: 540, peakY: 198 }, // Colina Alpina Central
+  { x: -960, z: -3460, r: 520, peakY: 176 }, // Morro da Neve
+  { x: -2420, z: -2680, r: 480, peakY: 142 }, // Colina Nevada Oeste
+  { x: 2120, z: -2460, r: 460, peakY: 132 }, // Passagem Nevada Leste
+  { x: -280, z: -3420, r: 440, peakY: 152 }, // Pista Ski Norte
+  { x: 480, z: -2980, r: 420, peakY: 122 }, // Morro do Teleférico
 ] as const;
 
-// High-altitude Radar & Antenna Station atop East Alpine Horn
 export const RADAR_PEAK_POS = {
-  x: 615,
-  z: -1180,
+  x: 1840,
+  z: -3480,
 };
 
-// === BIOME 4: 2x EXPANDED DESERT, 9 CANYON MESAS, WIND FARM & SOLAR POWER STATION (South-West) ===
+// ============================================================================
+// 10x GIANT DESERT BIOME (South-West — Plains, Dunes, Red Mesas & Energy Parks)
+// ============================================================================
 export const DESERT_REGION = {
-  x: -780,
-  z: 1120,
-  rx: 710,
-  rz: 540,
+  x: -2340,
+  z: 3260,
+  rx: 2420,
+  rz: 1780,
 };
 
 export const DESERT_PAD_POS = {
-  x: -710,
-  z: 985,
-  y: 17.0,
+  x: -2120,
+  z: 2920,
+  baseY: 20.0,
 };
 
-// Large Desert Solar Power Station & Second Desert Helipad (DES-2)
 export const SOLAR_STATION_POS = {
-  x: -385,
-  z: 1095,
-  y: 16.0,
+  x: -1080,
+  z: 3180,
+  y: 19.0,
 };
 
 export const SOLAR_PAD_POS = {
-  x: -305,
-  z: 1030,
-  y: 16.0,
+  x: -940,
+  z: 3180,
 };
 
-// 9 Red Sandstone Canyon Mesas / Plateaus & Buttes
+// 16 Flat-Topped Red Sandstone Mesas & Canyon Buttes (62m–134m)
 export const DESERT_MESAS = [
-  { x: -1105, z: 830, rx: 108, rz: 78, topY: 54 },
-  { x: -415, z: 1275, rx: 115, rz: 82, topY: 50 },
-  { x: -955, z: 1240, rx: 98, rz: 68, topY: 44 },
-  { x: -670, z: 1410, rx: 104, rz: 72, topY: 48 },
-  { x: -290, z: 865, rx: 86, rz: 60, topY: 40 },
-  { x: -1240, z: 1060, rx: 96, rz: 70, topY: 46 },
-  { x: -1010, z: 1475, rx: 88, rz: 64, topY: 42 },
-  { x: -140, z: 1355, rx: 82, rz: 58, topY: 38 },
-  { x: -555, z: 795, rx: 76, rz: 54, topY: 36 },
+  { x: -2960, z: 3020, rx: 245, rz: 190, topY: 112 },
+  { x: -2520, z: 3860, rx: 270, rz: 210, topY: 128 },
+  { x: -1620, z: 3920, rx: 230, rz: 175, topY: 102 },
+  { x: -3480, z: 3560, rx: 260, rz: 195, topY: 122 },
+  { x: -3720, z: 2560, rx: 235, rz: 170, topY: 96 },
+  { x: -1780, z: 2340, rx: 195, rz: 155, topY: 84 },
+  { x: -2860, z: 2180, rx: 210, rz: 160, topY: 92 },
+  { x: -720, z: 3980, rx: 225, rz: 165, topY: 94 },
+  { x: -1240, z: 4460, rx: 240, rz: 185, topY: 108 },
+  { x: -2180, z: 4520, rx: 255, rz: 190, topY: 118 },
+  { x: -3180, z: 4220, rx: 220, rz: 170, topY: 104 },
+  { x: -4060, z: 3180, rx: 230, rz: 180, topY: 134 },
+  { x: -540, z: 2540, rx: 175, rz: 140, topY: 72 },
+  { x: -1480, z: 1860, rx: 165, rz: 130, topY: 64 },
+  { x: -3320, z: 1840, rx: 190, rz: 145, topY: 78 },
+  { x: -240, z: 3680, rx: 180, rz: 140, topY: 68 },
 ] as const;
 
-// Expanded Wind Farm (11 Giant Rotating White Wind Turbines along the windswept western desert ridges)
+// 18 Giant Wind Turbines distributed across open desert plateaus
 export const WIND_TURBINES = [
-  { x: -1065, z: 970 },
-  { x: -1185, z: 1055 },
-  { x: -1085, z: 1170 },
-  { x: -925, z: 1355 },
-  { x: -1210, z: 1245 },
-  { x: -1330, z: 945 },
-  { x: -1355, z: 1135 },
-  { x: -1140, z: 1385 },
-  { x: -835, z: 1515 },
-  { x: -970, z: 865 },
-  { x: -1265, z: 835 },
+  { x: -2420, z: 2560, yaw: 0.42 },
+  { x: -2580, z: 2740, yaw: 0.45 },
+  { x: -2740, z: 2580, yaw: 0.40 },
+  { x: -3120, z: 2660, yaw: 0.48 },
+  { x: -3280, z: 2860, yaw: 0.44 },
+  { x: -3440, z: 2980, yaw: 0.41 },
+  { x: -3180, z: 3480, yaw: 0.36 },
+  { x: -3020, z: 3640, yaw: 0.38 },
+  { x: -2860, z: 3520, yaw: 0.35 },
+  { x: -1680, z: 3420, yaw: 0.52 },
+  { x: -1520, z: 3580, yaw: 0.50 },
+  { x: -1360, z: 3460, yaw: 0.48 },
+  { x: -840, z: 2780, yaw: 0.46 },
+  { x: -680, z: 2940, yaw: 0.44 },
+  { x: -1960, z: 3540, yaw: 0.39 },
+  { x: -2140, z: 3680, yaw: 0.43 },
+  { x: -3580, z: 2240, yaw: 0.47 },
+  { x: -3740, z: 2080, yaw: 0.45 },
 ] as const;
 
-// === BIOME 5: 2x EXPANDED COSTA DO SOL BEACH, 2 RESORTS, 2 PIERS & LIGHTHOUSE (South-East Coastal Bay ONLY) ===
-export const BEACH_ANGLE_START = 0.66;
-export const BEACH_ANGLE_END = 1.46;
+// ============================================================================
+// 10x COSTA DO SOL BEACH BIOME (Long Wide SE Golden Bay)
+// ============================================================================
+export const BEACH_ANGLE_START = 0.56;
+export const BEACH_ANGLE_END = 1.48;
 
 export const BEACH_REGION = {
-  x: 740,
-  z: 1315,
-  rx: 580,
-  rz: 295,
+  x: 2180,
+  z: 3780,
+  rx: 1880,
+  rz: 840,
   angleStart: BEACH_ANGLE_START,
   angleEnd: BEACH_ANGLE_END,
 };
 
 export const BEACH_PAD_POS = {
-  x: 830,
-  z: 1245,
-  y: 3.2,
+  x: 1960,
+  z: 3660,
 };
 
 export const RESORT_HOTELS = [
-  { x: 645, z: 1295, rotY: -0.36 },
-  { x: 1035, z: 1125, rotY: -0.68 },
+  { x: 1580, z: 3820, rotY: 0.32, name: 'Resort Costa do Sol' },
+  { x: 2560, z: 3340, rotY: 0.62, name: 'Grand Palace Praia' },
 ] as const;
 
 export const RESORT_HOTEL_POS = RESORT_HOTELS[0];
 
-// === THREE FAR OFFSHORE OIL RIGS SPREAD AROUND THE OCEAN (>1.5 km past the 2x island coast) ===
+// ============================================================================
+// 3 PROPORTIONALLY REPOSITIONED OFFSHORE OIL RIGS (~1,750m–1,900m OFFSHORE)
+// ============================================================================
 export interface OilRigSpec {
   id: string;
   padId: string;
@@ -462,863 +578,1904 @@ export interface OilRigSpec {
   z: number;
   deckY: number;
   padX: number;
-  padY: number;
   padZ: number;
+  padY: number;
 }
 
 export const OIL_RIGS: OilRigSpec[] = [
   {
     id: 'oilrig_alpha',
-    padId: 'pad_oilrig',
-    name: 'Plataforma Oceânica Alpha',
+    padId: 'pad_oil_rig',
+    name: 'Plataforma Alpha',
     shortCode: 'OIL-1',
-    district: 'Alto-Mar Sudeste',
-    x: 2780,
-    z: 2020,
-    deckY: 19.5,
-    padX: 2764,
-    padY: 22.8,
-    padZ: 2034,
+    district: 'Alto Mar Sudeste',
+    x: 4950,
+    z: 4450,
+    deckY: 43.0,
+    padX: 4877,
+    padZ: 4432,
+    padY: 63.5,
   },
   {
     id: 'oilrig_bravo',
-    padId: 'pad_oilrig_bravo',
-    name: 'Plataforma Oceânica Bravo',
+    padId: 'pad_oil_rig_bravo',
+    name: 'Plataforma Bravo',
     shortCode: 'OIL-2',
-    district: 'Alto-Mar Nordeste',
-    x: 2380,
-    z: -2260,
-    deckY: 19.5,
-    padX: 2364,
-    padY: 22.8,
-    padZ: -2246,
+    district: 'Alto Mar Nordeste',
+    x: 5050,
+    z: -5150,
+    deckY: 44.0,
+    padX: 4977,
+    padZ: -5168,
+    padY: 64.5,
   },
   {
     id: 'oilrig_charlie',
-    padId: 'pad_oilrig_charlie',
-    name: 'Plataforma Oceânica Charlie',
+    padId: 'pad_oil_rig_charlie',
+    name: 'Plataforma Charlie',
     shortCode: 'OIL-3',
-    district: 'Alto-Mar Oeste',
-    x: -2680,
-    z: 980,
-    deckY: 19.5,
-    padX: -2664,
-    padY: 22.8,
-    padZ: 994,
+    district: 'Alto Mar Oeste',
+    x: -6050,
+    z: 1850,
+    deckY: 43.5,
+    padX: -6123,
+    padZ: 1832,
+    padY: 64.0,
   },
 ];
 
-// Backward-compatible primary Oil Rig alias (Oil Rig Alpha)
 export const OIL_RIG_POS = OIL_RIGS[0];
 
-function clamp(v: number, min: number, max: number): number {
-  return Math.max(min, Math.min(max, v));
+// ============================================================================
+// INTER-BIOME PAVED CONTINENTAL HIGHWAY NETWORK (City <-> All 4 Biomes)
+// ============================================================================
+export interface HighwayPoint {
+  x: number;
+  z: number;
 }
 
-function smoothstep(edge0: number, edge1: number, x: number): number {
-  const t = clamp((x - edge0) / (edge1 - edge0), 0, 1);
-  return t * t * (3 - 2 * t);
+export interface HighwayRouteSpec {
+  id: string;
+  name: string;
+  width: number;
+  points: HighwayPoint[];
+  minX: number;
+  maxX: number;
+  minZ: number;
+  maxZ: number;
 }
 
-function normalizeAngleDiff(a: number, b: number): number {
+function interpolateHighwayPath(ctrl: HighwayPoint[], stepsPerSeg: number): HighwayPoint[] {
+  const out: HighwayPoint[] = [];
+  for (let i = 0; i < ctrl.length - 1; i++) {
+    const p0 = ctrl[Math.max(0, i - 1)];
+    const p1 = ctrl[i];
+    const p2 = ctrl[i + 1];
+    const p3 = ctrl[Math.min(ctrl.length - 1, i + 2)];
+    const count = i === ctrl.length - 2 ? stepsPerSeg : stepsPerSeg - 1;
+    for (let s = 0; s <= count; s++) {
+      const t = s / stepsPerSeg;
+      const t2 = t * t;
+      const t3 = t2 * t;
+      const x =
+        0.5 *
+        (2 * p1.x +
+          (-p0.x + p2.x) * t +
+          (2 * p0.x - 5 * p1.x + 4 * p2.x - p3.x) * t2 +
+          (-p0.x + 3 * p1.x - 3 * p2.x + p3.x) * t3);
+      const z =
+        0.5 *
+        (2 * p1.z +
+          (-p0.z + p2.z) * t +
+          (2 * p0.z - 5 * p1.z + 4 * p2.z - p3.z) * t2 +
+          (-p0.z + 3 * p1.z - 3 * p2.z + p3.z) * t3);
+      out.push({ x, z });
+    }
+  }
+  return out;
+}
+
+function makeHighwayRoute(
+  id: string,
+  name: string,
+  width: number,
+  ctrl: HighwayPoint[],
+  stepsPerSeg = 10
+): HighwayRouteSpec {
+  const points = interpolateHighwayPath(ctrl, stepsPerSeg);
+  let minX = Infinity;
+  let maxX = -Infinity;
+  let minZ = Infinity;
+  let maxZ = -Infinity;
+  for (const p of points) {
+    if (p.x < minX) minX = p.x;
+    if (p.x > maxX) maxX = p.x;
+    if (p.z < minZ) minZ = p.z;
+    if (p.z > maxZ) maxZ = p.z;
+  }
+  const pad = width * 2.5 + 24;
+  return {
+    id,
+    name,
+    width,
+    points,
+    minX: minX - pad,
+    maxX: maxX + pad,
+    minZ: minZ - pad,
+    maxZ: maxZ + pad,
+  };
+}
+
+export const HIGHWAY_ROUTES: HighwayRouteSpec[] = [
+  // 1. Rodovia Costa do Sol (City South -> sweeping SE inland coastal ridge overlooking beach without touching sand)
+  makeHighwayRoute('hw_beach', 'Rodovia Costa do Sol', 18, [
+    { x: 240, z: 1320 },
+    { x: 460, z: 1860 },
+    { x: 820, z: 2480 },
+    { x: 1280, z: 2980 },
+    { x: 1880, z: 3060 },
+    { x: 2520, z: 2880 },
+    { x: 3140, z: 2620 },
+    { x: 3680, z: 2320 },
+  ]),
+  // 2. Rodovia Trans-Amazônica (City East -> Dam -> Farm Valley -> Amazonian Hills -> Base Florestal -> Deep Jungle)
+  makeHighwayRoute('hw_forest', 'Rodovia Trans-Amazônica', 17, [
+    { x: 1140, z: 280 },
+    { x: 1580, z: 240 },
+    { x: 1840, z: 460 },
+    { x: 2020, z: 1120 },
+    { x: 2220, z: 1480 },
+    { x: 2740, z: 1320 },
+    { x: 3280, z: 1040 },
+    { x: 3760, z: 680 },
+    { x: 4160, z: 140 },
+    { x: 3920, z: -380 },
+  ]),
+  // 3. Rodovia da Cordilheira (City North -> Alpine Foothills -> Snow Plains & Ski Village -> Polar Plains Outpost)
+  makeHighwayRoute('hw_snow', 'Rodovia da Cordilheira', 17, [
+    { x: -240, z: -1160 },
+    { x: -260, z: -1680 },
+    { x: -160, z: -2140 },
+    { x: -180, z: -2560 },
+    { x: -640, z: -2680 },
+    { x: -1160, z: -2720 },
+    { x: -1580, z: -2640 },
+  ]),
+  // 4. Rodovia do Deserto (City West -> Solar Station -> Posto Cânion -> Wind Farm, clear of sandstone mesas)
+  makeHighwayRoute('hw_desert', 'Rodovia do Deserto', 18, [
+    { x: -1540, z: 1320 },
+    { x: -1360, z: 1580 },
+    { x: -1200, z: 1960 },
+    { x: -1160, z: 2480 },
+    { x: -1180, z: 2980 },
+    { x: -1620, z: 2980 },
+    { x: -2060, z: 2780 },
+    { x: -2520, z: 2640 },
+    { x: -3060, z: 2620 },
+  ]),
+];
+
+export interface HighwaySample {
+  onRoad: boolean;
+  dist: number;
+  halfWidth: number;
+  closestX: number;
+  closestZ: number;
+}
+
+const _hwResult: HighwaySample = {
+  onRoad: false,
+  dist: 9999,
+  halfWidth: 9,
+  closestX: 0,
+  closestZ: 0,
+};
+
+export function getHighwaySample(x: number, z: number): HighwaySample {
+  let bestDistSq = 1e12;
+  let bestHalfW = 9;
+  let bestPx = x;
+  let bestPz = z;
+
+  for (let r = 0; r < HIGHWAY_ROUTES.length; r++) {
+    const hw = HIGHWAY_ROUTES[r];
+    if (x < hw.minX || x > hw.maxX || z < hw.minZ || z > hw.maxZ) continue;
+    const pts = hw.points;
+    const halfW = hw.width * 0.5;
+    for (let i = 0; i < pts.length - 1; i++) {
+      const a = pts[i];
+      const b = pts[i + 1];
+      const abx = b.x - a.x;
+      const abz = b.z - a.z;
+      const lenSq = abx * abx + abz * abz;
+      const t = lenSq > 1e-4 ? Math.max(0, Math.min(1, ((x - a.x) * abx + (z - a.z) * abz) / lenSq)) : 0;
+      const px = a.x + abx * t;
+      const pz = a.z + abz * t;
+      const dx = x - px;
+      const dz = z - pz;
+      const dSq = dx * dx + dz * dz;
+      if (dSq < bestDistSq) {
+        bestDistSq = dSq;
+        bestHalfW = halfW;
+        bestPx = px;
+        bestPz = pz;
+      }
+    }
+  }
+
+  const dist = Math.sqrt(bestDistSq);
+  _hwResult.onRoad = dist <= bestHalfW;
+  _hwResult.dist = dist;
+  _hwResult.halfWidth = bestHalfW;
+  _hwResult.closestX = bestPx;
+  _hwResult.closestZ = bestPz;
+  return _hwResult;
+}
+
+// ============================================================================
+// BIOME MASKS & CONTINENTAL COASTLINE
+// ============================================================================
+function angularDiff(a: number, b: number): number {
   let d = a - b;
   while (d > Math.PI) d -= Math.PI * 2;
   while (d < -Math.PI) d += Math.PI * 2;
   return d;
 }
 
-/**
- * Classifies which coastal biome owns a given polar angle around the island.
- * Beach sand ONLY exists in the dedicated South-East bay ("Costa do Sol").
- */
 export function getCoastBiome(angle: number): CoastBiome {
-  if (angle >= BEACH_ANGLE_START && angle < BEACH_ANGLE_END) return 'beach';
-  if (angle >= BEACH_ANGLE_END && angle <= 2.58) return 'desert';
-  if (angle > 2.58 || angle < -2.48) return 'port';
-  if (angle >= -2.48 && angle < -0.78) return 'snow';
+  let a = angle;
+  while (a > Math.PI) a -= Math.PI * 2;
+  while (a <= -Math.PI) a += Math.PI * 2;
+  if (a >= BEACH_ANGLE_START && a <= BEACH_ANGLE_END) return 'beach';
+  if (a > BEACH_ANGLE_END && a < 2.55) return 'desert';
+  if (a >= 2.55 || a <= -2.35) return 'port';
+  if (a > -2.35 && a < -0.78) return 'snow';
   return 'forest';
 }
 
-/**
- * Smooth 0..1 mask indicating how strongly (x, z) is inside the Costa do Sol sandy beach sector.
- */
 export function getBeachSectorWeight(angle: number): number {
-  const enter = smoothstep(BEACH_ANGLE_START - 0.08, BEACH_ANGLE_START + 0.08, angle);
-  const exit = 1 - smoothstep(BEACH_ANGLE_END - 0.08, BEACH_ANGLE_END + 0.08, angle);
-  return enter * exit;
+  let a = angle;
+  while (a > Math.PI) a -= Math.PI * 2;
+  while (a <= -Math.PI) a += Math.PI * 2;
+  const inLow = smoothstep(BEACH_ANGLE_START - 0.14, BEACH_ANGLE_START + 0.08, a);
+  const inHigh = 1 - smoothstep(BEACH_ANGLE_END - 0.08, BEACH_ANGLE_END + 0.14, a);
+  return inLow * inHigh;
 }
 
-/**
- * Smooth 0..1 desert biome influence weight at (x, z).
- */
 export function getDesertWeight(x: number, z: number): number {
   const dx = (x - DESERT_REGION.x) / DESERT_REGION.rx;
   const dz = (z - DESERT_REGION.z) / DESERT_REGION.rz;
   const d = Math.hypot(dx, dz);
-  return 1 - smoothstep(0.68, 1.18, d);
+  if (d >= 1.24) return 0;
+  return 1 - smoothstep(0.68, 1.22, d);
 }
 
-/**
- * Smooth 0..1 snow alpine range influence weight at (x, z).
- */
 export function getSnowWeight(x: number, z: number): number {
   const dx = (x - SNOW_REGION.x) / SNOW_REGION.rx;
   const dz = (z - SNOW_REGION.z) / SNOW_REGION.rz;
   const d = Math.hypot(dx, dz);
-  return 1 - smoothstep(0.62, 1.14, d);
+  if (d >= 1.22) return 0;
+  return 1 - smoothstep(0.66, 1.18, d);
 }
 
-/**
- * Smooth 0..1 dense eastern forest influence weight at (x, z).
- */
 export function getForestWeight(x: number, z: number): number {
   const dx = (x - FOREST_REGION.x) / FOREST_REGION.rx;
   const dz = (z - FOREST_REGION.z) / FOREST_REGION.rz;
   const d = Math.hypot(dx, dz);
-  return 1 - smoothstep(0.64, 1.16, d);
+  if (d >= 1.24) return 0;
+  return 1 - smoothstep(0.66, 1.22, d);
 }
 
-/**
- * Smooth 0..1 farm/plantation plateau weight at (x, z).
- */
 export function getFarmWeight(x: number, z: number): number {
   const dx = (x - FARM_REGION.x) / FARM_REGION.rx;
   const dz = (z - FARM_REGION.z) / FARM_REGION.rz;
   const d = Math.hypot(dx, dz);
-  return 1 - smoothstep(0.76, 1.15, d);
+  if (d >= 1.15) return 0;
+  return 1 - smoothstep(0.72, 1.12, d);
 }
 
-/**
- * Deterministic organic 2x mega-expanded island coastline radius (~4x land area).
- * Features a dramatic North Alpine Peninsula bulge and a West Harbor Bay indent beside the City Port.
- */
 export function getIslandCoastRadius(angle: number): number {
-  const base = 1680;
-  const shape =
-    85 * Math.cos(angle * 2 - 0.5) +
-    60 * Math.sin(angle * 3 + 0.7) +
-    42 * Math.cos(angle * 5 - 0.9) +
-    22 * Math.sin(angle * 7 + 0.4);
+  const base = 5180;
+  const harmonic =
+    340 * Math.cos(angle * 2) +
+    240 * Math.sin(angle * 3 - 0.5) -
+    190 * Math.cos(angle * 4 + 0.8) +
+    130 * Math.sin(angle * 5 + 0.3) +
+    85 * Math.cos(angle * 7 - 0.6);
 
-  // North Alpine Peninsula bulge hosting the 12-peak Snow Mountain Range
-  const dNorth = normalizeAngleDiff(angle, -1.52);
-  const alpinePeninsula = 310 * Math.exp(-(dNorth * dNorth) / 0.30);
+  // West Harbor Bay indentation so the Container Port meets deep navigable ocean right at x = -2680
+  const dHarbor = angularDiff(angle, Math.PI);
+  const harborIndent = -2640 * Math.exp(-(dHarbor * dHarbor) / (2 * 0.27 * 0.27));
 
-  // West Harbor Bay indent pulling the coastline right up to the 2x Urban Port Seawall
-  const dWest = normalizeAngleDiff(angle, Math.PI);
-  const harborIndent = -650 * Math.exp(-(dWest * dWest) / 0.16);
+  // North Alpine Cordillera Peninsula bulge
+  const dNorth = angularDiff(angle, -Math.PI * 0.5);
+  const northBulge = 920 * Math.exp(-(dNorth * dNorth) / (2 * 0.44 * 0.44));
 
-  return base + shape + alpinePeninsula + harborIndent;
+  // East Amazonian Peninsula bulge
+  const dEast = angularDiff(angle, 0.05);
+  const eastBulge = 280 * Math.exp(-(dEast * dEast) / (2 * 0.48 * 0.48));
+
+  // Sweeping SE Costa do Sol Beach Bay
+  const dBeach = angularDiff(angle, 1.02);
+  const beachBay = -680 * Math.exp(-(dBeach * dBeach) / (2 * 0.44 * 0.44));
+
+  // Gentle SW Desert Cape
+  const dDesert = angularDiff(angle, 2.22);
+  const desertCape = 240 * Math.exp(-(dDesert * dDesert) / (2 * 0.36 * 0.36));
+
+  return Math.max(2480, base + harmonic + harborIndent + northBulge + eastBulge + beachBay + desertCape);
 }
 
-// Compute 2 wooden beach piers directly from the real South-East bay coastline
-function createBeachPier(angle: number, lengthOut: number) {
-  const shoreR = getIslandCoastRadius(angle) - 24;
-  const tipR = getIslandCoastRadius(angle) + lengthOut;
-  return {
-    angle,
-    x1: Math.cos(angle) * shoreR,
-    z1: Math.sin(angle) * shoreR,
-    x2: Math.cos(angle) * tipR,
-    z2: Math.sin(angle) * tipR,
-    deckY: 2.5,
-  };
-}
+// Compute Wooden Beach Piers & Eastern Headland Lighthouse directly from the continental coastline
+const _pier1Angle = 0.82;
+const _pier1CoastR = getIslandCoastRadius(_pier1Angle);
+const _pier2Angle = 1.24;
+const _pier2CoastR = getIslandCoastRadius(_pier2Angle);
 
 export const BEACH_PIERS = [
-  createBeachPier(1.15, 92),
-  createBeachPier(0.90, 86),
+  {
+    angle: _pier1Angle,
+    x1: Math.cos(_pier1Angle) * (_pier1CoastR - 30),
+    z1: Math.sin(_pier1Angle) * (_pier1CoastR - 30),
+    x2: Math.cos(_pier1Angle) * (_pier1CoastR + 145),
+    z2: Math.sin(_pier1Angle) * (_pier1CoastR + 145),
+    deckY: 2.35,
+  },
+  {
+    angle: _pier2Angle,
+    x1: Math.cos(_pier2Angle) * (_pier2CoastR - 30),
+    z1: Math.sin(_pier2Angle) * (_pier2CoastR - 30),
+    x2: Math.cos(_pier2Angle) * (_pier2CoastR + 135),
+    z2: Math.sin(_pier2Angle) * (_pier2CoastR + 135),
+    deckY: 2.35,
+  },
 ] as const;
 
 export const BEACH_PIER = BEACH_PIERS[0];
 
-// Classic Red & White Lighthouse perched on the rocky headland just east of Costa do Sol Beach
-const LIGHTHOUSE_ANGLE = 0.61;
-const LIGHTHOUSE_R = getIslandCoastRadius(LIGHTHOUSE_ANGLE) - 34;
+const _lhAngle = 0.49;
+const _lhCoastR = getIslandCoastRadius(_lhAngle);
 export const LIGHTHOUSE_POS = {
-  x: Math.cos(LIGHTHOUSE_ANGLE) * LIGHTHOUSE_R,
-  z: Math.sin(LIGHTHOUSE_ANGLE) * LIGHTHOUSE_R,
+  x: Math.cos(_lhAngle) * (_lhCoastR - 110),
+  z: Math.sin(_lhAngle) * (_lhCoastR - 110),
 };
 
-/**
- * Shared polar contour wobble used by both the heightmap basin and the 3D lake water mesh
- * so the water shoreline matches the terrain crater cleanly around 360 degrees.
- */
 export function getLakeWobble(angle: number): number {
-  return 1 + 0.08 * Math.sin(angle * 3 + 0.4) + 0.04 * Math.cos(angle * 5 - 0.8);
+  return (
+    1 +
+    0.11 * Math.sin(angle * 3 + 0.6) +
+    0.07 * Math.cos(angle * 5 - 0.8) +
+    0.04 * Math.sin(angle * 2 + 1.4)
+  );
 }
 
-/**
- * Computes normalized distance to the interior reservoir lake (<= 1 is inside lake).
- */
 export function getLakeDistanceFactor(x: number, z: number): number {
   const dx = (x - LAKE_CENTER_X) / LAKE_RADIUS_X;
   const dz = (z - LAKE_CENTER_Z) / LAKE_RADIUS_Z;
   const angle = Math.atan2(dz, dx);
-  return Math.sqrt(dx * dx + dz * dz) / getLakeWobble(angle);
+  return Math.hypot(dx, dz) / getLakeWobble(angle);
 }
 
-/**
- * Analytical deterministic terrain height at any world (x, z).
- * Guarantees terrain mesh, rivers, building foundations, trees, farm, solar panels, cacti, palms,
- * wind turbines, lighthouse, helipads, and physics match identically with zero floating props.
- */
-export function getTerrainHeight(x: number, z: number): number {
-  const dist = Math.hypot(x, z);
+// ============================================================================
+// DETERMINISTIC MULTI-OCTAVE FBM CONTINENTAL TERRAIN ELEVATION
+// ============================================================================
+function getRawContinentalHeight(x: number, z: number): number {
+  const r = Math.hypot(x, z);
   const angle = Math.atan2(z, x);
   const coastR = getIslandCoastRadius(angle);
+  const distToSea = coastR - r;
+  const beachWeight = getBeachSectorWeight(angle);
 
-  // Beyond outer seabed
-  if (dist > coastR + 145) {
-    return -12.0;
+  // Far out at sea: smooth ocean floor
+  if (distToSea < -220) {
+    return -16.0;
   }
 
-  // Varied coastline profile: gentle sandy slope ONLY in Costa do Sol beach bay;
-  // steep sea cliffs / rocky walls / urban seawall everywhere else.
-  const beachW = getBeachSectorWeight(angle);
-  const innerDrop = 34 + beachW * 70; // 104m gentle sandy slope on beach vs 34m sharp cliff elsewhere
-  const outerDrop = 14 + beachW * 26; // 40m shallow beach vs 14m steep ocean plunge elsewhere
+  // Smooth coastal shoreline shelf (wide gentle golden sand slope aligned cleanly with Costa do Sol coastR)
+  const shelfStart = -130 - beachWeight * 25;
+  const shelfEnd = 210 - beachWeight * 188;
+  const coastalMask = smoothstep(shelfStart, shelfEnd, distToSea);
 
-  const landFactor = 1 - smoothstep(coastR - innerDrop, coastR + outerDrop, dist);
-  const seabed = -12.0 * smoothstep(coastR - 14, coastR + 105, dist);
+  // Base continental elevation: realistic plains with subtle macro FBM undulation
+  const macroNoise = fbm2D(x * 0.00055 + 4.1, z * 0.00055 - 2.3, 4);
+  const microNoise = fbm2D(x * 0.0024 - 7.8, z * 0.0024 + 5.2, 3);
+  let h = 4.2 + macroNoise * 14.5 + (microNoise - 0.5) * 4.5;
 
-  if (landFactor <= 0.001) {
-    return seabed;
-  }
+  // --- 1. AMAZONIAN FOREST RELIEF (Broad jungle plains + 18 vegetated hills + FBM ridges) ---
+  const forestW = getForestWeight(x, z);
+  if (forestW > 0.002) {
+    const fRidges = ridgedFbm2D(x * 0.00072 + 1.7, z * 0.00072 + 3.1, 4);
+    const fUndul = fbm2D(x * 0.0011 - 2.4, z * 0.0011 + 6.2, 3);
+    // Gentle lush baseline + organic rolling ridges across the 10x jungle
+    h += forestW * (10.5 + fUndul * 18.0 + Math.pow(fRidges, 1.55) * 44.0);
 
-  // Base island elevation: low sandy shore at beach, elevated cliff shelves elsewhere
-  const coastBiome = getCoastBiome(angle);
-  const cliffBaseElevation =
-    beachW > 0.5
-      ? 3.1
-      : coastBiome === 'port'
-      ? 3.1
-      : coastBiome === 'snow'
-      ? 17.5
-      : coastBiome === 'desert'
-      ? 13.5
-      : 12.2;
-
-  const baseElev = cliffBaseElevation * (1 - beachW) + 3.1 * beachW;
-  let h = baseElev * landFactor + seabed * (1 - landFactor);
-
-  const macroNoise =
-    Math.sin(x * 0.0046 + 0.4) * Math.cos(z * 0.0052 - 0.3) * 0.5 +
-    Math.sin((x + z) * 0.0072) * 0.3 +
-    Math.cos((x - z) * 0.012) * 0.2;
-
-  // === EAST DENSE FOREST ROLLING HILLS & DRAMATIC RIDGES ===
-  const forestW = getForestWeight(x, z) * landFactor;
-  if (forestW > 0.001) {
-    const forestHills = (17 + macroNoise * 18 + Math.sin(x * 0.010 - z * 0.009) * 6.5) * forestW;
-    h += Math.max(0, forestHills);
-
-    let hillBoost = 0;
     for (let i = 0; i < FOREST_HILLS.length; i++) {
-      const fh = FOREST_HILLS[i];
-      const fd = Math.hypot(x - fh.x, z - fh.z);
-      if (fd < fh.r * 2.2) {
-        const sigma = fh.r * 0.65;
-        const c = (fh.height - 14) * Math.exp(-(fd * fd) / (2 * sigma * sigma));
-        hillBoost = Math.max(hillBoost, c);
-      }
-    }
-    h += hillBoost * landFactor;
-  }
-
-  // === SOUTH-WEST DESERT DUNES, ROLLING MOUNDS & 9 STEPPED CANYON MESAS ===
-  const desertW = getDesertWeight(x, z) * landFactor;
-  if (desertW > 0.001) {
-    const dunes =
-      (Math.sin(x * 0.012 + z * 0.0075) * 5.2 +
-        Math.cos(x * 0.0085 - z * 0.0135) * 3.8 +
-        6.2) *
-      desertW;
-    h += Math.max(0, dunes);
-
-    for (const mesa of DESERT_MESAS) {
-      const md = Math.hypot((x - mesa.x) / mesa.rx, (z - mesa.z) / mesa.rz);
-      if (md < 1.55) {
-        const mesaLift = 1 - smoothstep(0.76, 1.32, md);
-        const terrace = 1 - smoothstep(1.12, 1.48, md);
-        const targetMesaH = Math.max(h, mesa.topY * mesaLift + 8.5 * terrace * (1 - mesaLift));
-        h = h * (1 - mesaLift * 0.94) + targetMesaH * (mesaLift * 0.94);
+      const hill = FOREST_HILLS[i];
+      const d = Math.hypot(x - hill.x, z - hill.z);
+      if (d < hill.r * 1.45) {
+        const u = Math.max(0, 1 - d / (hill.r * 1.45));
+        const hillNoise = 0.84 + 0.32 * ridgedFbm2D(x * 0.0021 + i * 2.3, z * 0.0021 - i * 1.7, 3);
+        const mound = Math.pow(u, 1.75) * hill.peakY * hillNoise;
+        h = Math.max(h, 12.0 + mound);
       }
     }
   }
 
-  // === FLATTEN 2x EXPANDED URBAN CENTER PLATEAU CLEANLY TO y = 3.0m ===
-  const urbanHalfW = (URBAN_BOUNDS.maxX - URBAN_BOUNDS.minX) * 0.5;
-  const urbanHalfD = (URBAN_BOUNDS.maxZ - URBAN_BOUNDS.minZ) * 0.5;
-  const urbanCx = (URBAN_BOUNDS.minX + URBAN_BOUNDS.maxX) * 0.5;
-  const urbanCz = (URBAN_BOUNDS.minZ + URBAN_BOUNDS.maxZ) * 0.5;
+  // --- 2. SNOW BIOME (Vast open Snow Plains on southern shelf + Towering Alpine Cordillera) ---
+  const snowW = getSnowWeight(x, z);
+  if (snowW > 0.002) {
+    // Broad Snow Plains plateau (z around -1850..-3100): smooth snowy tundra plains for landings/low passes
+    const plainBand =
+      snowW *
+      smoothstep(-1650, -2150, z) *
+      (1 - smoothstep(-2920, -3420, z));
+    const snowPlainH = 26.0 + fbm2D(x * 0.0009, z * 0.0009, 3) * 14.0;
+    h = h * (1 - plainBand * 0.85) + snowPlainH * (plainBand * 0.85);
 
-  const cityMask =
-    (1 - smoothstep(urbanHalfW - 14, urbanHalfW + 80, Math.abs(x - urbanCx))) *
-    (1 - smoothstep(urbanHalfD - 14, urbanHalfD + 80, Math.abs(z - urbanCz))) *
-    landFactor;
-  if (cityMask > 0.001) {
-    const urbanBlend = smoothstep(0.05, 0.72, cityMask);
-    h = h * (1 - urbanBlend) + 3.0 * urbanBlend;
-  }
+    // High Alpine Cordillera massif rising dramatically behind the snow plains
+    const alpineMask = snowW * smoothstep(-2680, -3560, z);
+    if (alpineMask > 0.001) {
+      const ridgeH = ridgedFbm2D(x * 0.00078 - 3.2, z * 0.00078 + 1.9, 4);
+      h += alpineMask * (34.0 + Math.pow(ridgeH, 1.45) * 118.0);
+    }
 
-  // Flatten 2x West Harbor Port apron between city west edge and concrete seawall
-  const portMask =
-    (1 - smoothstep(95, 155, Math.abs(x - -905))) *
-    (1 - smoothstep(260, 340, Math.abs(z - -15))) *
-    landFactor;
-  if (portMask > 0.001) {
-    const pb = smoothstep(0.05, 0.68, portMask);
-    h = h * (1 - pb) + 3.0 * pb;
-  }
-
-  // Flatten Coastal Airbase HQ plateau cleanly to y = 2.6m
-  const baseDist = Math.hypot(x - AIRBASE_CENTER.x, z - AIRBASE_CENTER.z);
-  if (baseDist < 140) {
-    const baseBlend = 1 - smoothstep(72, 134, baseDist);
-    h = h * (1 - baseBlend) + 2.6 * baseBlend;
-  }
-
-  // Flatten Costa do Sol Beach terrace & 2 Resort footprints cleanly behind sandy shore
-  if (beachW > 0.01) {
-    const beachStrip = smoothstep(coastR - 430, coastR - 110, dist) * beachW * landFactor;
-    h = h * (1 - beachStrip * 0.88) + 3.2 * (beachStrip * 0.88);
-  }
-
-  // Rocky headland shelf for the Lighthouse just east of Costa do Sol
-  const lhDist = Math.hypot(x - LIGHTHOUSE_POS.x, z - LIGHTHOUSE_POS.z);
-  if (lhDist < 44) {
-    const lhBlend = 1 - smoothstep(18, 42, lhDist);
-    h = h * (1 - lhBlend) + 13.5 * lhBlend;
-  }
-
-  // === CARVE CLOSED 360° RESERVOIR BASIN & CONTINUOUS CONTAINMENT RIM (East Forest) ===
-  const lakeFactor = getLakeDistanceFactor(x, z);
-  if (lakeFactor < 1.65) {
-    const rimOuterMask = 1 - smoothstep(1.22, 1.65, lakeFactor);
-    const lakeAng = Math.atan2(
-      (z - LAKE_CENTER_Z) / LAKE_RADIUS_Z,
-      (x - LAKE_CENTER_X) / LAKE_RADIUS_X
-    );
-    const rimTargetHeight =
-      22.5 + 2.8 * Math.sin(lakeAng * 2 - 0.5) + 1.8 * Math.cos(lakeAng * 4 + 0.9);
-    const raisedRim = Math.max(h, rimTargetHeight);
-    h = h * (1 - rimOuterMask) + raisedRim * rimOuterMask;
-
-    const basinBlend = 1 - smoothstep(0.76, 1.12, lakeFactor);
-    h = h * (1 - basinBlend) + 6.2 * basinBlend;
-  }
-
-  // === NORTH SNOW MOUNTAIN RANGE (12 Sculpted Alpine Peaks + Deep Glacial Valleys) ===
-  const snowW = getSnowWeight(x, z) * landFactor;
-  if (snowW > 0.001) {
-    let alpineSum = 0;
+    // 18 Dramatic Alpine Peaks (122m–342m)
     for (let i = 0; i < SNOW_PEAKS.length; i++) {
-      const p = SNOW_PEAKS[i];
-      const pd = Math.hypot((x - p.x) * 0.94, (z - p.z) * 1.02);
-      const sigma = p.r * 0.68;
-      const contrib = (p.height - 13) * Math.exp(-(pd * pd) / (2 * sigma * sigma));
-      alpineSum = Math.max(alpineSum, contrib) + Math.min(alpineSum, contrib) * 0.28;
+      const pk = SNOW_PEAKS[i];
+      const d = Math.hypot(x - pk.x, z - pk.z);
+      if (d < pk.r * 1.38) {
+        const u = Math.max(0, 1 - d / (pk.r * 1.38));
+        const crag = 0.86 + 0.24 * ridgedFbm2D(x * 0.0026 + i * 1.9, z * 0.0026 + i * 2.7, 3);
+        const mountainH = 22.0 + Math.pow(u, 1.62) * (pk.peakY - 22.0) * (i === 0 && d < 65 ? 1.0 : crag);
+        h = Math.max(h, mountainH);
+      }
     }
-    const alpineRugged =
-      (Math.sin(x * 0.022) * Math.cos(z * 0.020) * 5.2 + Math.cos((x - z) * 0.016) * 3.4) * snowW;
-    h += Math.max(0, (alpineSum + alpineRugged) * landFactor);
+
+    // Flat summit landing table for Pine Peak Helipad (H-06)
+    const dSummit = Math.hypot(x - SNOW_PEAK_POS.x, z - SNOW_PEAK_POS.z);
+    if (dSummit < 48) {
+      const t = 1 - smoothstep(20, 48, dSummit);
+      h = h * (1 - t) + SNOW_PEAK_POS.summitY * t;
+    }
+
+    // Flat terrace for Ski Base Lodge & Helipad (H-07)
+    const dSki = Math.hypot(x - SKI_BASE_POS.x, z - SKI_BASE_POS.z);
+    if (dSki < 130) {
+      const t = 1 - smoothstep(64, 130, dSki);
+      h = h * (1 - t) + SKI_BASE_POS.baseY * t;
+    }
+
+    // Flat terrace for Polar Plains Outpost (NEV-2)
+    const dPolarPad = Math.hypot(x - SNOW_PLAINS_PAD_POS.x, z - SNOW_PLAINS_PAD_POS.z);
+    if (dPolarPad < 115) {
+      const t = 1 - smoothstep(55, 115, dPolarPad);
+      h = h * (1 - t) + SNOW_PLAINS_PAD_POS.baseY * t;
+    }
+
+    // Flat summit shelf for East Alpine Radar Station
+    const dRadar = Math.hypot(x - RADAR_PEAK_POS.x, z - RADAR_PEAK_POS.z);
+    if (dRadar < 40) {
+      const t = 1 - smoothstep(18, 40, dRadar);
+      h = h * (1 - t) + 266.0 * t;
+    }
   }
 
-  // === CARVE 2 SINUOUS FOREST RIVER VALLEYS CLEANLY BELOW THEIR WATER LEVEL ===
-  const riverSample = getRiverSample(x, z);
-  if (riverSample.carveFactor > 0.001) {
-    const halfW = riverSample.width * 0.5;
-    const channelBlend = 1 - smoothstep(halfW * 0.65, halfW * 1.38, riverSample.dist);
-    const bankBlend = riverSample.carveFactor * (1 - channelBlend);
-    const bankTargetY = riverSample.waterY + 2.8;
-    const bedTargetY = riverSample.waterY - 4.2;
-    if (bankBlend > 0.001) {
-      h = h * (1 - bankBlend * 0.72) + Math.min(h, bankTargetY) * (bankBlend * 0.72);
+  // --- 3. GIANT DESERT BIOME (Arid Plains + Sculpted Dunes + 16 Red Sandstone Mesas) ---
+  const desertW = getDesertWeight(x, z);
+  if (desertW > 0.002) {
+    const duneWaves =
+      Math.sin(x * 0.0095 + z * 0.0052 + fbm2D(x * 0.0014, z * 0.0014, 2) * 3.0) * 4.8 +
+      fbm2D(x * 0.0012 + 8.3, z * 0.0012 - 4.1, 3) * 14.5;
+    const desertPlain = 16.5 + duneWaves;
+    h = h * (1 - desertW * 0.88) + desertPlain * (desertW * 0.88);
+
+    // 16 Flat-Topped Sandstone Mesas with steep terraced walls
+    for (let i = 0; i < DESERT_MESAS.length; i++) {
+      const m = DESERT_MESAS[i];
+      const md = Math.hypot((x - m.x) / m.rx, (z - m.z) / m.rz);
+      if (md < 1.55) {
+        const edgeNoise = 0.08 * (valueNoise2D(x * 0.008 + i, z * 0.008 - i) - 0.5);
+        const mesaMask = 1 - smoothstep(0.68 + edgeNoise, 1.38 + edgeNoise, md);
+        const stepped = mesaMask > 0.12 ? Math.pow(mesaMask, 0.52) : mesaMask;
+        h = Math.max(h, desertPlain + stepped * (m.topY - desertPlain));
+      }
     }
-    if (channelBlend > 0.001) {
-      h = h * (1 - channelBlend) + bedTargetY * channelBlend;
+
+    // Flat grading for Desert Canyon Outpost (DES-1) & Solar Power Station (DES-2)
+    const dDesPad = Math.hypot(x - DESERT_PAD_POS.x, z - DESERT_PAD_POS.z);
+    if (dDesPad < 110) {
+      const t = 1 - smoothstep(52, 110, dDesPad);
+      h = h * (1 - t) + DESERT_PAD_POS.baseY * t;
+    }
+    const dSolar = Math.hypot(x - SOLAR_STATION_POS.x, z - SOLAR_STATION_POS.z);
+    if (dSolar < 210) {
+      const t = 1 - smoothstep(120, 210, dSolar);
+      h = h * (1 - t) + SOLAR_STATION_POS.y * t;
     }
   }
 
-  // === DEDICATED FLAT HELIPAD, FARM & LANDMARK PLATEAUS ===
-  // 0. Farm / Plantation Zone ("Fazenda Vale Verde")
+  // --- 4. GIANT METROPOLIS, AIRBASE HQ & PORT APRON (Broad Flat Urban Plateau) ---
+  const inUrbanPadX = Math.max(0, URBAN_BOUNDS.minX - 180 - x, x - (URBAN_BOUNDS.maxX + 180));
+  const inUrbanPadZ = Math.max(0, URBAN_BOUNDS.minZ - 180 - z, z - (URBAN_BOUNDS.maxZ + 180));
+  const distUrban = Math.hypot(inUrbanPadX, inUrbanPadZ);
+  if (distUrban < 340) {
+    const urbanFlat = 1 - smoothstep(40, 340, distUrban);
+    h = h * (1 - urbanFlat) + 3.0 * urbanFlat;
+  }
+
+  // Airbase HQ coastal plateau (runway + hangars + helipad)
+  const dAirbase = Math.hypot((x - AIRBASE_CENTER.x) / 260, (z - AIRBASE_CENTER.z) / 220);
+  if (dAirbase < 1.45) {
+    const t = 1 - smoothstep(0.75, 1.45, dAirbase);
+    h = h * (1 - t) + 3.2 * t;
+  }
+
+  // West Port Quay concrete flat apron
+  if (x > PORT_QUAY_POS.x - 45 && x < URBAN_BOUNDS.minX + 120 && Math.abs(z - PORT_QUAY_POS.z) < 420) {
+    const tz = 1 - smoothstep(260, 420, Math.abs(z - PORT_QUAY_POS.z));
+    const tx = smoothstep(PORT_QUAY_POS.x - 45, PORT_QUAY_POS.x + 15, x);
+    const portFlat = tz * tx;
+    h = h * (1 - portFlat) + PORT_QUAY_POS.dockY * portFlat;
+  }
+
+  // --- 5. FARM VALLEY, FOREST BASE, DAM & RESERVOIR LAKE ---
   const farmW = getFarmWeight(x, z);
-  if (farmW > 0.001) {
-    const fb = smoothstep(0.05, 0.72, farmW);
-    h = h * (1 - fb) + FARM_REGION.groundY * fb;
+  if (farmW > 0.002) {
+    h = h * (1 - farmW * 0.92) + FARM_REGION.groundY * (farmW * 0.92);
   }
 
-  // 1. Pine Peak Summit Helipad (H-06)
-  const summitPadDist = Math.hypot(x - SNOW_PEAK_POS.x, z - SNOW_PEAK_POS.z);
-  if (summitPadDist < 46) {
-    const summitBlend = 1 - smoothstep(18, 44, summitPadDist);
-    h = h * (1 - summitBlend) + SNOW_PEAK_POS.summitY * summitBlend;
+  const dForestPad = Math.hypot(x - FOREST_PAD_POS.x, z - FOREST_PAD_POS.z);
+  if (dForestPad < 120) {
+    const t = 1 - smoothstep(55, 120, dForestPad);
+    h = h * (1 - t) + FOREST_PAD_POS.baseY * t;
   }
 
-  // 1B. East Alpine Horn Summit Radar Station pad
-  const radarDist = Math.hypot(x - RADAR_PEAK_POS.x, z - RADAR_PEAK_POS.z);
-  if (radarDist < 36) {
-    const rb = 1 - smoothstep(14, 34, radarDist);
-    h = h * (1 - rb) + 112.0 * rb;
+  const dDamPad = Math.hypot(x - DAM_PAD_X, z - DAM_PAD_Z);
+  if (dDamPad < 85) {
+    const t = 1 - smoothstep(38, 85, dDamPad);
+    h = h * (1 - t) + DAM_PAD_Y * t;
   }
 
-  // 2. Ski Resort Village & Slope Base plateau (H-07 + Larger 12-Chalet Alpine Village)
-  const skiBaseDist = Math.hypot(x - SKI_BASE_POS.x, z - SKI_BASE_POS.z);
-  if (skiBaseDist < 105) {
-    const skiBlend = 1 - smoothstep(62, 102, skiBaseDist);
-    h = h * (1 - skiBlend) + SKI_BASE_POS.baseY * skiBlend;
+  // Carve Reservoir Lake Basin
+  const lakeFactor = getLakeDistanceFactor(x, z);
+  if (lakeFactor < 1.32) {
+    const rimMask = smoothstep(0.95, 1.18, lakeFactor) * (1 - smoothstep(1.18, 1.32, lakeFactor));
+    h = Math.max(h, LAKE_WATER_LEVEL + 6.5 * rimMask);
+    if (lakeFactor < 1.06) {
+      const basinDepth = 1 - smoothstep(0.72, 1.06, lakeFactor);
+      const bedY = LAKE_WATER_LEVEL - 12.5 * basinDepth + 2.5 * (1 - basinDepth);
+      h = h * (1 - basinDepth) + bedY * basinDepth;
+    }
   }
 
-  // 3. Dam Overlook Helipad (H-05)
-  const damPadDist = Math.hypot(x - DAM_PAD_X, z - DAM_PAD_Z);
-  if (damPadDist < 48) {
-    const damBlend = 1 - smoothstep(22, 46, damPadDist);
-    h = h * (1 - damBlend) + DAM_PAD_Y * damBlend;
+  // --- 6. COSTA DO SOL WIDE GOLDEN SAND BEACH ---
+  if (beachWeight > 0.01 && distToSea > -155 && distToSea < 680) {
+    const sandSlope = smoothstep(-45, 420, distToSea) * 8.2 + 0.35;
+    const beachInfluence = beachWeight * (1 - smoothstep(380, 680, distToSea));
+    h = h * (1 - beachInfluence * 0.92) + sandSlope * (beachInfluence * 0.92);
   }
 
-  // 4. Dense Forest Ranger Base Helipad (FLO-1)
-  const forestPadDist = Math.hypot(x - FOREST_PAD_POS.x, z - FOREST_PAD_POS.z);
-  if (forestPadDist < 54) {
-    const fb = 1 - smoothstep(26, 52, forestPadDist);
-    h = h * (1 - fb) + FOREST_PAD_POS.y * fb;
+  const dBeachPad = Math.hypot(x - BEACH_PAD_POS.x, z - BEACH_PAD_POS.z);
+  if (dBeachPad < 90) {
+    const t = 1 - smoothstep(42, 90, dBeachPad);
+    h = h * (1 - t) + 5.2 * t;
   }
 
-  // 4B. Forest Campsite clearing
-  const campDist = Math.hypot(x - FOREST_CAMP_POS.x, z - FOREST_CAMP_POS.z);
-  if (campDist < 36) {
-    const cb = 1 - smoothstep(16, 34, campDist);
-    h = h * (1 - cb) + 20.0 * cb;
+  for (let i = 0; i < RESORT_HOTELS.length; i++) {
+    const res = RESORT_HOTELS[i];
+    const dr = Math.hypot(x - res.x, z - res.z);
+    if (dr < 95) {
+      const t = 1 - smoothstep(46, 95, dr);
+      h = h * (1 - t) + 5.6 * t;
+    }
   }
 
-  // 5. Desert Canyon Outpost Helipad (DES-1) & Solar Power Station (DES-2)
-  const desertPadDist = Math.hypot(x - DESERT_PAD_POS.x, z - DESERT_PAD_POS.z);
-  if (desertPadDist < 58) {
-    const db = 1 - smoothstep(28, 56, desertPadDist);
-    h = h * (1 - db) + DESERT_PAD_POS.y * db;
-  }
-  const solarDist = Math.hypot(x - SOLAR_STATION_POS.x, z - SOLAR_STATION_POS.z);
-  if (solarDist < 125) {
-    const sb = 1 - smoothstep(78, 122, solarDist);
-    h = h * (1 - sb) + SOLAR_STATION_POS.y * sb;
+  // Carve Winding Amazonian Rivers naturally into the surrounding relief (after beach slope so estuaries stay open)
+  const river = getRiverSample(x, z);
+  if (river.dist < river.halfWidth * 3.4 && distToSea > -25) {
+    const mouthFade = smoothstep(-25, 45, distToSea);
+    const bankNoise = (fbm2D(x * 0.012 + 3.1, z * 0.012 - 1.7, 2) - 0.5) * 1.25;
+    const valleySlope = (1 - smoothstep(river.halfWidth * 1.05, river.halfWidth * 3.4, river.dist)) * mouthFade;
+    const channelCarve = (1 - smoothstep(river.halfWidth * 0.22, river.halfWidth * 1.18, river.dist)) * mouthFade;
+
+    const naturalBankTarget = Math.max(
+      river.waterY + 1.05 + bankNoise * 0.35,
+      h * 0.32 + (river.waterY + 2.4 + bankNoise * 0.5) * 0.68
+    );
+    const valleyH = h * (1 - valleySlope) + naturalBankTarget * valleySlope;
+    const bedY = river.waterY - 4.2 + bankNoise * 0.3;
+    h = valleyH * (1 - channelCarve) + bedY * channelCarve;
   }
 
-  // 6. Costa do Sol Beach Helipad (SOL-1) & 2 Resort Hotel terraces
-  const beachPadDist = Math.hypot(x - BEACH_PAD_POS.x, z - BEACH_PAD_POS.z);
-  if (beachPadDist < 48) {
-    const bb = 1 - smoothstep(20, 46, beachPadDist);
-    h = h * (1 - bb) + BEACH_PAD_POS.y * bb;
+  // Coastal blend down to ocean seabed
+  const seaFloor = -16.0;
+  h = seaFloor * (1 - coastalMask) + h * coastalMask;
+
+  // Keep Harbor Bay ocean strictly below water immediately west of Port Quay
+  if (x < PORT_QUAY_POS.x - 24 && Math.abs(z - PORT_QUAY_POS.z) < 520) {
+    const bayDrop = smoothstep(PORT_QUAY_POS.x - 24, PORT_QUAY_POS.x - 120, x);
+    h = h * (1 - bayDrop) + -9.5 * bayDrop;
   }
-  for (const res of RESORT_HOTELS) {
-    const rDist = Math.hypot(x - res.x, z - res.z);
-    if (rDist < 56) {
-      const rsb = 1 - smoothstep(30, 54, rDist);
-      h = h * (1 - rsb) + 3.3 * rsb;
+
+  return h;
+}
+
+export function getTerrainHeight(x: number, z: number): number {
+  let h = getRawContinentalHeight(x, z);
+
+  // Gently grade cross-slope right underneath paved inter-biome highways so asphalt sits flush
+  // (Keep river channels carved open underneath highway bridge crossings)
+  const hw = getHighwaySample(x, z);
+  if (hw.dist < hw.halfWidth + 28) {
+    const riverAtPt = getRiverSample(x, z);
+    if (riverAtPt.dist > riverAtPt.halfWidth * 1.12) {
+      const centerH = Math.max(2.6, getRawContinentalHeight(hw.closestX, hw.closestZ));
+      const gradeBlend =
+        (1 - smoothstep(hw.halfWidth + 4.0, hw.halfWidth + 28, hw.dist)) *
+        smoothstep(riverAtPt.halfWidth * 1.12, riverAtPt.halfWidth * 1.85, riverAtPt.dist);
+      h = h * (1 - gradeBlend) + centerH * gradeBlend;
     }
   }
 
   return h;
 }
 
-/**
- * Returns the exact water surface Y if (x, z) is over ocean, interior lake, or either forest river; otherwise null.
- */
 export function getWaterLevelAt(x: number, z: number): number | null {
-  const terrain = getTerrainHeight(x, z);
-  if (terrain <= OCEAN_LEVEL + 0.08) return OCEAN_LEVEL;
-  if (getLakeDistanceFactor(x, z) < 1.0 && terrain < LAKE_WATER_LEVEL) return LAKE_WATER_LEVEL;
+  if (getLakeDistanceFactor(x, z) < 0.99) return LAKE_WATER_LEVEL;
   const river = getRiverSample(x, z);
-  if (river.inside && terrain < river.waterY) return river.waterY;
+  if (river.inRiver) return Math.max(OCEAN_LEVEL, river.waterY);
+  const h = getTerrainHeight(x, z);
+  if (h <= OCEAN_LEVEL + 0.08) return OCEAN_LEVEL;
+  // Park pond decorative water
+  const pd = Math.hypot((x - PARK_POND_POS.x) / PARK_POND_POS.rx, (z - PARK_POND_POS.z) / PARK_POND_POS.rz);
+  if (pd < 0.96) return 2.85;
   return null;
 }
 
-/**
- * Returns the surface water or land height at (x, z) for shadows, landings, and radar altimeter.
- */
 export function getSurfaceHeightAt(x: number, z: number): number {
-  const terrain = getTerrainHeight(x, z);
-  let surface = Math.max(terrain, OCEAN_LEVEL);
-  if (getLakeDistanceFactor(x, z) < 1.02) {
-    surface = Math.max(surface, LAKE_WATER_LEVEL);
-  }
-  const river = getRiverSample(x, z);
-  if (river.inside) {
-    surface = Math.max(surface, river.waterY);
-  }
-  return surface;
+  const terrainY = getTerrainHeight(x, z);
+  const waterY = getWaterLevelAt(x, z);
+  return waterY !== null ? Math.max(terrainY, waterY) : terrainY;
 }
 
 export function isOverWater(x: number, z: number): boolean {
-  return getWaterLevelAt(x, z) !== null;
+  const waterY = getWaterLevelAt(x, z);
+  if (waterY === null) return false;
+  return getTerrainHeight(x, z) < waterY - 0.15;
 }
 
-// === 2x EXPANDED CITY SKYLINE (~138 Curated Buildings + Tall Pointed Spire Skyscrapers + 9 Rooftop Helipads) ===
-// NS Axes: [-720, -610, -500, -390, -280, -160, 160, 270, 380]
-// Col centers: -755, -665, -555, -445, -335, -220, (Park band: -110, -40, 40, 110), 215, 325, 412
-// EW Axes: [-380, -280, -180, -90, 130, 230, 330, 440]
-// Row centers: -412, -330, -230, -135, (Park band: -35, 20, 75), 180, 280, 385, 476
-const CORE_LANDMARK_BUILDINGS: BuildingSpec[] = [
-  // === 9 SIGNATURE SKYSCRAPERS WITH ROOFTOP HELIPADS ===
-  {
-    id: 'b_central_tower',
-    x: 215,
-    z: 20,
-    width: 38,
-    depth: 38,
-    height: 112,
-    color: 0x9cb4ce,
-    accentColor: 0x1d5488,
-    style: 'tower',
-    hasHelipad: true,
-    helipadName: 'Torre Central',
-    helipadCode: 'H-01',
-    district: 'Centro Financeiro',
-  },
-  {
-    id: 'b_metro_hospital',
-    x: -220,
-    z: 180,
-    width: 38,
-    depth: 34,
-    height: 46,
-    color: 0xc5d0da,
-    accentColor: 0xd9383a,
-    style: 'hospital',
-    hasHelipad: true,
-    helipadName: 'Hospital Metropolitano',
-    helipadCode: 'H-02',
-    district: 'Setor Médico',
-  },
-  {
-    id: 'b_harbor_tower',
-    x: -555,
-    z: 20,
-    width: 36,
-    depth: 34,
-    height: 68,
-    color: 0x94b8c4,
-    accentColor: 0x167482,
-    style: 'tower',
-    hasHelipad: true,
-    helipadName: 'Torre do Porto',
-    helipadCode: 'H-03',
-    district: 'Zona Portuária',
-  },
-  {
-    id: 'b_park_plaza',
-    x: -40,
-    z: -135,
-    width: 38,
-    depth: 32,
-    height: 62,
-    color: 0xc9ae8c,
-    accentColor: 0xc26528,
-    style: 'office',
-    hasHelipad: true,
-    helipadName: 'Mirante do Parque',
-    helipadCode: 'H-04',
-    district: 'Parque Norte',
-  },
-  {
-    id: 'b_apex_tower',
-    x: 215,
-    z: 180,
-    width: 36,
-    depth: 36,
-    height: 94,
-    color: 0x92a9c4,
-    accentColor: 0x1d4e89,
-    style: 'tower',
-    hasHelipad: true,
-    helipadName: 'Torre Apex Financeira',
-    helipadCode: 'H-08',
-    district: 'Avenida Financeira',
-  },
-  {
-    id: 'b_south_hub',
-    x: -40,
-    z: 280,
-    width: 36,
-    depth: 32,
-    height: 54,
-    color: 0xb6c4cf,
-    accentColor: 0x2c6e8f,
-    style: 'office',
-    hasHelipad: true,
-    helipadName: 'Centro Executivo Sul',
-    helipadCode: 'H-09',
-    district: 'Distrito Sul',
-  },
-  {
-    id: 'b_zenith_tower',
-    x: 215,
-    z: -135,
-    width: 38,
-    depth: 36,
-    height: 124,
-    color: 0x8da6c2,
-    accentColor: 0x1b4775,
-    style: 'tower',
-    hasHelipad: true,
-    helipadName: 'Torre Zenith',
-    helipadCode: 'H-10',
-    district: 'Núcleo Financeiro',
-  },
-  {
-    id: 'b_atlantic_tower',
-    x: 325,
-    z: 20,
-    width: 36,
-    depth: 36,
-    height: 108,
-    color: 0x96b3c6,
-    accentColor: 0x185f78,
-    style: 'tower',
-    hasHelipad: true,
-    helipadName: 'Torre Atlântico',
-    helipadCode: 'H-11',
-    district: 'Eixo Leste',
-  },
-  {
-    id: 'b_metropole_tower',
-    x: -335,
-    z: -135,
-    width: 34,
-    depth: 34,
-    height: 96,
-    color: 0x9bb0c4,
-    accentColor: 0x2d5a84,
-    style: 'tower',
-    hasHelipad: true,
-    helipadName: 'Torre Metrópole',
-    helipadCode: 'H-12',
-    district: 'Midtown Oeste',
-  },
+// ============================================================================
+// GIANT METROPOLIS BUILDING LAYOUT (~420 Curated + Procedural Buildings)
+// ============================================================================
+function seededRand(seed: number): () => number {
+  let s = seed >>> 0;
+  return () => {
+    s = (s * 1664525 + 1013904223) >>> 0;
+    return s / 4294967296;
+  };
+}
 
-  // === ICONIC SUPER-TALL POINTED & SPIRE FINANCIAL SKYSCRAPERS (115m–166m + tall illuminated spires) ===
-  {
-    id: 'b_spire_solaris',
-    x: 215,
-    z: -35,
-    width: 36,
-    depth: 36,
-    height: 162,
-    color: 0x8ba7c4,
-    accentColor: 0x1a4978,
-    style: 'tower',
-    crownStyle: 'needle',
-    spireHeight: 42,
-  },
-  {
-    id: 'b_spire_obsidian',
-    x: 215,
-    z: 75,
-    width: 36,
-    depth: 36,
-    height: 148,
-    color: 0x7e94ad,
-    accentColor: 0x1e4066,
-    style: 'tower',
-    crownStyle: 'stepped_spire',
-    spireHeight: 36,
-  },
-  {
-    id: 'b_spire_meridian',
-    x: 325,
-    z: -35,
-    width: 34,
-    depth: 34,
-    height: 138,
-    color: 0x95b2c9,
-    accentColor: 0x225a82,
-    style: 'tower',
-    crownStyle: 'pyramid',
-    spireHeight: 30,
-  },
-  {
-    id: 'b_spire_horizon',
-    x: 325,
-    z: 75,
-    width: 34,
-    depth: 34,
-    height: 128,
-    color: 0xa2b6c8,
-    accentColor: 0x2a5f88,
-    style: 'tower',
-    crownStyle: 'stepped_spire',
-    spireHeight: 28,
-  },
-  {
-    id: 'b_spire_vanguard',
-    x: -220,
-    z: 20,
-    width: 36,
-    depth: 36,
-    height: 144,
-    color: 0x8ea9c4,
-    accentColor: 0x1e4d7a,
-    style: 'tower',
-    crownStyle: 'needle',
-    spireHeight: 38,
-  },
-  {
-    id: 'b_spire_kronos',
-    x: -220,
-    z: -35,
-    width: 34,
-    depth: 34,
-    height: 126,
-    color: 0x98b0c7,
-    accentColor: 0x28567d,
-    style: 'tower',
-    crownStyle: 'pyramid',
-    spireHeight: 28,
-  },
-  {
-    id: 'b_spire_aurora',
-    x: 215,
-    z: -230,
-    width: 34,
-    depth: 34,
-    height: 118,
-    color: 0x9cb4c9,
-    accentColor: 0x2c5c85,
-    style: 'tower',
-    crownStyle: 'stepped_spire',
-    spireHeight: 26,
-  },
-  {
-    id: 'b_spire_westgate',
-    x: -335,
-    z: 20,
-    width: 34,
-    depth: 34,
-    height: 114,
-    color: 0x96b0c4,
-    accentColor: 0x245a7c,
-    style: 'tower',
-    crownStyle: 'pyramid',
-    spireHeight: 24,
-  },
-  {
-    id: 'b_spire_emerald',
-    x: 40,
-    z: -135,
-    width: 34,
-    depth: 32,
-    height: 120,
-    color: 0x92b4ba,
-    accentColor: 0x1e6b73,
-    style: 'tower',
-    crownStyle: 'needle',
-    spireHeight: 32,
-  },
-  {
-    id: 'b_spire_capital',
-    x: 40,
-    z: 180,
-    width: 34,
-    depth: 32,
-    height: 112,
-    color: 0x9cb7c0,
-    accentColor: 0x267478,
-    style: 'tower',
-    crownStyle: 'stepped_spire',
-    spireHeight: 26,
-  },
-];
-
-// Procedurally fill the remaining 9x8 urban blocks cleanly with deterministic architectural zoning
 export const BUILDING_SPECS: BuildingSpec[] = (() => {
-  const list: BuildingSpec[] = [...CORE_LANDMARK_BUILDINGS];
-  const occupied = new Set<string>(
-    CORE_LANDMARK_BUILDINGS.map((b) => `${Math.round(b.x / 20)},${Math.round(b.z / 20)}`)
-  );
+  const list: BuildingSpec[] = [];
 
-  const palettes: Array<{ color: number; accent: number; style: BuildingSpec['style'] }> = [
-    { color: 0x9cb3c9, accent: 0x2c5c85, style: 'tower' },
-    { color: 0xadb9c4, accent: 0x3b6384, style: 'office' },
-    { color: 0xc2aa90, accent: 0x8f5638, style: 'office' },
-    { color: 0xaab7c4, accent: 0x355c7d, style: 'office' },
-    { color: 0xa4bac7, accent: 0x2a6b7c, style: 'office' },
-    { color: 0xc4aa92, accent: 0x9c5a38, style: 'residential' },
-    { color: 0xc7af96, accent: 0xb05e3a, style: 'residential' },
-    { color: 0xb3c2cc, accent: 0x426b8c, style: 'civic' },
-    { color: 0xc99c87, accent: 0xb24e3e, style: 'residential' },
-    { color: 0xadb9b2, accent: 0x477061, style: 'civic' },
-    { color: 0xcab394, accent: 0xb06e3a, style: 'residential' },
-    { color: 0x9db4c4, accent: 0x2b627d, style: 'tower' },
+  // 1. Curated Iconic Financial Skyscrapers, Hospital Central & 10 Rooftop Helipads
+  const landmarks: BuildingSpec[] = [
+    {
+      id: 'b_central_tower',
+      x: -770,
+      z: -160,
+      width: 56,
+      depth: 56,
+      height: 196,
+      color: 0x3b607a,
+      accentColor: 0x93c5fd,
+      style: 'tower',
+      hasHelipad: true,
+      helipadName: 'Torre Central Financeira',
+      helipadCode: 'H-01',
+      district: 'Centro Financeiro',
+    },
+    {
+      id: 'b_skyline_alpha',
+      x: -570,
+      z: -390,
+      width: 50,
+      depth: 50,
+      height: 174,
+      color: 0x475569,
+      accentColor: 0x7dd3fc,
+      style: 'tower',
+      hasHelipad: true,
+      helipadName: 'Edifício Horizonte',
+      helipadCode: 'H-02',
+      district: 'Centro Norte',
+    },
+    {
+      id: 'b_park_plaza',
+      x: 360,
+      z: -160,
+      width: 52,
+      depth: 48,
+      height: 158,
+      color: 0x52657a,
+      accentColor: 0xbae6fd,
+      style: 'tower',
+      hasHelipad: true,
+      helipadName: 'Park Plaza Corporate',
+      helipadCode: 'H-03',
+      district: 'Parque Central Leste',
+    },
+    {
+      id: 'b_harbor_trade',
+      x: -1430,
+      z: -160,
+      width: 52,
+      depth: 48,
+      height: 146,
+      color: 0x334e68,
+      accentColor: 0x60a5fa,
+      style: 'tower',
+      hasHelipad: true,
+      helipadName: 'World Harbor Trade',
+      helipadCode: 'H-04',
+      district: 'Distrito Portuário',
+    },
+    {
+      id: 'b_hospital_central',
+      x: -120,
+      z: 610,
+      width: 68,
+      depth: 52,
+      height: 62,
+      color: 0xe2e8f0,
+      accentColor: 0xef4444,
+      style: 'hospital',
+      hasHelipad: true,
+      helipadName: 'Hospital Central Metropolitano',
+      helipadCode: 'H-MED',
+      district: 'Distrito Médico',
+    },
+    {
+      id: 'b_apex_north',
+      x: 120,
+      z: -830,
+      width: 48,
+      depth: 48,
+      height: 142,
+      color: 0x3b4d61,
+      accentColor: 0x93c5fd,
+      style: 'tower',
+      hasHelipad: true,
+      helipadName: 'Torre Norte Express',
+      helipadCode: 'H-08',
+      district: 'Avenida Norte',
+    },
+    {
+      id: 'b_emerald_east',
+      x: 830,
+      z: 120,
+      width: 48,
+      depth: 48,
+      height: 132,
+      color: 0x2f5a60,
+      accentColor: 0x6ee7b7,
+      style: 'tower',
+      hasHelipad: true,
+      helipadName: 'Mirante Leste Business',
+      helipadCode: 'H-09',
+      district: 'Portal Leste',
+    },
+    {
+      id: 'b_south_boulevard',
+      x: 360,
+      z: 830,
+      width: 50,
+      depth: 46,
+      height: 126,
+      color: 0x4b5563,
+      accentColor: 0xfde68a,
+      style: 'tower',
+      hasHelipad: true,
+      helipadName: 'Boulevard Sul Tower',
+      helipadCode: 'H-10',
+      district: 'Boulevard Sul',
+    },
+    {
+      id: 'b_west_gate',
+      x: -1650,
+      z: 610,
+      width: 48,
+      depth: 46,
+      height: 118,
+      color: 0x475569,
+      accentColor: 0x93c5fd,
+      style: 'tower',
+      hasHelipad: true,
+      helipadName: 'Torre Portão Oeste',
+      helipadCode: 'H-11',
+      district: 'Distrito Oeste',
+    },
+    // Iconic Non-Helipad Spire Skyscrapers framing the Financial Core
+    {
+      id: 'b_spire_one',
+      x: -990,
+      z: -390,
+      width: 48,
+      depth: 48,
+      height: 186,
+      color: 0x34495e,
+      accentColor: 0x7dd3fc,
+      style: 'tower',
+      hasHelipad: false,
+      spireHeight: 34,
+      district: 'Centro Financeiro',
+    },
+    {
+      id: 'b_spire_two',
+      x: -770,
+      z: -610,
+      width: 46,
+      depth: 46,
+      height: 168,
+      color: 0x2c3e50,
+      accentColor: 0x60a5fa,
+      style: 'tower',
+      hasHelipad: false,
+      spireHeight: 28,
+      district: 'Centro Financeiro',
+    },
+    {
+      id: 'b_spire_three',
+      x: -990,
+      z: 120,
+      width: 46,
+      depth: 46,
+      height: 162,
+      color: 0x3b5978,
+      accentColor: 0x93c5fd,
+      style: 'tower',
+      hasHelipad: false,
+      spireHeight: 24,
+      district: 'Centro Financeiro',
+    },
+    {
+      id: 'b_spire_four',
+      x: 590,
+      z: -390,
+      width: 44,
+      depth: 44,
+      height: 152,
+      color: 0x475569,
+      accentColor: 0xbae6fd,
+      style: 'tower',
+      hasHelipad: false,
+      spireHeight: 22,
+      district: 'Parque Central Leste',
+    },
   ];
+  list.push(...landmarks);
 
-  // Deterministic pseudo-random helper
-  const hash = (a: number, b: number) => {
-    const s = Math.sin(a * 12.9898 + b * 78.233) * 43758.5453;
-    return s - Math.floor(s);
+  // 2. Procedural Metropolitan Blocks filling the 15x12 Avenue Grid (~400 diverse skyscrapers, offices & apartments)
+  const rand = seededRand(20260510);
+  const towerColors = [0x334155, 0x3f5368, 0x475569, 0x2c4257, 0x52657a, 0x3a4f63];
+  const officeColors = [0x64748b, 0x708090, 0x7a8896, 0x5b6a7a, 0x85929e, 0x6c7a89];
+  const resColors = [0xbdb2a5, 0xc9b9a6, 0xb0a496, 0x9fa8b0, 0xc2aa92, 0xa89f91, 0xd1c7bc];
+
+  const occupied = (cx: number, cz: number, minDist: number): boolean => {
+    for (let i = 0; i < list.length; i++) {
+      const b = list[i];
+      if (Math.abs(b.x - cx) < minDist && Math.abs(b.z - cz) < minDist) return true;
+    }
+    return false;
   };
 
-  // Standard block slot centers strictly between avenues
-  const colSlots = [-755, -665, -555, -445, -335, -220, -110, -40, 40, 110, 215, 325, 412];
-  const rowSlots = [-412, -330, -230, -135, -35, 20, 75, 180, 280, 385, 476];
+  let procIdx = 0;
+  for (let ix = 0; ix < URBAN_NS_AXES.length - 1; ix++) {
+    const x0 = URBAN_NS_AXES[ix];
+    const x1 = URBAN_NS_AXES[ix + 1];
+    const cellW = x1 - x0;
+    for (let iz = 0; iz < URBAN_EW_AXES.length - 1; iz++) {
+      const z0 = URBAN_EW_AXES[iz];
+      const z1 = URBAN_EW_AXES[iz + 1];
+      const cellD = z1 - z0;
+      const cellCX = (x0 + x1) * 0.5;
+      const cellCZ = (z0 + z1) * 0.5;
 
-  let idx = 0;
-  for (let c = 0; c < colSlots.length; c++) {
-    const bx = colSlots[c];
-    for (let r = 0; r < rowSlots.length; r++) {
-      const bz = rowSlots[r];
-
-      // Keep Grand Central Park & Arena Central Stadium completely clear
-      if (bx > -158 && bx < 158 && bz > -88 && bz < 128) continue;
-
-      // Keep West Harbor Port edge open on far NW/SW corners
-      if (bx < -700 && (bz < -260 || bz > 260)) continue;
-      if (bx > 395 && (bz < -280 || bz > 340)) continue;
-
-      // Skip if landmark already occupies this block
-      const key = `${Math.round(bx / 20)},${Math.round(bz / 20)}`;
-      if (occupied.has(key)) continue;
-
-      const hVal = hash(bx, bz);
-      // Leave occasional small breathing plazas on outer fringes for organic skyline silhouette
-      const distFromCore = Math.hypot((bx - 60) * 0.85, bz);
-      if (distFromCore > 480 && hVal < 0.22) continue;
-
-      // Height envelope: dramatic high-rises in Financial Core & Midtown, medium downtown, lower outer districts
-      const finPull = Math.exp(-Math.pow((bx - 215) / 230, 2) - Math.pow(bz / 260, 2));
-      const midPull = Math.exp(-Math.pow((bx + 220) / 260, 2) - Math.pow(bz / 260, 2));
-      const coreFactor = Math.max(finPull, midPull * 0.84);
-
-      const baseH = 18 + coreFactor * 74 + hVal * (14 + coreFactor * 28);
-      const height = Math.round(Math.max(15, Math.min(106, baseH)));
-
-      const pal = palettes[Math.floor(hash(bx * 1.7, bz * 2.3) * palettes.length)];
-      const isNarrowEdge = Math.abs(bx) > 700 || bx > 395 || bz < -390 || bz > 450;
-      const width = isNarrowEdge ? 26 : 30 + Math.floor(hash(bx + 7, bz) * 10);
-      const depth = isNarrowEdge ? 24 : 28 + Math.floor(hash(bx, bz + 11) * 8);
-
-      let crownStyle: BuildingSpec['crownStyle'] = 'flat';
-      let spireHeight: number | undefined;
-      if (height >= 76 && hVal > 0.55) {
-        crownStyle = hVal > 0.78 ? 'pyramid' : 'stepped_spire';
-        spireHeight = 16 + Math.round(hVal * 12);
+      // Skip Central Park & Arena Central Stadium footprints
+      if (
+        cellCX > PARK_RECT.minX - 18 &&
+        cellCX < PARK_RECT.maxX + 18 &&
+        cellCZ > PARK_RECT.minZ - 18 &&
+        cellCZ < PARK_RECT.maxZ + 18
+      ) {
+        continue;
+      }
+      if (
+        Math.hypot(
+          (cellCX - STADIUM_POS.x) / (STADIUM_POS.rx + 42),
+          (cellCZ - STADIUM_POS.z) / (STADIUM_POS.rz + 42)
+        ) < 1.0
+      ) {
+        continue;
       }
 
-      list.push({
-        id: `b_grid_${idx++}`,
-        x: bx,
-        z: bz,
-        width,
-        depth,
-        height,
-        color: pal.color,
-        accentColor: pal.accent,
-        style: height > 60 ? 'tower' : pal.style,
-        crownStyle,
-        spireHeight,
-      });
+      // Distance from Financial Downtown Core (-680, -180) drives skyscraper skyline silhouette
+      const coreDist = Math.hypot((cellCX + 680) / 1150, (cellCZ + 180) / 920);
+      // Outer fringe probability so city edges taper organically into suburbs
+      const edgeDist = Math.hypot((cellCX + 420) / 1720, (cellCZ - 40) / 1380);
+      if (edgeDist > 1.08 && rand() < 0.45) continue;
+
+      // Subdivide each large 220m block into 2x2 building plots
+      const subCols = cellW > 180 ? 2 : 1;
+      const subRows = cellD > 180 ? 2 : 1;
+
+      for (let sc = 0; sc < subCols; sc++) {
+        for (let sr = 0; sr < subRows; sr++) {
+          const px = x0 + 26 + ((sc + 0.5) / subCols) * (cellW - 52) + (rand() - 0.5) * 14;
+          const pz = z0 + 26 + ((sr + 0.5) / subRows) * (cellD - 52) + (rand() - 0.5) * 14;
+
+          if (occupied(px, pz, 56)) continue;
+          // Keep clear of highways & coast
+          const coastR = getIslandCoastRadius(Math.atan2(pz, px));
+          if (Math.hypot(px, pz) > coastR - 220) continue;
+
+          // Pick architectural style & height based on distance from Financial Core
+          let style: BuildingSpec['style'];
+          let height: number;
+          let width: number;
+          let depth: number;
+          let color: number;
+          let spireHeight: number | undefined;
+
+          const r = rand();
+          if (coreDist < 0.65) {
+            // Financial Core: Dense High-Rise Skyscrapers & Glass Towers
+            style = r < 0.68 ? 'tower' : 'office';
+            height = style === 'tower' ? 78 + rand() * 88 : 44 + rand() * 44;
+            width = 34 + rand() * 20;
+            depth = 34 + rand() * 20;
+            color =
+              style === 'tower'
+                ? towerColors[Math.floor(rand() * towerColors.length)]
+                : officeColors[Math.floor(rand() * officeColors.length)];
+            if (style === 'tower' && height > 125 && rand() < 0.35) {
+              spireHeight = 14 + rand() * 18;
+            }
+          } else if (coreDist < 1.15) {
+            // Mid-town Commercial & Mixed Residential Towers
+            style = r < 0.28 ? 'tower' : r < 0.72 ? 'office' : 'residential';
+            height =
+              style === 'tower'
+                ? 58 + rand() * 52
+                : style === 'office'
+                  ? 30 + rand() * 34
+                  : 20 + rand() * 24;
+            width = 30 + rand() * 22;
+            depth = 28 + rand() * 20;
+            color =
+              style === 'tower'
+                ? towerColors[Math.floor(rand() * towerColors.length)]
+                : style === 'office'
+                  ? officeColors[Math.floor(rand() * officeColors.length)]
+                  : resColors[Math.floor(rand() * resColors.length)];
+          } else {
+            // Outer Residential & Suburban Neighborhoods
+            if (rand() < 0.24) continue; // airy suburban spacing
+            style = r < 0.22 ? 'office' : 'residential';
+            height = style === 'office' ? 18 + rand() * 20 : 12 + rand() * 18;
+            width = 24 + rand() * 20;
+            depth = 24 + rand() * 18;
+            color =
+              style === 'office'
+                ? officeColors[Math.floor(rand() * officeColors.length)]
+                : resColors[Math.floor(rand() * resColors.length)];
+          }
+
+          list.push({
+            id: `b_city_${procIdx++}`,
+            x: Math.round(px),
+            z: Math.round(pz),
+            width: Math.round(width),
+            depth: Math.round(depth),
+            height: Math.round(height),
+            color,
+            accentColor: 0x93c5fd,
+            style,
+            hasHelipad: false,
+            spireHeight,
+            district:
+              coreDist < 0.65
+                ? 'Centro Financeiro'
+                : pz < -420
+                  ? 'Zona Norte'
+                  : pz > 580
+                    ? 'Zona Sul'
+                    : px > 320
+                      ? 'Zona Leste'
+                      : 'Zona Oeste',
+          });
+        }
+      }
     }
   }
+
   return list;
 })();
+
+export interface LocalStreetSpec {
+  axis: 'ns' | 'ew';
+  coord: number;
+  start: number;
+  end: number;
+  halfWidth: number;
+}
+
+export interface SidewalkRectSpec {
+  minX: number;
+  maxX: number;
+  minZ: number;
+  maxZ: number;
+}
+
+export interface UrbanInfillBuildingSpec {
+  id: string;
+  x: number;
+  z: number;
+  width: number;
+  depth: number;
+  height: number;
+  color: number;
+  kind: 'commercial' | 'residential' | 'warehouse';
+}
+
+export interface UrbanParkingLotSpec {
+  x: number;
+  z: number;
+  width: number;
+  depth: number;
+  rot90: boolean;
+}
+
+export interface UrbanPlazaSpec {
+  x: number;
+  z: number;
+  width: number;
+  depth: number;
+  hasFountain: boolean;
+}
+
+export const URBAN_BLOCK_LAYOUT: {
+  localStreets: LocalStreetSpec[];
+  sidewalkRects: SidewalkRectSpec[];
+  infillBuildings: UrbanInfillBuildingSpec[];
+  parkingLots: UrbanParkingLotSpec[];
+  urbanPlazas: UrbanPlazaSpec[];
+} = (() => {
+  const localStreets: LocalStreetSpec[] = [];
+  const sidewalkRects: SidewalkRectSpec[] = [];
+  const infillBuildings: UrbanInfillBuildingSpec[] = [];
+  const parkingLots: UrbanParkingLotSpec[] = [];
+  const urbanPlazas: UrbanPlazaSpec[] = [];
+
+  const rand = seededRand(20261202);
+  const localHalfW = 5.25; // 10.5m wide local neighborhood cross-streets
+
+  const isTerrainFlatUrban = (x: number, z: number): boolean => {
+    const h = getTerrainHeight(x, z);
+    return h >= 2.74 && h <= 3.28;
+  };
+
+  const nearRoundabout = (x: number, z: number, margin: number): boolean => {
+    for (let i = 0; i < URBAN_ROUNDABOUTS.length; i++) {
+      const rb = URBAN_ROUNDABOUTS[i];
+      if (Math.hypot(x - rb.x, z - rb.z) < rb.outerRadius + margin) return true;
+    }
+    return false;
+  };
+
+  const overlapsMajorBuilding = (
+    x: number,
+    z: number,
+    halfW: number,
+    halfD: number,
+    pad = 3.2
+  ): boolean => {
+    for (let i = 0; i < BUILDING_SPECS.length; i++) {
+      const b = BUILDING_SPECS[i];
+      if (
+        Math.abs(x - b.x) < halfW + b.width * 0.5 + pad &&
+        Math.abs(z - b.z) < halfD + b.depth * 0.5 + pad
+      ) {
+        return true;
+      }
+    }
+    return false;
+  };
+
+  const commColors = [0x64748b, 0x738294, 0x5c6d7e, 0x7e8d9e, 0x607080];
+  const resInfillColors = [0xbdb2a5, 0xc7b9a6, 0xaba194, 0xa3adb8, 0xc4ad95, 0xd0c6bb];
+  const warehouseColors = [0x6b7b8c, 0x7b8896, 0x5d6a78, 0x877b70];
+
+  const isCellValidFlat = (x0: number, x1: number, z0: number, z1: number): boolean => {
+    const cx = (x0 + x1) * 0.5;
+    const cz = (z0 + z1) * 0.5;
+    return (
+      isTerrainFlatUrban(cx, cz) &&
+      isTerrainFlatUrban(x0 + 18, z0 + 18) &&
+      isTerrainFlatUrban(x1 - 18, z0 + 18) &&
+      isTerrainFlatUrban(x0 + 18, z1 - 18) &&
+      isTerrainFlatUrban(x1 - 18, z1 - 18)
+    );
+  };
+
+  let infillIdx = 0;
+
+  for (let ix = 0; ix < URBAN_NS_AXES.length - 1; ix++) {
+    const x0 = URBAN_NS_AXES[ix];
+    const x1 = URBAN_NS_AXES[ix + 1];
+    const hwLeft = getUrbanAxisHalfWidth('ns', x0);
+    const hwRight = getUrbanAxisHalfWidth('ns', x1);
+
+    for (let iz = 0; iz < URBAN_EW_AXES.length - 1; iz++) {
+      const z0 = URBAN_EW_AXES[iz];
+      const z1 = URBAN_EW_AXES[iz + 1];
+      const hwTop = getUrbanAxisHalfWidth('ew', z0);
+      const hwBot = getUrbanAxisHalfWidth('ew', z1);
+
+      const cellCX = (x0 + x1) * 0.5;
+      const cellCZ = (z0 + z1) * 0.5;
+
+      // Skip Central Park & Arena Central Stadium
+      if (
+        cellCX > PARK_RECT.minX - 18 &&
+        cellCX < PARK_RECT.maxX + 18 &&
+        cellCZ > PARK_RECT.minZ - 18 &&
+        cellCZ < PARK_RECT.maxZ + 18
+      ) {
+        continue;
+      }
+      if (
+        Math.hypot(
+          (cellCX - STADIUM_POS.x) / (STADIUM_POS.rx + 42),
+          (cellCZ - STADIUM_POS.z) / (STADIUM_POS.rz + 42)
+        ) < 1.0
+      ) {
+        continue;
+      }
+
+      if (!isCellValidFlat(x0, x1, z0, z1)) continue;
+
+      const mx = cellCX;
+      const mz = cellCZ;
+      let okNS = x1 - x0 >= 180;
+      let okEW = z1 - z0 >= 180;
+
+      for (let i = 0; i < BUILDING_SPECS.length; i++) {
+        const b = BUILDING_SPECS[i];
+        if (
+          b.x + b.width * 0.5 > x0 &&
+          b.x - b.width * 0.5 < x1 &&
+          b.z + b.depth * 0.5 > z0 &&
+          b.z - b.depth * 0.5 < z1
+        ) {
+          if (Math.abs(b.x - mx) < b.width * 0.5 + 8.5) okNS = false;
+          if (Math.abs(b.z - mz) < b.depth * 0.5 + 8.5) okEW = false;
+        }
+      }
+
+      if (okNS && (nearRoundabout(mx, z0, 4) || nearRoundabout(mx, z1, 4))) okNS = false;
+      if (okEW && (nearRoundabout(x0, mz, 4) || nearRoundabout(x1, mz, 4))) okEW = false;
+
+      if (okNS) {
+        localStreets.push({
+          axis: 'ns',
+          coord: mx,
+          start: z0 + hwTop,
+          end: z1 - hwBot,
+          halfWidth: localHalfW,
+        });
+      }
+      if (okEW) {
+        localStreets.push({
+          axis: 'ew',
+          coord: mz,
+          start: x0 + hwLeft,
+          end: x1 - hwRight,
+          halfWidth: localHalfW,
+        });
+      }
+
+      const xSplits: Array<[number, number]> = okNS
+        ? [
+            [x0 + hwLeft, mx - localHalfW],
+            [mx + localHalfW, x1 - hwRight],
+          ]
+        : [[x0 + hwLeft, x1 - hwRight]];
+
+      const zSplits: Array<[number, number]> = okEW
+        ? [
+            [z0 + hwTop, mz - localHalfW],
+            [mz + localHalfW, z1 - hwBot],
+          ]
+        : [[z0 + hwTop, z1 - hwBot]];
+
+      for (const [sx0, sx1] of xSplits) {
+        for (const [sz0, sz1] of zSplits) {
+          const sw = sx1 - sx0;
+          const sd = sz1 - sz0;
+          if (sw < 28 || sd < 28) continue;
+
+          sidewalkRects.push({ minX: sx0, maxX: sx1, minZ: sz0, maxZ: sz1 });
+
+          // Populate open interior sub-lots inside this sidewalk quadra
+          const subCx = (sx0 + sx1) * 0.5;
+          const subCz = (sz0 + sz1) * 0.5;
+          const coreDist = Math.hypot((subCx + 680) / 1150, (subCz + 180) / 920);
+          const isWestIndustrial = subCx < -1280 && Math.abs(subCz) < 920;
+
+          // Subdivide each sub-quadra into compact ~34-44m infill slots (2x2 if wide, or 1x1)
+          const inset = 4.5;
+          const innerW = sw - inset * 2;
+          const innerD = sd - inset * 2;
+          const cols = innerW >= 62 ? 2 : 1;
+          const rows = innerD >= 62 ? 2 : 1;
+          const slotW = innerW / cols;
+          const slotD = innerD / rows;
+
+          for (let c = 0; c < cols; c++) {
+            for (let r = 0; r < rows; r++) {
+              const lx = sx0 + inset + (c + 0.5) * slotW;
+              const lz = sz0 + inset + (r + 0.5) * slotD;
+
+              if (nearRoundabout(lx, lz, Math.max(slotW, slotD) * 0.45)) continue;
+              // Skip if a landmark/procedural BUILDING_SPEC already occupies this slot
+              if (overlapsMajorBuilding(lx, lz, slotW * 0.36, slotD * 0.36, 3.0)) continue;
+
+              const roll = rand();
+              const maxBoxW = Math.min(34, slotW - 5);
+              const maxBoxD = Math.min(34, slotD - 5);
+              if (maxBoxW < 15 || maxBoxD < 15) continue;
+
+              if (roll < 0.24) {
+                // Marked Asphalt Parking Lot
+                parkingLots.push({
+                  x: Math.round(lx),
+                  z: Math.round(lz),
+                  width: Math.round(maxBoxW * (0.78 + rand() * 0.18)),
+                  depth: Math.round(maxBoxD * (0.78 + rand() * 0.18)),
+                  rot90: rand() < 0.5,
+                });
+              } else if (roll < 0.44) {
+                // Wooded Urban Plaza / Pocket Park
+                urbanPlazas.push({
+                  x: Math.round(lx),
+                  z: Math.round(lz),
+                  width: Math.round(maxBoxW * (0.8 + rand() * 0.16)),
+                  depth: Math.round(maxBoxD * (0.8 + rand() * 0.16)),
+                  hasFountain: rand() < 0.38,
+                });
+              } else {
+                // Dense Side-by-Side Infill Building (Storefront / Mid-Rise / Warehouse)
+                let kind: UrbanInfillBuildingSpec['kind'];
+                let height: number;
+                let color: number;
+                if (isWestIndustrial && rand() < 0.58) {
+                  kind = 'warehouse';
+                  height = 7 + rand() * 4.5;
+                  color = warehouseColors[Math.floor(rand() * warehouseColors.length)];
+                } else if (coreDist < 0.85 || rand() < 0.48) {
+                  kind = 'commercial';
+                  height = coreDist < 0.72 ? 14 + rand() * 18 : 8 + rand() * 11;
+                  color = commColors[Math.floor(rand() * commColors.length)];
+                } else {
+                  kind = 'residential';
+                  height = 10 + rand() * 14;
+                  color = resInfillColors[Math.floor(rand() * resInfillColors.length)];
+                }
+                const bw = Math.round(maxBoxW * (0.68 + rand() * 0.24));
+                const bd = Math.round(maxBoxD * (0.68 + rand() * 0.24));
+                if (!overlapsMajorBuilding(lx, lz, bw * 0.5, bd * 0.5, 2.2)) {
+                  infillBuildings.push({
+                    id: `b_infill_${infillIdx++}`,
+                    x: Math.round(lx),
+                    z: Math.round(lz),
+                    width: bw,
+                    depth: bd,
+                    height: Math.round(height),
+                    color,
+                    kind,
+                  });
+                }
+              }
+            }
+          }
+        }
+      }
+    }
+  }
+
+  return { localStreets, sidewalkRects, infillBuildings, parkingLots, urbanPlazas };
+})();
+
+// ============================================================================
+// SINGLE SOURCE OF TRUTH: VALIDATED PAVED URBAN GRAPH & CONTINENTAL HIGHWAYS
+// Consumed identically by WorldBuilder (asphalt meshes), LivingWorldSystem
+// (ambient traffic), SpecialMissionsSystem (pursuit), and Tactical Minimap.
+// ============================================================================
+export const URBAN_ROAD_SURFACE_Y = 3.04;
+export const URBAN_INTERSECTION_SURFACE_Y = 3.052;
+export const URBAN_ROUNDABOUT_SURFACE_Y = 3.058;
+
+const TERRAIN_ORIGIN = -7200;
+const TERRAIN_GRID_STEP = 30;
+
+/**
+ * Samples the exact 30m x 30m chunked terrain triangle height rendered by WorldBuilder.ts
+ * so highways and vehicles never sink below interpolated terrain triangles.
+ */
+export function sampleTerrainMeshTriY(x: number, z: number): number {
+  const gx = Math.floor((x - TERRAIN_ORIGIN) / TERRAIN_GRID_STEP);
+  const gz = Math.floor((z - TERRAIN_ORIGIN) / TERRAIN_GRID_STEP);
+  const x0 = TERRAIN_ORIGIN + gx * TERRAIN_GRID_STEP;
+  const z0 = TERRAIN_ORIGIN + gz * TERRAIN_GRID_STEP;
+  const fx = Math.max(0, Math.min(1, (x - x0) / TERRAIN_GRID_STEP));
+  const fz = Math.max(0, Math.min(1, (z - z0) / TERRAIN_GRID_STEP));
+
+  const h00 = getTerrainHeight(x0, z0);
+  const h10 = getTerrainHeight(x0 + TERRAIN_GRID_STEP, z0);
+  const h01 = getTerrainHeight(x0, z0 + TERRAIN_GRID_STEP);
+  const h11 = getTerrainHeight(x0 + TERRAIN_GRID_STEP, z0 + TERRAIN_GRID_STEP);
+
+  if (fx + fz <= 1) {
+    return h00 + fx * (h10 - h00) + fz * (h01 - h00);
+  }
+  return h11 + (1 - fx) * (h01 - h11) + (1 - fz) * (h10 - h11);
+}
+
+export function isPointOnBeachSand(x: number, z: number): boolean {
+  const angle = Math.atan2(z, x);
+  const beachW = getBeachSectorWeight(angle);
+  if (beachW <= 0.04) return false;
+  const coastR = getIslandCoastRadius(angle);
+  const distToSea = coastR - Math.hypot(x, z);
+  if (distToSea >= 740) return false;
+  const h = getTerrainHeight(x, z);
+  return h < 13.0;
+}
+
+export function isValidUrbanRoadPoint(x: number, z: number, halfW: number): boolean {
+  if (
+    x < URBAN_BOUNDS.minX + 4 ||
+    x > URBAN_BOUNDS.maxX - 4 ||
+    z < URBAN_BOUNDS.minZ + 4 ||
+    z > URBAN_BOUNDS.maxZ - 4
+  ) {
+    return false;
+  }
+  if (getLakeDistanceFactor(x, z) < 1.52) return false;
+  if (Math.hypot(x - DAM_X, z - DAM_Z) < 42) return false;
+  if (
+    x >= PARK_RECT.minX - 1 &&
+    x <= PARK_RECT.maxX + 1 &&
+    z >= PARK_RECT.minZ - 1 &&
+    z <= PARK_RECT.maxZ + 1
+  ) {
+    return false;
+  }
+  if (
+    Math.hypot(
+      (x - STADIUM_POS.x) / (STADIUM_POS.rx + 18),
+      (z - STADIUM_POS.z) / (STADIUM_POS.rz + 18)
+    ) < 1.0
+  ) {
+    return false;
+  }
+  if (Math.hypot(x - AIRBASE_CENTER.x, z - AIRBASE_CENTER.z) < 120) return false;
+  if (Math.hypot(x - BEACH_PAD_POS.x, z - BEACH_PAD_POS.z) < 75) return false;
+  if (isPointOnBeachSand(x, z)) return false;
+
+  const hCenter = getTerrainHeight(x, z);
+  const h1 = getTerrainHeight(x - halfW, z - halfW);
+  const h2 = getTerrainHeight(x + halfW, z - halfW);
+  const h3 = getTerrainHeight(x - halfW, z + halfW);
+  const h4 = getTerrainHeight(x + halfW, z + halfW);
+  const minH = Math.min(hCenter, h1, h2, h3, h4);
+  const maxH = Math.max(hCenter, h1, h2, h3, h4);
+  if (minH < 2.72 || maxH > 3.32) return false;
+  if (maxH - minH > 0.25) return false;
+  return true;
+}
+
+function getUrbanDistrictLabel(x: number, z: number): string {
+  if (x <= -1400) return 'Zona Portuária';
+  if (x >= 400) return 'Zona Leste';
+  if (z <= -500) return 'Distrito Norte';
+  if (z >= 600) return 'Distrito Sul';
+  if (x <= -450) return 'Centro Financeiro';
+  return 'Avenida Central';
+}
+
+function findUrbanRoundaboutAt(x: number, z: number): UrbanRoundaboutSpec | null {
+  for (let i = 0; i < URBAN_ROUNDABOUTS.length; i++) {
+    const rb = URBAN_ROUNDABOUTS[i];
+    if (Math.abs(rb.x - x) < 1 && Math.abs(rb.z - z) < 1) return rb;
+  }
+  return null;
+}
+
+export interface PavedUrbanNode {
+  id: number;
+  x: number;
+  z: number;
+  neighbors: number[];
+  district: string;
+}
+
+export interface PavedUrbanIntersection {
+  x: number;
+  z: number;
+  padW: number;
+  padD: number;
+  hwX: number;
+  hwZ: number;
+  isMajorSignal: boolean;
+  surfaceY: number;
+}
+
+export interface PavedUrbanEdge {
+  fromId: number;
+  toId: number;
+  axis: 'ns' | 'ew';
+  coord: number;
+  startS: number;
+  endS: number;
+  width: number;
+  halfWidth: number;
+  isMainAvenue: boolean;
+  tileMeters: number;
+  surfaceY: number;
+}
+
+export interface PavedUrbanGraph {
+  nodes: PavedUrbanNode[];
+  intersections: PavedUrbanIntersection[];
+  edges: PavedUrbanEdge[];
+}
+
+export const PAVED_URBAN_GRAPH: PavedUrbanGraph = (() => {
+  const nodes: PavedUrbanNode[] = [];
+  const intersections: PavedUrbanIntersection[] = [];
+  const edges: PavedUrbanEdge[] = [];
+  const gridNodeId = new Map<string, number>();
+
+  for (let ix = 0; ix < URBAN_NS_AXES.length; ix++) {
+    const ax = URBAN_NS_AXES[ix];
+    const hwX = getUrbanAxisHalfWidth('ns', ax);
+    const isMainX = isMainAvenueAxis('ns', ax);
+    for (let iz = 0; iz < URBAN_EW_AXES.length; iz++) {
+      const az = URBAN_EW_AXES[iz];
+      const hwZ = getUrbanAxisHalfWidth('ew', az);
+      const isMainZ = isMainAvenueAxis('ew', az);
+      if (!isValidUrbanRoadPoint(ax, az, Math.max(hwX, hwZ) * 0.7)) continue;
+
+      const id = nodes.length;
+      nodes.push({
+        id,
+        x: ax,
+        z: az,
+        neighbors: [],
+        district: getUrbanDistrictLabel(ax, az),
+      });
+      gridNodeId.set(`${ix}_${iz}`, id);
+
+      if (!findUrbanRoundaboutAt(ax, az)) {
+        intersections.push({
+          x: ax,
+          z: az,
+          padW: hwX * 2 + 2.0,
+          padD: hwZ * 2 + 2.0,
+          hwX,
+          hwZ,
+          isMajorSignal: isMainX && isMainZ,
+          surfaceY: URBAN_INTERSECTION_SURFACE_Y,
+        });
+      }
+    }
+  }
+
+  const getTrimAtGridNode = (
+    _axis: 'ns' | 'ew',
+    x: number,
+    z: number,
+    crossAxis: 'ns' | 'ew',
+    crossCoord: number
+  ): number => {
+    const rb = findUrbanRoundaboutAt(x, z);
+    // Trim 2.2m inside outerRadius (31.8m -> corners at 33.65m < 34.0m) so asphalt joins roundabout cleanly with zero gap or sidewalk overlap
+    if (rb) return rb.outerRadius - 2.2;
+    return getUrbanAxisHalfWidth(crossAxis, crossCoord) + 1.0;
+  };
+
+  const tryAddGridEdge = (
+    idA: number | undefined,
+    idB: number | undefined,
+    axis: 'ns' | 'ew'
+  ) => {
+    if (idA === undefined || idB === undefined) return;
+    const nodeA = nodes[idA];
+    const nodeB = nodes[idB];
+    const fixedCoord = axis === 'ns' ? nodeA.x : nodeA.z;
+    const sA = axis === 'ns' ? nodeA.z : nodeA.x;
+    const sB = axis === 'ns' ? nodeB.z : nodeB.x;
+    const halfW = getUrbanAxisHalfWidth(axis, fixedCoord);
+    const crossAxis: 'ns' | 'ew' = axis === 'ns' ? 'ew' : 'ns';
+    const trimA = getTrimAtGridNode(axis, nodeA.x, nodeA.z, crossAxis, sA);
+    const trimB = getTrimAtGridNode(axis, nodeB.x, nodeB.z, crossAxis, sB);
+    const startS = sA + trimA;
+    const endS = sB - trimB;
+    if (endS - startS < 5) return;
+
+    const fullLen = sB - sA;
+    const steps = Math.max(8, Math.ceil(fullLen / 8));
+    for (let s = 0; s <= steps; s++) {
+      const t = s / steps;
+      const sx = nodeA.x + (nodeB.x - nodeA.x) * t;
+      const sz = nodeA.z + (nodeB.z - nodeA.z) * t;
+      if (!isValidUrbanRoadPoint(sx, sz, halfW * 0.55)) return;
+    }
+
+    const isMain = isMainAvenueAxis(axis, fixedCoord);
+    edges.push({
+      fromId: idA,
+      toId: idB,
+      axis,
+      coord: fixedCoord,
+      startS,
+      endS,
+      width: halfW * 2,
+      halfWidth: halfW,
+      isMainAvenue: isMain,
+      tileMeters: isMain ? 24 : 18,
+      surfaceY: URBAN_ROAD_SURFACE_Y,
+    });
+    nodeA.neighbors.push(idB);
+    nodeB.neighbors.push(idA);
+  };
+
+  for (let ix = 0; ix < URBAN_NS_AXES.length; ix++) {
+    for (let iz = 0; iz < URBAN_EW_AXES.length; iz++) {
+      const id = gridNodeId.get(`${ix}_${iz}`);
+      if (id === undefined) continue;
+      if (iz + 1 < URBAN_EW_AXES.length) {
+        tryAddGridEdge(id, gridNodeId.get(`${ix}_${iz + 1}`), 'ns');
+      }
+      if (ix + 1 < URBAN_NS_AXES.length) {
+        tryAddGridEdge(id, gridNodeId.get(`${ix + 1}_${iz}`), 'ew');
+      }
+    }
+  }
+
+  return { nodes, intersections, edges };
+})();
+
+export interface PavedHighwayVertex {
+  x: number;
+  y: number;
+  z: number;
+  nx: number;
+  nz: number;
+  segLen: number;
+  cumDist: number;
+}
+
+export interface PavedHighwaySpec {
+  id: string;
+  name: string;
+  width: number;
+  halfWidth: number;
+  tileMeters: number;
+  rbX: number;
+  rbZ: number;
+  rbInnerR: number;
+  rbOuterR: number;
+  pts: PavedHighwayVertex[];
+}
+
+function isValidHighwaySample(x: number, z: number): boolean {
+  if (isPointOnBeachSand(x, z)) return false;
+  if (Math.hypot(x - AIRBASE_CENTER.x, z - AIRBASE_CENTER.z) < 200) return false;
+  if (Math.hypot(x - BEACH_PAD_POS.x, z - BEACH_PAD_POS.z) < 120) return false;
+  if (getLakeDistanceFactor(x, z) < 1.35) return false;
+  const coastR = getIslandCoastRadius(Math.atan2(z, x));
+  if (coastR - Math.hypot(x, z) < 40) return false;
+  return true;
+}
+
+export const PAVED_HIGHWAYS: PavedHighwaySpec[] = HIGHWAY_ROUTES.map((hw) => {
+  const dense: Array<{ x: number; z: number }> = [];
+  for (let i = 0; i < hw.points.length - 1; i++) {
+    const p0 = hw.points[i];
+    const p1 = hw.points[i + 1];
+    const segLen = Math.hypot(p1.x - p0.x, p1.z - p0.z);
+    const subSteps = Math.max(1, Math.ceil(segLen / 30));
+    for (let s = 0; s < subSteps; s++) {
+      const t = s / subSteps;
+      dense.push({ x: p0.x + (p1.x - p0.x) * t, z: p0.z + (p1.z - p0.z) * t });
+    }
+  }
+  dense.push(hw.points[hw.points.length - 1]);
+
+  const clipped: Array<{ x: number; z: number }> = [];
+  // Start 2.2m inside the 34m roundabout circle (31.8m) so corners (33.05m < 34m) join roundabout seamlessly
+  const startTrim = 31.8;
+  let cumDist = 0;
+  for (let i = 0; i < dense.length - 1; i++) {
+    const a = dense[i];
+    const b = dense[i + 1];
+    const dx = b.x - a.x;
+    const dz = b.z - a.z;
+    const len = Math.hypot(dx, dz) || 1;
+    const prevDist = cumDist;
+    cumDist += len;
+    if (cumDist <= startTrim) continue;
+
+    let ax = a.x;
+    let az = a.z;
+    if (prevDist < startTrim) {
+      const clipT = (startTrim - prevDist) / len;
+      ax = a.x + dx * clipT;
+      az = a.z + dz * clipT;
+    }
+    if (!isValidHighwaySample(ax, az) || !isValidHighwaySample(b.x, b.z)) {
+      break;
+    }
+    if (clipped.length === 0) {
+      clipped.push({ x: ax, z: az });
+    }
+    clipped.push({ x: b.x, z: b.z });
+  }
+
+  const segRightX: number[] = [];
+  const segRightZ: number[] = [];
+  const segLens: number[] = [];
+  for (let i = 0; i < clipped.length - 1; i++) {
+    const dx = clipped[i + 1].x - clipped[i].x;
+    const dz = clipped[i + 1].z - clipped[i].z;
+    const len = Math.max(1, Math.hypot(dx, dz));
+    segRightX.push(-dz / len);
+    segRightZ.push(dx / len);
+    segLens.push(len);
+  }
+
+  const halfW = hw.width * 0.5;
+  const sampleVertexY = (px: number, pz: number, nx: number, nz: number, distFromRb: number): number => {
+    const r = getRiverSample(px, pz);
+    const bridgeLift =
+      r.dist < r.halfWidth * 1.95
+        ? r.waterY + 2.0 * (1 - smoothstep(r.halfWidth * 0.9, r.halfWidth * 1.95, r.dist))
+        : -999;
+    const hCenter = getTerrainHeight(px, pz);
+    const triC = sampleTerrainMeshTriY(px, pz);
+    const triL = sampleTerrainMeshTriY(px - nx * halfW, pz - nz * halfW);
+    const triR = sampleTerrainMeshTriY(px + nx * halfW, pz + nz * halfW);
+    const rawH = Math.max(2.6, hCenter, triC, triL, triR, bridgeLift) + 0.3;
+    // Smoothly blend from roundabout surface height (3.058m) so highway connects flush with zero lip
+    const rampT = smoothstep(8, 72, distFromRb);
+    const minTriClear = Math.max(triC, triL, triR) + 0.055;
+    return Math.max(minTriClear, URBAN_ROUNDABOUT_SURFACE_Y * (1 - rampT) + rawH * rampT);
+  };
+
+  let runningDist = 0;
+  const pts: PavedHighwayVertex[] = clipped.map((p, idx) => {
+    let rx: number;
+    let rz: number;
+    if (clipped.length < 2) {
+      rx = 1;
+      rz = 0;
+    } else if (idx === 0) {
+      rx = segRightX[0];
+      rz = segRightZ[0];
+    } else if (idx === clipped.length - 1) {
+      rx = segRightX[segRightX.length - 1];
+      rz = segRightZ[segRightZ.length - 1];
+    } else {
+      rx = segRightX[idx - 1] + segRightX[idx];
+      rz = segRightZ[idx - 1] + segRightZ[idx];
+      const rLen = Math.hypot(rx, rz) || 1;
+      rx /= rLen;
+      rz /= rLen;
+    }
+    const vertCum = runningDist;
+    const segLen = idx < segLens.length ? segLens[idx] : 1;
+    if (idx < segLens.length) runningDist += segLen;
+    return {
+      x: p.x,
+      y: sampleVertexY(p.x, p.z, rx, rz, vertCum),
+      z: p.z,
+      nx: rx,
+      nz: rz,
+      segLen,
+      cumDist: vertCum,
+    };
+  });
+
+  // Ensure intermediate 30m terrain triangles never poke through between two vertices
+  for (let i = 0; i < pts.length - 1; i++) {
+    const a = pts[i];
+    const b = pts[i + 1];
+    for (let k = 1; k < 10; k++) {
+      const t = k / 10;
+      const mx = a.x + (b.x - a.x) * t;
+      const mz = a.z + (b.z - a.z) * t;
+      const nx = a.nx + (b.nx - a.nx) * t;
+      const nz = a.nz + (b.nz - a.nz) * t;
+      const nLen = Math.hypot(nx, nz) || 1;
+      const rnx = nx / nLen;
+      const rnz = nz / nLen;
+      let reqY = sampleTerrainMeshTriY(mx, mz);
+      for (const frac of [-1, -0.5, 0.5, 1]) {
+        const tri = sampleTerrainMeshTriY(mx + rnx * halfW * frac, mz + rnz * halfW * frac);
+        if (tri > reqY) reqY = tri;
+      }
+      const clearance = a.cumDist + t * a.segLen < 35 ? 0.055 : 0.32;
+      reqY += clearance;
+      const linY = a.y + (b.y - a.y) * t;
+      if (reqY > linY) {
+        const delta = reqY - linY;
+        a.y += delta;
+        b.y += delta;
+      }
+    }
+  }
+
+  const startOrigin = hw.points[0];
+  const rb = findUrbanRoundaboutAt(startOrigin.x, startOrigin.z);
+  return {
+    id: hw.id,
+    name: hw.name,
+    width: hw.width,
+    halfWidth: halfW,
+    tileMeters: 28,
+    rbX: rb ? rb.x : startOrigin.x,
+    rbZ: rb ? rb.z : startOrigin.z,
+    rbInnerR: rb ? rb.innerRadius : 12.5,
+    rbOuterR: rb ? rb.outerRadius : 34.0,
+    pts,
+  };
+});
+
+/**
+ * Strict runtime safety guard: verifies (x, z) lies strictly inside rendered black-asphalt
+ * geometry (PAVED_URBAN_GRAPH edges/intersections, URBAN_ROUNDABOUTS, or PAVED_HIGHWAYS)
+ * and outside all beach sand, airbase/control tower aprons, port quays, park, and stadium.
+ */
+export function isPointOnValidPavedRoad(x: number, z: number, margin = 0.35): boolean {
+  if (!Number.isFinite(x) || !Number.isFinite(z)) return false;
+  if (isPointOnBeachSand(x, z)) return false;
+  if (Math.hypot(x - AIRBASE_CENTER.x, z - AIRBASE_CENTER.z) < 165) return false;
+  if (Math.hypot(x - BEACH_PAD_POS.x, z - BEACH_PAD_POS.z) < 120) return false;
+  if (Math.hypot(x - PORT_QUAY_POS.x, z - PORT_QUAY_POS.z) < 220) return false;
+  if (
+    x >= PARK_RECT.minX - 0.5 &&
+    x <= PARK_RECT.maxX + 0.5 &&
+    z >= PARK_RECT.minZ - 0.5 &&
+    z <= PARK_RECT.maxZ + 0.5
+  ) {
+    return false;
+  }
+  if (
+    Math.hypot(
+      (x - STADIUM_POS.x) / (STADIUM_POS.rx + 16),
+      (z - STADIUM_POS.z) / (STADIUM_POS.rz + 16)
+    ) < 1.0
+  ) {
+    return false;
+  }
+
+  for (let i = 0; i < URBAN_ROUNDABOUTS.length; i++) {
+    const rb = URBAN_ROUNDABOUTS[i];
+    const d = Math.hypot(x - rb.x, z - rb.z);
+    if (d >= rb.innerRadius + margin && d <= rb.outerRadius - margin) {
+      return true;
+    }
+  }
+
+  for (let i = 0; i < PAVED_URBAN_GRAPH.intersections.length; i++) {
+    const ix = PAVED_URBAN_GRAPH.intersections[i];
+    if (
+      Math.abs(x - ix.x) <= ix.padW * 0.5 - margin &&
+      Math.abs(z - ix.z) <= ix.padD * 0.5 - margin
+    ) {
+      return true;
+    }
+  }
+
+  for (let i = 0; i < PAVED_URBAN_GRAPH.edges.length; i++) {
+    const e = PAVED_URBAN_GRAPH.edges[i];
+    if (e.axis === 'ns') {
+      if (Math.abs(x - e.coord) <= e.halfWidth - margin && z >= e.startS - 2.0 && z <= e.endS + 2.0) {
+        return true;
+      }
+    } else {
+      if (Math.abs(z - e.coord) <= e.halfWidth - margin && x >= e.startS - 2.0 && x <= e.endS + 2.0) {
+        return true;
+      }
+    }
+  }
+
+  for (let h = 0; h < PAVED_HIGHWAYS.length; h++) {
+    const hw = PAVED_HIGHWAYS[h];
+    const maxDistSq = Math.max(1, hw.halfWidth - margin) ** 2;
+    const pts = hw.pts;
+    for (let i = 0; i < pts.length - 1; i++) {
+      const a = pts[i];
+      const b = pts[i + 1];
+      const abx = b.x - a.x;
+      const abz = b.z - a.z;
+      const lenSq = abx * abx + abz * abz;
+      const t = lenSq > 1e-4 ? Math.max(0, Math.min(1, ((x - a.x) * abx + (z - a.z) * abz) / lenSq)) : 0;
+      const px = a.x + abx * t;
+      const pz = a.z + abz * t;
+      const dx = x - px;
+      const dz = z - pz;
+      if (dx * dx + dz * dz <= maxDistSq) {
+        return true;
+      }
+    }
+  }
+
+  return false;
+}
+
+const VALID_MAIN_AVENUE_EDGES: PavedUrbanEdge[] = PAVED_URBAN_GRAPH.edges.filter((e) => e.isMainAvenue);
+
+export function getSafeFallbackAvenuePose(seedIdx: number): {
+  fromNode: number;
+  toNode: number;
+  laneSlot: 0 | 1;
+  laneOffset: number;
+  distAlong: number;
+  segStartS: number;
+  segEndS: number;
+  segTotalLen: number;
+  x: number;
+  y: number;
+  z: number;
+  yaw: number;
+} {
+  const pool = VALID_MAIN_AVENUE_EDGES.length > 0 ? VALID_MAIN_AVENUE_EDGES : PAVED_URBAN_GRAPH.edges;
+  const edge = pool[Math.abs(seedIdx) % pool.length];
+  const nodeA = PAVED_URBAN_GRAPH.nodes[edge.fromId];
+  const nodeB = PAVED_URBAN_GRAPH.nodes[edge.toId];
+  const dx = nodeB.x - nodeA.x;
+  const dz = nodeB.z - nodeA.z;
+  const segTotalLen = Math.max(1, Math.hypot(dx, dz));
+  const dirX = dx / segTotalLen;
+  const dirZ = dz / segTotalLen;
+  const rightX = -dirZ;
+  const rightZ = dirX;
+  const segStartS = edge.startS - (edge.axis === 'ns' ? nodeA.z : nodeA.x);
+  const segEndS = edge.endS - (edge.axis === 'ns' ? nodeA.z : nodeA.x);
+  const safeStart = Math.max(12, segStartS + 4);
+  const safeEnd = Math.max(safeStart + 8, segEndS - 4);
+  const distAlong = safeStart + ((Math.abs(seedIdx * 37) % 100) / 100) * (safeEnd - safeStart);
+  const laneSlot: 0 | 1 = seedIdx % 2 === 0 ? 0 : 1;
+  const laneOffset = edge.isMainAvenue ? (laneSlot === 0 ? 2.25 : 5.05) : 2.6;
+  return {
+    fromNode: edge.fromId,
+    toNode: edge.toId,
+    laneSlot,
+    laneOffset,
+    distAlong,
+    segStartS: safeStart,
+    segEndS: safeEnd,
+    segTotalLen,
+    x: nodeA.x + dirX * distAlong + rightX * laneOffset,
+    y: URBAN_ROAD_SURFACE_Y,
+    z: nodeA.z + dirZ * distAlong + rightZ * laneOffset,
+    yaw: Math.atan2(dirX, dirZ),
+  };
+}
 
 export function buildWorldMetadata(): {
   helipads: HelipadData[];
@@ -1372,27 +2529,27 @@ export function buildWorldMetadata(): {
     minZ: STADIUM_POS.z - STADIUM_POS.rz,
     maxZ: STADIUM_POS.z + STADIUM_POS.rz,
     baseY: 3.0,
-    topY: 19.0,
+    topY: 22.0,
   });
 
-  // 2x Expanded West Port Terminal Warehouses (2), 6 Gantry Cranes & 2 Moored Cargo Ships
+  // West Port Terminal Warehouses, 6 Gantry Cranes & 2 Moored Cargo Ships (relative to PORT_QUAY_POS)
   colliders.push({
     id: 'port_warehouse_north',
-    minX: -948,
-    maxX: -904,
-    minZ: -195,
-    maxZ: -115,
-    baseY: 3.0,
-    topY: 15.5,
+    minX: PORT_QUAY_POS.x + 102,
+    maxX: PORT_QUAY_POS.x + 146,
+    minZ: PORT_QUAY_POS.z - 185,
+    maxZ: PORT_QUAY_POS.z - 105,
+    baseY: PORT_QUAY_POS.dockY,
+    topY: PORT_QUAY_POS.dockY + 13.5,
   });
   colliders.push({
     id: 'port_warehouse_south',
-    minX: -948,
-    maxX: -904,
-    minZ: 95,
-    maxZ: 175,
-    baseY: 3.0,
-    topY: 15.5,
+    minX: PORT_QUAY_POS.x + 102,
+    maxX: PORT_QUAY_POS.x + 146,
+    minZ: PORT_QUAY_POS.z + 105,
+    maxZ: PORT_QUAY_POS.z + 185,
+    baseY: PORT_QUAY_POS.dockY,
+    topY: PORT_QUAY_POS.dockY + 13.5,
   });
   for (const [idx, dz] of [-195, -125, -55, 25, 95, 165].entries()) {
     colliders.push({
@@ -1428,22 +2585,22 @@ export function buildWorldMetadata(): {
     z: DAM_PAD_Z,
     radius: 11.0,
     isBase: false,
-    district: 'Represa Leste',
+    district: 'Represa Amazônica',
     biome: 'dam',
   });
 
-  // 3. Dense Forest Ranger Base Helipad (FLO-1)
+  // 3. Dense Amazonian Forest Ranger Base Helipad (FLO-1)
   const forestPadY = getTerrainHeight(FOREST_PAD_POS.x, FOREST_PAD_POS.z);
   helipads.push({
     id: 'pad_forest_base',
-    name: 'Base Florestal',
+    name: 'Base Florestal Amazônia',
     shortCode: 'FLO-1',
     x: FOREST_PAD_POS.x,
     y: forestPadY + 0.45,
     z: FOREST_PAD_POS.z,
     radius: 11.2,
     isBase: false,
-    district: 'Floresta Densa',
+    district: 'Floresta Amazônica',
     biome: 'forest',
   });
 
@@ -1466,7 +2623,7 @@ export function buildWorldMetadata(): {
     topY: forestPadY + 29.0,
   });
 
-  // 3B. Farm / Plantation Helipad ("Fazenda Vale Verde", FAZ-1) + Red Barn & Silos colliders
+  // 3B. Farm / Plantation Helipad ("Fazenda Vale Verde", FAZ-1)
   const farmPadY = getTerrainHeight(FARM_PAD_POS.x, FARM_PAD_POS.z);
   helipads.push({
     id: 'pad_farm_verde',
@@ -1477,7 +2634,7 @@ export function buildWorldMetadata(): {
     z: FARM_PAD_POS.z,
     radius: 11.2,
     isBase: false,
-    district: 'Plantações & Vale',
+    district: 'Vale Agrícola',
     biome: 'forest',
   });
   colliders.push({
@@ -1499,7 +2656,7 @@ export function buildWorldMetadata(): {
     topY: FARM_REGION.groundY + 18.0,
   });
 
-  // 4. Snow Mountain Summit ("Pine Peak", H-06) & Slope Base ("Base Ski Lodge", H-07)
+  // 4. Snow Mountain Summit ("Pine Peak", H-06), Ski Lodge (H-07) & Polar Plains Outpost (NEV-2)
   const summitY = getTerrainHeight(SNOW_PEAK_POS.x, SNOW_PEAK_POS.z);
   helipads.push({
     id: 'pad_pine_peak',
@@ -1510,7 +2667,7 @@ export function buildWorldMetadata(): {
     z: SNOW_PEAK_POS.z,
     radius: 11.2,
     isBase: false,
-    district: 'Cordilheira · Cume',
+    district: 'Cordilheira · Cume 318m',
     biome: 'snow',
   });
 
@@ -1524,7 +2681,21 @@ export function buildWorldMetadata(): {
     z: SKI_BASE_POS.z,
     radius: 11.5,
     isBase: false,
-    district: 'Cordilheira · Vila Alpina',
+    district: 'Planícies de Neve · Vila',
+    biome: 'snow',
+  });
+
+  const polarPadY = getTerrainHeight(SNOW_PLAINS_PAD_POS.x, SNOW_PLAINS_PAD_POS.z);
+  helipads.push({
+    id: 'pad_snow_plains',
+    name: 'Base Planície Polar',
+    shortCode: 'NEV-2',
+    x: SNOW_PLAINS_PAD_POS.x,
+    y: polarPadY + 0.45,
+    z: SNOW_PLAINS_PAD_POS.z,
+    radius: 11.5,
+    isBase: false,
+    district: 'Planícies de Neve Oeste',
     biome: 'snow',
   });
 
@@ -1538,7 +2709,6 @@ export function buildWorldMetadata(): {
     topY: skiBaseY + 12.5,
   });
 
-  // Summit Radar Station collider atop East Alpine Horn
   const radarY = getTerrainHeight(RADAR_PEAK_POS.x, RADAR_PEAK_POS.z);
   colliders.push({
     id: 'alpine_radar_station',
@@ -1550,7 +2720,7 @@ export function buildWorldMetadata(): {
     topY: radarY + 26,
   });
 
-  // 5. Desert Canyon Outpost Helipad (DES-1), Solar Power Station Helipad (DES-2) & 11 Wind Turbines
+  // 5. Desert Canyon Outpost (DES-1), Solar Power Station (DES-2) & 18 Wind Turbines
   const desertPadY = getTerrainHeight(DESERT_PAD_POS.x, DESERT_PAD_POS.z);
   helipads.push({
     id: 'pad_desert_canyon',
@@ -1623,7 +2793,7 @@ export function buildWorldMetadata(): {
     z: BEACH_PAD_POS.z,
     radius: 11.2,
     isBase: false,
-    district: 'Praia Sudeste',
+    district: 'Litoral Costa do Sol',
     biome: 'beach',
   });
 
@@ -1651,7 +2821,7 @@ export function buildWorldMetadata(): {
     topY: lhY + 31,
   });
 
-  // 7. Three Far Offshore Oil Rigs (Alpha, Bravo, Charlie) & Structure Colliders
+  // 7. Three Massive Multi-Deck Offshore Oil Rigs (Alpha, Bravo, Charlie)
   for (const rig of OIL_RIGS) {
     helipads.push({
       id: rig.padId,
@@ -1660,56 +2830,93 @@ export function buildWorldMetadata(): {
       x: rig.padX,
       y: rig.padY,
       z: rig.padZ,
-      radius: 12.2,
+      radius: 15.6,
       isBase: false,
       district: rig.district,
       biome: 'oilrig',
     });
 
+    // Main Deck + Jacket footprint (136m x 104m)
     colliders.push({
       id: `${rig.id}_main_deck`,
-      minX: rig.x - 21,
-      maxX: rig.x + 21,
-      minZ: rig.z - 17,
-      maxZ: rig.z + 17,
-      baseY: OCEAN_LEVEL - 4,
-      topY: rig.deckY + 0.4,
+      minX: rig.x - 68,
+      maxX: rig.x + 68,
+      minZ: rig.z - 52,
+      maxZ: rig.z + 52,
+      baseY: OCEAN_LEVEL - 8,
+      topY: rig.deckY + 0.15,
     });
 
+    // Cantilevered Octagonal Helideck (allows flying cleanly underneath over open ocean)
     colliders.push({
       id: `${rig.id}_helipad_deck`,
-      minX: rig.padX - 12,
-      maxX: rig.padX + 12,
-      minZ: rig.padZ - 12,
-      maxZ: rig.padZ + 12,
-      baseY: rig.deckY,
+      minX: rig.padX - 15.6,
+      maxX: rig.padX + 15.6,
+      minZ: rig.padZ - 15.6,
+      maxZ: rig.padZ + 15.6,
+      baseY: rig.padY - 2.6,
       topY: rig.padY,
       hasHelipad: true,
       helipadId: rig.padId,
     });
 
-    colliders.push({
-      id: `${rig.id}_derrick`,
-      minX: rig.x + 2,
-      maxX: rig.x + 12,
-      minZ: rig.z - 10,
-      maxZ: rig.z + 0,
-      baseY: rig.deckY,
-      topY: rig.deckY + 35,
-    });
-
+    // 4-Story Living Quarters Block
     colliders.push({
       id: `${rig.id}_quarters`,
-      minX: rig.x - 16,
-      maxX: rig.x - 2,
-      minZ: rig.z - 13,
+      minX: rig.x - 54,
+      maxX: rig.x - 22,
+      minZ: rig.z - 38,
       maxZ: rig.z - 2,
       baseY: rig.deckY,
-      topY: rig.deckY + 11.5,
+      topY: rig.deckY + 19.8,
+    });
+
+    // Upper Process Mezzanine & Modules
+    colliders.push({
+      id: `${rig.id}_process_upper`,
+      minX: rig.x + 22,
+      maxX: rig.x + 62,
+      minZ: rig.z + 2,
+      maxZ: rig.z + 46,
+      baseY: rig.deckY,
+      topY: rig.deckY + 14.2,
+    });
+
+    // Drilling Substructure & Doghouse
+    colliders.push({
+      id: `${rig.id}_derrick_base`,
+      minX: rig.x + 5,
+      maxX: rig.x + 27,
+      minZ: rig.z - 25,
+      maxZ: rig.z - 3,
+      baseY: rig.deckY,
+      topY: rig.deckY + 17.5,
+    });
+
+    // Towering Open-Lattice Drilling Derrick
+    colliders.push({
+      id: `${rig.id}_derrick_tower`,
+      minX: rig.x + 10,
+      maxX: rig.x + 22,
+      minZ: rig.z - 20,
+      maxZ: rig.z - 8,
+      baseY: rig.deckY + 17.5,
+      topY: rig.deckY + 86.5,
+    });
+
+    // Mud & Cement Silo Battery
+    colliders.push({
+      id: `${rig.id}_silos`,
+      minX: rig.x + 30,
+      maxX: rig.x + 52,
+      minZ: rig.z - 40,
+      maxZ: rig.z - 16,
+      baseY: rig.deckY,
+      topY: rig.deckY + 14.0,
     });
   }
 
-  // 8. Urban buildings & 9 rooftop helipads
+  // 8. Giant Metropolis Buildings & Rooftop Helipads
   for (const b of BUILDING_SPECS) {
     const groundY = getTerrainHeight(b.x, b.z);
     const topY = groundY + b.height;
@@ -1745,12 +2952,26 @@ export function buildWorldMetadata(): {
     });
   }
 
-  // Generate high-resolution biome-tagged coastline polygon for Minimap & Tactical Map
+  // Dense urban infill building colliders (mid-rises, storefronts & warehouses)
+  for (const ib of URBAN_BLOCK_LAYOUT.infillBuildings) {
+    const gy = 3.28;
+    colliders.push({
+      id: ib.id,
+      minX: ib.x - ib.width * 0.5,
+      maxX: ib.x + ib.width * 0.5,
+      minZ: ib.z - ib.depth * 0.5,
+      maxZ: ib.z + ib.depth * 0.5,
+      baseY: gy,
+      topY: gy + ib.height,
+    });
+  }
+
+  // High-resolution biome-tagged continental coastline polygon for Minimap & Tactical Map
   const coastPolygon: Array<{ x: number; z: number; biome: CoastBiome }> = [];
-  const samples = 160;
+  const samples = 220;
   for (let i = 0; i < samples; i++) {
     const theta = -Math.PI + (i / samples) * Math.PI * 2;
-    const r = getIslandCoastRadius(theta) - 10;
+    const r = getIslandCoastRadius(theta) - 18;
     coastPolygon.push({
       x: Math.cos(theta) * r,
       z: Math.sin(theta) * r,
@@ -1760,6 +2981,12 @@ export function buildWorldMetadata(): {
 
   const minimapData: MinimapStaticData = {
     worldRadius: ISLAND_MAX_RADIUS,
+    worldBounds: {
+      minX: -7200,
+      maxX: 6800,
+      minZ: -6400,
+      maxZ: 6000,
+    },
     coastPolygon,
     lakeCenter: {
       x: LAKE_CENTER_X,
@@ -1804,7 +3031,24 @@ export function buildWorldMetadata(): {
     resortPositions: RESORT_HOTELS.map((r) => ({ x: r.x, z: r.z })),
     portPos: { x: PORT_QUAY_POS.x, z: PORT_QUAY_POS.z },
     urbanBounds: URBAN_BOUNDS,
-    roadSegments: URBAN_ROAD_SEGMENTS,
+    roadSegments: [
+      ...PAVED_URBAN_GRAPH.edges.map((e) =>
+        e.axis === 'ns'
+          ? { x1: e.coord, z1: e.startS, x2: e.coord, z2: e.endS }
+          : { x1: e.startS, z1: e.coord, x2: e.endS, z2: e.coord }
+      ),
+      ...URBAN_BLOCK_LAYOUT.localStreets.map((ls) =>
+        ls.axis === 'ns'
+          ? { x1: ls.coord, z1: ls.start, x2: ls.coord, z2: ls.end }
+          : { x1: ls.start, z1: ls.coord, x2: ls.end, z2: ls.coord }
+      ),
+    ],
+    highways: PAVED_HIGHWAYS.map((hw) => ({
+      id: hw.id,
+      name: hw.name,
+      width: hw.width,
+      points: hw.pts.map((p) => ({ x: p.x, z: p.z })),
+    })),
     oilRigPos: {
       x: OIL_RIG_POS.x,
       z: OIL_RIG_POS.z,
@@ -1818,12 +3062,20 @@ export function buildWorldMetadata(): {
     })),
     parkRect: PARK_RECT,
     stadiumRect: STADIUM_POS,
-    cityBlocks: BUILDING_SPECS.map((b) => ({
-      x: b.x,
-      z: b.z,
-      w: b.width,
-      d: b.depth,
-    })),
+    cityBlocks: [
+      ...BUILDING_SPECS.map((b) => ({
+        x: b.x,
+        z: b.z,
+        w: b.width,
+        d: b.depth,
+      })),
+      ...URBAN_BLOCK_LAYOUT.infillBuildings.map((b) => ({
+        x: b.x,
+        z: b.z,
+        w: b.width,
+        d: b.depth,
+      })),
+    ],
     helipads,
   };
 
