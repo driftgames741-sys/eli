@@ -12,15 +12,37 @@ function midiToFreq(midi: number): number {
  * - Aviation Radio SFX (dispatch chime, emergency alarm, clicks, touchdown, impact)
  * - 3-Station Procedural FM Radio Synthesizer: CHILLWAVE FM, SYNTH 80s, LO-FI NIGHTS
  */
+export interface PartnerSoundSample {
+  posX: number;
+  posY: number;
+  posZ: number;
+  rotorRpm: number;
+  speedNorm: number;
+}
+
+interface PartnerAudioChannel {
+  rotorGain: GainNode;
+  rotorFilter: BiquadFilterNode;
+  rotorLfo: OscillatorNode;
+  rotorLfoGain: GainNode;
+  turbineOsc: OscillatorNode;
+  turbineFilter: BiquadFilterNode;
+  turbineGain: GainNode;
+  panner: StereoPannerNode;
+  pitchScale: number;
+}
+
 export class AudioEngine {
   private ctx: AudioContext | null = null;
   private masterGain: GainNode | null = null;
+  private mixCompressor: DynamicsCompressorNode | null = null;
   private rotorGain: GainNode | null = null;
   private rotorFilter: BiquadFilterNode | null = null;
   private rotorLfo: OscillatorNode | null = null;
   private rotorLfoGain: GainNode | null = null;
   private turbineOsc: OscillatorNode | null = null;
   private turbineGain: GainNode | null = null;
+  private readonly partnerChannels: PartnerAudioChannel[] = [];
 
   // Water, storm rain & howling cold blizzard wind continuous noise channels
   private waterGain: GainNode | null = null;
@@ -63,9 +85,19 @@ export class AudioEngine {
       this.ctx = ctx;
 
       const master = ctx.createGain();
-      master.gain.value = this.muted ? 0 : this.masterVolume * 0.45;
+      master.gain.value = this.muted ? 0 : this.masterVolume * 0.48;
       master.connect(ctx.destination);
       this.masterGain = master;
+
+      // Soft dynamics compressor keeps player + Eli 1 + Eli 2 + weather clean without clipping
+      const compressor = ctx.createDynamicsCompressor();
+      compressor.threshold.value = -14;
+      compressor.knee.value = 14;
+      compressor.ratio.value = 4;
+      compressor.attack.value = 0.008;
+      compressor.release.value = 0.16;
+      compressor.connect(master);
+      this.mixCompressor = compressor;
 
       // Shared pink-ish noise buffer for helicopter rotor chop & rain
       const bufferSize = ctx.sampleRate * 2;
@@ -80,28 +112,28 @@ export class AudioEngine {
       }
       this.noiseBuffer = pinkBuffer;
 
-      // Helicopter main rotor thump channel
+      // Helicopter main rotor thump channel (starts silent at 0 RPM)
       const noiseSrc = ctx.createBufferSource();
       noiseSrc.buffer = pinkBuffer;
       noiseSrc.loop = true;
 
       const filter = ctx.createBiquadFilter();
       filter.type = 'lowpass';
-      filter.frequency.value = 170;
+      filter.frequency.value = 95;
       filter.Q.value = 1.45;
       this.rotorFilter = filter;
 
       const rotorGain = ctx.createGain();
-      rotorGain.gain.value = 0.07;
+      rotorGain.gain.value = 0;
       this.rotorGain = rotorGain;
 
       const lfo = ctx.createOscillator();
       lfo.type = 'sine';
-      lfo.frequency.value = 11.2;
+      lfo.frequency.value = 2.4;
       this.rotorLfo = lfo;
 
       const lfoGain = ctx.createGain();
-      lfoGain.gain.value = 0.055;
+      lfoGain.gain.value = 0;
       this.rotorLfoGain = lfoGain;
 
       lfo.connect(lfoGain);
@@ -109,26 +141,95 @@ export class AudioEngine {
 
       noiseSrc.connect(filter);
       filter.connect(rotorGain);
-      rotorGain.connect(master);
+      rotorGain.connect(compressor);
 
-      // Subtle turbine hum
+      // Subtle turbine hum (starts silent at 0 RPM)
       const turbineOsc = ctx.createOscillator();
       turbineOsc.type = 'triangle';
-      turbineOsc.frequency.value = 340;
+      turbineOsc.frequency.value = 160;
       this.turbineOsc = turbineOsc;
 
       const turbineFilter = ctx.createBiquadFilter();
       turbineFilter.type = 'bandpass';
       turbineFilter.frequency.value = 460;
-      turbineFilter.Q.value = 2.2;
+      turbineFilter.Q.value = 2.1;
 
       const turbineGain = ctx.createGain();
-      turbineGain.gain.value = 0.012;
+      turbineGain.gain.value = 0;
       this.turbineGain = turbineGain;
 
       turbineOsc.connect(turbineFilter);
       turbineFilter.connect(turbineGain);
-      turbineGain.connect(master);
+      turbineGain.connect(compressor);
+
+      // 2 Pre-allocated Spatial Partner Helicopter Channels (Eli 1 & Eli 2) with individual timbre & StereoPanner
+      this.partnerChannels.length = 0;
+      const pitchScales = [0.96, 1.07];
+      for (let i = 0; i < 2; i++) {
+        const pitchScale = pitchScales[i];
+        const pNoise = ctx.createBufferSource();
+        pNoise.buffer = pinkBuffer;
+        pNoise.loop = true;
+
+        const pFilter = ctx.createBiquadFilter();
+        pFilter.type = 'lowpass';
+        pFilter.frequency.value = 100;
+        pFilter.Q.value = 1.35;
+
+        const pRotorGain = ctx.createGain();
+        pRotorGain.gain.value = 0;
+
+        const pLfo = ctx.createOscillator();
+        pLfo.type = 'sine';
+        pLfo.frequency.value = 2.4 * pitchScale;
+
+        const pLfoGain = ctx.createGain();
+        pLfoGain.gain.value = 0;
+
+        const pTurbineOsc = ctx.createOscillator();
+        pTurbineOsc.type = 'triangle';
+        pTurbineOsc.frequency.value = 175 * pitchScale;
+
+        const pTurbineFilter = ctx.createBiquadFilter();
+        pTurbineFilter.type = 'bandpass';
+        pTurbineFilter.frequency.value = 480 * pitchScale;
+        pTurbineFilter.Q.value = 2.0;
+
+        const pTurbineGain = ctx.createGain();
+        pTurbineGain.gain.value = 0;
+
+        const panner = ctx.createStereoPanner();
+        panner.pan.value = 0;
+
+        pLfo.connect(pLfoGain);
+        pLfoGain.connect(pRotorGain.gain);
+
+        pNoise.connect(pFilter);
+        pFilter.connect(pRotorGain);
+        pRotorGain.connect(panner);
+
+        pTurbineOsc.connect(pTurbineFilter);
+        pTurbineFilter.connect(pTurbineGain);
+        pTurbineGain.connect(panner);
+
+        panner.connect(compressor);
+
+        pNoise.start();
+        pLfo.start();
+        pTurbineOsc.start();
+
+        this.partnerChannels.push({
+          rotorGain: pRotorGain,
+          rotorFilter: pFilter,
+          rotorLfo: pLfo,
+          rotorLfoGain: pLfoGain,
+          turbineOsc: pTurbineOsc,
+          turbineFilter: pTurbineFilter,
+          turbineGain: pTurbineGain,
+          panner,
+          pitchScale,
+        });
+      }
 
       // White noise channel for Bambi Bucket water stream & fire steam sizzle
       const whiteBuffer = ctx.createBuffer(1, bufferSize, ctx.sampleRate);
@@ -248,7 +349,7 @@ export class AudioEngine {
       // FM Radio synth stereo bus
       const radioBus = ctx.createGain();
       radioBus.gain.value = this.radioVolume * 0.34;
-      radioBus.connect(master);
+      radioBus.connect(compressor);
       this.radioBus = radioBus;
 
       noiseSrc.start();
@@ -539,6 +640,55 @@ export class AudioEngine {
     src.stop(startTime + 0.12);
   }
 
+  public playEngineStarter(starting: boolean): void {
+    if (!this.initialized || !this.ctx || !this.mixCompressor || this.muted) return;
+    const t = this.ctx.currentTime;
+
+    // Electric/pneumatic starter whine + ignition whoosh (or fuel cutoff sigh)
+    const osc = this.ctx.createOscillator();
+    const g = this.ctx.createGain();
+    osc.type = 'triangle';
+    if (starting) {
+      osc.frequency.setValueAtTime(115, t);
+      osc.frequency.exponentialRampToValueAtTime(340, t + 1.45);
+      g.gain.setValueAtTime(0.001, t);
+      g.gain.linearRampToValueAtTime(0.055, t + 0.22);
+      g.gain.exponentialRampToValueAtTime(0.001, t + 1.55);
+      osc.connect(g);
+      g.connect(this.mixCompressor);
+      osc.start(t);
+      osc.stop(t + 1.6);
+
+      if (this.noiseBuffer) {
+        const ign = this.ctx.createBufferSource();
+        ign.buffer = this.noiseBuffer;
+        const bp = this.ctx.createBiquadFilter();
+        bp.type = 'bandpass';
+        bp.frequency.setValueAtTime(420, t + 0.35);
+        bp.frequency.exponentialRampToValueAtTime(980, t + 1.1);
+        bp.Q.value = 1.6;
+        const ignGain = this.ctx.createGain();
+        ignGain.gain.setValueAtTime(0.001, t + 0.35);
+        ignGain.gain.linearRampToValueAtTime(0.08, t + 0.55);
+        ignGain.gain.exponentialRampToValueAtTime(0.001, t + 1.35);
+        ign.connect(bp);
+        bp.connect(ignGain);
+        ignGain.connect(this.mixCompressor);
+        ign.start(t + 0.35);
+        ign.stop(t + 1.4);
+      }
+    } else {
+      osc.frequency.setValueAtTime(310, t);
+      osc.frequency.exponentialRampToValueAtTime(88, t + 0.95);
+      g.gain.setValueAtTime(0.035, t);
+      g.gain.exponentialRampToValueAtTime(0.001, t + 1.0);
+      osc.connect(g);
+      g.connect(this.mixCompressor);
+      osc.start(t);
+      osc.stop(t + 1.05);
+    }
+  }
+
   public updateFlightSound(
     rpmNorm: number,
     throttleLoad: number,
@@ -558,32 +708,119 @@ export class AudioEngine {
       return;
     }
     const t = this.ctx.currentTime;
-    const clampedRpm = Math.max(0.15, Math.min(1.25, rpmNorm));
+    const clampedRpm = Math.max(0, Math.min(1.25, rpmNorm));
+    if (clampedRpm <= 0.005 || !active) {
+      this.rotorGain.gain.setTargetAtTime(0, t, 0.045);
+      this.rotorLfoGain.gain.setTargetAtTime(0, t, 0.045);
+      this.turbineGain.gain.setTargetAtTime(0, t, 0.045);
+      this.rotorLfo.frequency.setTargetAtTime(2.2, t, 0.08);
+      this.turbineOsc.frequency.setTargetAtTime(140, t, 0.08);
+      return;
+    }
+
     const power = Math.max(0, Math.min(1, maxPowerNorm));
-    const scale = active ? 1 : 0.22;
+    const rpmRamp = Math.min(1, clampedRpm / 0.35);
 
-    const chopFreq = 6.5 + clampedRpm * 11.2 + throttleLoad * 2.4 + power * 3.2;
-    this.rotorLfo.frequency.setTargetAtTime(chopFreq, t, 0.08);
+    const chopFreq = 2.0 + clampedRpm * 15.8 + throttleLoad * 2.4 + power * 3.2;
+    this.rotorLfo.frequency.setTargetAtTime(chopFreq, t, 0.07);
 
-    const baseVol = (0.055 + clampedRpm * 0.125 + throttleLoad * 0.075 + power * 0.028) * scale;
-    this.rotorGain.gain.setTargetAtTime(baseVol, t, 0.08);
-    this.rotorLfoGain.gain.setTargetAtTime(baseVol * 0.72, t, 0.08);
+    const baseVol =
+      (0.02 + clampedRpm * 0.155 + throttleLoad * 0.07 + power * 0.028) * rpmRamp;
+    this.rotorGain.gain.setTargetAtTime(baseVol, t, 0.07);
+    this.rotorLfoGain.gain.setTargetAtTime(baseVol * (0.82 - Math.min(0.18, clampedRpm * 0.14)), t, 0.07);
 
     this.rotorFilter.frequency.setTargetAtTime(
-      135 + clampedRpm * 165 + throttleLoad * 115 + power * 95,
+      85 + clampedRpm * 215 + throttleLoad * 115 + power * 95,
       t,
-      0.08
+      0.07
     );
     this.turbineOsc.frequency.setTargetAtTime(
-      240 + clampedRpm * 270 + throttleLoad * 65 + power * 115,
+      145 + clampedRpm * 365 + throttleLoad * 65 + power * 115,
       t,
-      0.08
+      0.07
     );
     this.turbineGain.gain.setTargetAtTime(
-      (0.007 + clampedRpm * 0.015 + power * 0.01) * scale,
+      (0.004 + clampedRpm * 0.018 + power * 0.01) * rpmRamp,
       t,
-      0.08
+      0.07
     );
+  }
+
+  public silencePartnerFlightSounds(): void {
+    if (!this.initialized || !this.ctx) return;
+    const t = this.ctx.currentTime;
+    for (let i = 0; i < this.partnerChannels.length; i++) {
+      const ch = this.partnerChannels[i];
+      ch.rotorGain.gain.setTargetAtTime(0, t, 0.05);
+      ch.rotorLfoGain.gain.setTargetAtTime(0, t, 0.05);
+      ch.turbineGain.gain.setTargetAtTime(0, t, 0.05);
+    }
+  }
+
+  public updatePartnerFlightSounds(
+    samples: readonly PartnerSoundSample[],
+    camPosX: number,
+    camPosY: number,
+    camPosZ: number,
+    camRightX: number,
+    camRightZ: number,
+    active: boolean
+  ): void {
+    if (!this.initialized || !this.ctx || this.partnerChannels.length === 0) return;
+    const t = this.ctx.currentTime;
+    const maxHearDist = 860;
+
+    for (let i = 0; i < this.partnerChannels.length; i++) {
+      const ch = this.partnerChannels[i];
+      const s = samples[i];
+      if (!active || !s || s.rotorRpm <= 0.005) {
+        ch.rotorGain.gain.setTargetAtTime(0, t, 0.05);
+        ch.rotorLfoGain.gain.setTargetAtTime(0, t, 0.05);
+        ch.turbineGain.gain.setTargetAtTime(0, t, 0.05);
+        continue;
+      }
+
+      const dx = s.posX - camPosX;
+      const dy = s.posY - camPosY;
+      const dz = s.posZ - camPosZ;
+      const dist = Math.hypot(dx, dy, dz);
+      if (dist >= maxHearDist) {
+        ch.rotorGain.gain.setTargetAtTime(0, t, 0.06);
+        ch.rotorLfoGain.gain.setTargetAtTime(0, t, 0.06);
+        ch.turbineGain.gain.setTargetAtTime(0, t, 0.06);
+        continue;
+      }
+
+      // Inverse distance attenuation with smooth outer boundary fade-out
+      const atten = 1 / (1 + Math.pow(dist / 68, 1.45));
+      const edgeFade = Math.max(0, Math.min(1, (maxHearDist - dist) / 140));
+      const rpm = Math.max(0, Math.min(1.15, s.rotorRpm));
+      const rpmRamp = Math.min(1, rpm / 0.35);
+      const spatialVol = atten * edgeFade * rpmRamp;
+
+      // Stereo panning relative to camera's right vector (left/right spatial separation)
+      const horizDist = Math.hypot(dx, dz);
+      const rightDot = horizDist > 0.5 ? (dx * camRightX + dz * camRightZ) / horizDist : 0;
+      const panReach = Math.min(1, horizDist / 24);
+      const panVal = Math.max(-0.92, Math.min(0.92, rightDot * panReach));
+      ch.panner.pan.setTargetAtTime(panVal, t, 0.06);
+
+      const load = Math.max(0, Math.min(1, s.speedNorm));
+      const chopFreq = (2.1 + rpm * 15.2 + load * 2.1) * ch.pitchScale;
+      ch.rotorLfo.frequency.setTargetAtTime(chopFreq, t, 0.07);
+
+      // High frequencies gently roll off with distance for realistic acoustic air absorption
+      const airCutoff = Math.max(85, (95 + rpm * 195 + load * 60) * (1 - (dist / maxHearDist) * 0.42));
+      ch.rotorFilter.frequency.setTargetAtTime(airCutoff, t, 0.07);
+
+      const rotorAmp = (0.022 + rpm * 0.145 + load * 0.04) * spatialVol;
+      ch.rotorGain.gain.setTargetAtTime(rotorAmp, t, 0.06);
+      ch.rotorLfoGain.gain.setTargetAtTime(rotorAmp * 0.78, t, 0.06);
+
+      ch.turbineOsc.frequency.setTargetAtTime((152 + rpm * 340 + load * 48) * ch.pitchScale, t, 0.07);
+      ch.turbineFilter.frequency.setTargetAtTime(480 * ch.pitchScale, t, 0.08);
+      ch.turbineGain.gain.setTargetAtTime((0.004 + rpm * 0.015) * spatialVol, t, 0.06);
+    }
   }
 
   public updateWaterSound(mode: 'none' | 'scoop' | 'dump' | 'steam'): void {
@@ -843,6 +1080,7 @@ export class AudioEngine {
       window.clearInterval(this.radioTimerId);
       this.radioTimerId = null;
     }
+    this.partnerChannels.length = 0;
     if (this.ctx) {
       void this.ctx.close();
       this.ctx = null;

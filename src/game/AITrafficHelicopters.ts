@@ -1,5 +1,6 @@
 import * as THREE from 'three';
 import {
+  animateAviationLights,
   createAIHelicopterRig,
   type AIHelicopterRig,
   type AIHelicopterVariant,
@@ -81,7 +82,7 @@ export class AITrafficHelicopters {
         accentColor: '#38bdf8',
         speedMin: 58,
         speedMax: 86,
-        strobeOffset: 0.0,
+        strobeOffset: 0.19,
       },
       {
         id: 'ai_press_02',
@@ -90,7 +91,7 @@ export class AITrafficHelicopters {
         accentColor: '#fde047',
         speedMin: 52,
         speedMax: 74,
-        strobeOffset: 0.58,
+        strobeOffset: 0.74,
       },
     ];
 
@@ -122,7 +123,7 @@ export class AITrafficHelicopters {
       let currentPadId: string | null = null;
       let targetPadId: string | null = null;
       let parkTimer = 6 + Math.random() * 5;
-      let rotorRpm = 0.36;
+      let rotorRpm = 0;
 
       if (isFirst) {
         // Place halfway between downtown and Pine Peak at safe cruising altitude
@@ -299,7 +300,11 @@ export class AITrafficHelicopters {
     a.yawRate = THREE.MathUtils.damp(a.yawRate, 0, 6, dt);
     a.pitch = THREE.MathUtils.damp(a.pitch, 0, 6, dt);
     a.roll = THREE.MathUtils.damp(a.roll, 0, 6, dt);
-    a.rotorRpm = THREE.MathUtils.damp(a.rotorRpm, 0.34, 2.4, dt);
+    if (a.rotorRpm > 0.002) {
+      a.rotorRpm = Math.max(0, a.rotorRpm - (0.095 + a.rotorRpm * 0.24) * dt);
+    } else {
+      a.rotorRpm = 0;
+    }
 
     a.parkTimer -= dt;
 
@@ -326,15 +331,17 @@ export class AITrafficHelicopters {
       return;
     }
 
-    // Spool rotor quickly to flight RPM
-    a.rotorRpm = THREE.MathUtils.damp(a.rotorRpm, 1.0, 2.6, dt);
+    // Progressive slow-to-fast rotor spool-up from 0 -> 100%
+    const spoolRate = a.rotorRpm < 0.24 ? 0.18 : a.rotorRpm < 0.66 ? 0.26 : 0.33;
+    a.rotorRpm = Math.min(1.0, a.rotorRpm + spoolRate * dt);
 
-    // Wait briefly until rotor builds enough lift (> 0.68 RPM) before lifting off skids
-    const liftFactor = THREE.MathUtils.smoothstep(a.rotorRpm, 0.62, 0.94);
+    // Wait until rotor builds sufficient lift (> 0.74 RPM) before lifting off skids
+    const liftFactor = THREE.MathUtils.smoothstep(a.rotorRpm, 0.74, 0.96);
     const climbRate = 8.4 * liftFactor;
 
     const altRemaining = a.cruiseAlt - a.pos.y;
-    const targetVy = THREE.MathUtils.clamp(altRemaining * 0.65, 2.2 * liftFactor, climbRate);
+    const targetVy =
+      liftFactor <= 0.01 ? 0 : THREE.MathUtils.clamp(altRemaining * 0.65, 2.2 * liftFactor, climbRate);
     a.vel.y = THREE.MathUtils.damp(a.vel.y, targetVy, 3.6, dt);
     a.pos.y += a.vel.y * dt;
 
@@ -550,9 +557,9 @@ export class AITrafficHelicopters {
     rig.root.rotation.set(0, a.yaw, 0, 'YXZ');
     rig.bodyGroup.rotation.set(a.pitch, 0, a.roll, 'YXZ');
 
-    // Main & tail rotor spin speed scales smoothly between idle (PARKED) and flight
-    const mainSpeed = 4.2 + a.rotorRpm * 24.0;
-    const tailSpeed = 6.5 + a.rotorRpm * 34.0;
+    // Main & tail rotor spin speed scales cleanly from 0 (completely stopped) to full flight RPM
+    const mainSpeed = a.rotorRpm <= 0.002 ? 0 : a.rotorRpm * 28.2;
+    const tailSpeed = a.rotorRpm <= 0.002 ? 0 : a.rotorRpm * 40.5;
     rig.mainRotorGroup.rotation.y += dt * mainSpeed;
     rig.tailRotorGroup.rotation.x += dt * tailSpeed;
 
@@ -562,36 +569,20 @@ export class AITrafficHelicopters {
     mainBlurMat.opacity = blurOpacity;
     tailBlurMat.opacity = blurOpacity * 0.72;
 
-    // High-visibility aviation navigation lights + double-flash white strobe (vivid at Dusk, Night & Storm)
-    const darkOrStorm = Math.max(nightFactor, duskFactor * 0.85, stormBoost);
-    const lightBoost = 1 + duskFactor * 1.1 + Math.max(nightFactor, stormBoost) * 2.2;
-    rig.navRedMat.emissiveIntensity = 1.6 * lightBoost;
-    rig.navGreenMat.emissiveIntensity = 1.6 * lightBoost;
-    rig.navTailWhiteMat.emissiveIntensity = 1.3 * lightBoost;
-
-    const glowOpacity = THREE.MathUtils.clamp(0.24 + darkOrStorm * 0.72, 0.2, 0.96);
-    const glowScale = 2.6 + darkOrStorm * 3.4;
-    for (let s = 0; s < rig.navGlowSprites.length; s++) {
-      const sp = rig.navGlowSprites[s];
-      (sp.material as THREE.SpriteMaterial).opacity = glowOpacity;
-      const mult = s === 2 ? 0.78 : 1.0;
-      sp.scale.set(glowScale * mult, glowScale * mult, 1);
-    }
-
-    // Crisp aviation double-strobe blink on tail fin
-    const cycle = (elapsedSec + a.strobePhaseOffset) % 1.35;
-    const strobeOn = cycle < 0.08 || (cycle > 0.16 && cycle < 0.24);
-    rig.strobeMat.emissiveIntensity = strobeOn ? 4.5 * lightBoost : 0.12;
-    rig.strobeSprite.visible = strobeOn;
-    if (strobeOn) {
-      const sScale = 4.4 + darkOrStorm * 5.2;
-      rig.strobeSprite.scale.set(sScale, sScale, 1);
-      (rig.strobeSprite.material as THREE.SpriteMaterial).opacity = 0.65 + darkOrStorm * 0.35;
-    }
+    // Realistic 3-group aviation lights (Navs, pulsing Red Beacon, Double-Flash White Strobes)
+    const twilightBoost = Math.max(nightFactor, duskFactor * 0.85, stormBoost);
+    animateAviationLights(
+      rig,
+      elapsedSec,
+      a.strobePhaseOffset,
+      twilightBoost,
+      a.rotorRpm > 0.1,
+      1.65
+    );
   }
 
   public getTelemetrySnapshots(): AIHelicopterTelemetry[] {
-    return this.telemetryCache.map((t) => ({ ...t }));
+    return this.telemetryCache;
   }
 
   public dispose(): void {

@@ -39,80 +39,80 @@ const WINCH_RESCUE_SITES: WinchSiteSpec[] = [
     kind: 'sea',
     title: 'Resgate no Mar — Bote à Deriva',
     locationLabel: 'Oceano · Costa do Sol',
-    x: 2680,
-    z: 4550,
-    reward: 1320,
-    xpReward: 175,
+    x: 5950,
+    z: 10250,
+    reward: 1420,
+    xpReward: 185,
   },
   {
     id: 'winch_mountain_east',
     kind: 'mountain',
     title: 'Resgate Alpino — Esquiador Ferido',
     locationLabel: 'Cordilheira · Encosta Leste',
-    x: 1180,
-    z: -3680,
-    reward: 1460,
-    xpReward: 195,
+    x: 2260,
+    z: -7480,
+    reward: 1560,
+    xpReward: 205,
   },
   {
     id: 'winch_sea_west',
     kind: 'sea',
     title: 'Resgate no Mar — Náufrago',
     locationLabel: 'Alto-Mar · Baía do Porto',
-    x: -3480,
-    z: -80,
-    reward: 1340,
-    xpReward: 180,
+    x: -7650,
+    z: -140,
+    reward: 1440,
+    xpReward: 190,
   },
   {
     id: 'winch_mountain_west',
     kind: 'mountain',
     title: 'Resgate Alpino — Alpinista Preso',
     locationLabel: 'Cordilheira · Crista Oeste',
-    x: -1080,
-    z: -3720,
-    reward: 1490,
-    xpReward: 200,
+    x: -2340,
+    z: -7660,
+    reward: 1590,
+    xpReward: 210,
   },
   {
     id: 'winch_sea_rig_alpha',
     kind: 'sea',
     title: 'Resgate Offshore — Tripulante no Mar',
-    locationLabel: 'Alto-Mar · Setor Oil Rig Alpha (>1.7 km)',
-    x: 4680,
-    z: 4220,
-    reward: 2140,
-    xpReward: 275,
+    locationLabel: 'Alto-Mar · Setor Oil Rig Alpha',
+    x: 10120,
+    z: 9560,
+    reward: 2340,
+    xpReward: 295,
   },
   {
     id: 'winch_desert_canyon',
     kind: 'mountain',
     title: 'Resgate no Cânion — Explorador Ferido',
     locationLabel: 'Deserto & Cânion · Sudoeste',
-    x: -2420,
-    z: 3420,
-    reward: 1380,
-    xpReward: 185,
+    x: -5140,
+    z: 7560,
+    reward: 1480,
+    xpReward: 195,
   },
   {
     id: 'winch_sea_rig_bravo',
     kind: 'sea',
     title: 'Resgate Offshore — Mergulhador à Deriva',
-    locationLabel: 'Alto-Mar · Setor Oil Rig Bravo (>1.7 km)',
-    x: 4780,
-    z: -4920,
-    reward: 2180,
-    xpReward: 280,
+    locationLabel: 'Alto-Mar · Setor Oil Rig Bravo',
+    x: 10640,
+    z: -10680,
+    reward: 2380,
+    xpReward: 300,
   },
   {
     id: 'winch_sea_rig_charlie',
     kind: 'sea',
     title: 'Resgate Offshore — Balsa de Emergência',
-    locationLabel: 'Alto-Mar · Setor Oil Rig Charlie (>1.7 km)',
-    x: -5760,
-    z: 1680,
-    reward: 2160,
-    xpReward: 275,
+    locationLabel: 'Alto-Mar · Setor Oil Rig Charlie',
+    x: -11480,
+    z: 3120,
+    reward: 2360,
+    xpReward: 295,
   },
 ];
 
@@ -246,6 +246,11 @@ export class SpecialMissionsSystem {
   private winchCableMesh: THREE.Mesh;
   private winchBasketGroup = new THREE.Group();
   private winchBasketVictim: THREE.Group;
+  private readonly eventsScratch: SpecialMissionsEvents = {
+    pursuitCompleted: null,
+    winchPatientHoisted: null,
+    winchAudioMode: 'none',
+  };
 
   constructor() {
     this.root.name = 'SpecialMissionsSystem';
@@ -1183,11 +1188,10 @@ export class SpecialMissionsSystem {
   }
 
   public update(input: SpecialMissionsUpdateInput): SpecialMissionsEvents {
-    const events: SpecialMissionsEvents = {
-      pursuitCompleted: null,
-      winchPatientHoisted: null,
-      winchAudioMode: 'none',
-    };
+    const events = this.eventsScratch;
+    events.pursuitCompleted = null;
+    events.winchPatientHoisted = null;
+    events.winchAudioMode = 'none';
 
     if (this.pursuitActive) {
       events.pursuitCompleted = this.updatePolicePursuit(input);
@@ -1239,12 +1243,25 @@ export class SpecialMissionsSystem {
       this.pursuitSegProgress -= 1;
       const arrivedId = this.pursuitToNode;
       const arrivedNode = CITY_ROAD_NODES[arrivedId];
-      // Prefer turns/forward over immediate U-turn
-      const candidates = arrivedNode.neighbors.filter((n) => n !== this.pursuitFromNode);
-      const nextId =
-        candidates.length > 0
-          ? candidates[Math.floor(Math.random() * candidates.length)]
-          : arrivedNode.neighbors[0];
+      // Prefer turns/forward over immediate U-turn without allocating an array
+      const neighbors = arrivedNode.neighbors;
+      let nonUTurnCount = 0;
+      for (let i = 0; i < neighbors.length; i++) {
+        if (neighbors[i] !== this.pursuitFromNode) nonUTurnCount++;
+      }
+      let nextId = neighbors[0];
+      if (nonUTurnCount > 0) {
+        let pickIdx = Math.floor(Math.random() * nonUTurnCount);
+        for (let i = 0; i < neighbors.length; i++) {
+          if (neighbors[i] !== this.pursuitFromNode) {
+            if (pickIdx === 0) {
+              nextId = neighbors[i];
+              break;
+            }
+            pickIdx--;
+          }
+        }
+      }
 
       this.pursuitPrevNode = this.pursuitFromNode;
       this.pursuitFromNode = arrivedId;

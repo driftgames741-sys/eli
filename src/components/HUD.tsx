@@ -13,9 +13,11 @@ import {
   Package,
   Pause,
   Pencil,
+  Power,
   Radio,
   RotateCcw,
   Siren,
+  SlidersHorizontal,
   Snowflake,
   Sun,
   Sunset,
@@ -25,6 +27,7 @@ import {
   X,
 } from 'lucide-react';
 import type {
+  EngineStatus,
   HudNotification,
   MinimapStaticData,
   RadioStation,
@@ -49,10 +52,14 @@ interface HUDProps {
   onToggleCamera: () => void;
   onToggleSearchlight: () => void;
   onCycleSearchlightMode: () => void;
+  onToggleWingmenSpotlight: () => void;
   onCycleTimeOfDay: () => void;
   onCycleWeather: () => void;
   onCycleRadio: () => void;
   onToggleMute: () => void;
+  onToggleEngine: () => void;
+  onToggleFlightAssist: () => void;
+  onOpenFlightSettings: () => void;
   onToggleControls: () => void;
   onOpenFullMap: () => void;
   onTogglePause: () => void;
@@ -92,6 +99,13 @@ const WINCH_STATUS_LABELS: Record<WinchStatus, string> = {
   PATIENT_ONBOARD: 'PACIENTE A BORDO',
 };
 
+const ENGINE_STATUS_LABELS: Record<EngineStatus, string> = {
+  OFF: 'OFF',
+  STARTING: 'PARTINDO',
+  RUNNING: 'ON',
+  STOPPING: 'PARANDO',
+};
+
 export function HUD({
   telemetry,
   minimapData,
@@ -105,10 +119,14 @@ export function HUD({
   onToggleCamera,
   onToggleSearchlight,
   onCycleSearchlightMode,
+  onToggleWingmenSpotlight,
   onCycleTimeOfDay,
   onCycleWeather,
   onCycleRadio,
   onToggleMute,
+  onToggleEngine,
+  onToggleFlightAssist,
+  onOpenFlightSettings,
   onToggleControls,
   onOpenFullMap,
   onTogglePause,
@@ -207,7 +225,7 @@ export function HUD({
               <line x1="6" y1="68" x2="26" y2="68" stroke="#f8fafc" strokeWidth="1.5" />
               <line x1="110" y1="68" x2="130" y2="68" stroke="#f8fafc" strokeWidth="1.5" />
             </svg>
-            <div className="mt-1.5 bg-slate-950/65 backdrop-blur-sm border border-slate-700/60 rounded px-2 py-0.5 text-[10px] font-mono-tech text-slate-200">
+            <div className="mt-1.5 bg-slate-950/82 border border-slate-700/60 rounded px-2 py-0.5 text-[10px] font-mono-tech text-slate-200">
               {telemetry.padAlignmentError >= 0 ? (
                 <span className={isPadAligned ? 'text-emerald-400 font-bold' : 'text-amber-300'}>
                   {isPadAligned
@@ -357,7 +375,7 @@ export function HUD({
       {/* === TOP ROW: COMPANY + WEATHER + FM RADIO (LEFT) | FIRE/TOAST (CENTER) | RADAR (RIGHT) === */}
       <div className="flex items-start justify-between gap-2">
         {/* TOP-LEFT: Compact Company, Money, Hangar, Clock/Weather/FM, XP, Duty */}
-        <div className="pointer-events-auto bg-slate-950/65 backdrop-blur-sm border border-slate-700/60 rounded-lg p-2 sm:p-2.5 shadow-md w-[228px] sm:w-[258px] max-w-[46vw]">
+        <div className="pointer-events-auto bg-slate-950/82 border border-slate-700/60 rounded-lg p-2 sm:p-2.5 shadow-md w-[228px] sm:w-[258px] max-w-[46vw]">
           <div className="flex items-center justify-between gap-1.5">
             {editingCompany ? (
               <form
@@ -586,7 +604,7 @@ export function HUD({
         {/* TOP-CENTER: Compact Fire Emergency Tracker + Transient Radio Toast */}
         <div className="flex-1 min-w-0 flex flex-col items-center gap-1.5 pt-0.5">
           {telemetry.activeFire && (
-            <div className="bg-slate-950/70 backdrop-blur-sm border border-orange-500/65 rounded-lg px-2.5 py-1.5 shadow-md w-full max-w-[270px]">
+            <div className="bg-slate-950/84 border border-orange-500/65 rounded-lg px-2.5 py-1.5 shadow-md w-full max-w-[270px]">
               <div className="flex items-center justify-between gap-2">
                 <div className="flex items-center gap-1.5 min-w-0">
                   <Flame className="w-3.5 h-3.5 text-orange-400 shrink-0" />
@@ -624,7 +642,7 @@ export function HUD({
           )}
 
           {telemetry.activePursuit && (
-            <div className="bg-slate-950/70 backdrop-blur-sm border border-blue-500/70 rounded-lg px-2.5 py-1.5 shadow-md w-full max-w-[285px]">
+            <div className="bg-slate-950/84 border border-blue-500/70 rounded-lg px-2.5 py-1.5 shadow-md w-full max-w-[285px]">
               <div className="flex items-center justify-between gap-2">
                 <div className="flex items-center gap-1.5 min-w-0">
                   <Siren className="w-3.5 h-3.5 text-blue-400 shrink-0" />
@@ -681,7 +699,7 @@ export function HUD({
 
           {telemetry.activeWinchRescue && !telemetry.activeWinchRescue.patientOnboard && (
             <div
-              className={`bg-slate-950/70 backdrop-blur-sm border rounded-lg px-2.5 py-1.5 shadow-md w-full max-w-[285px] ${
+              className={`bg-slate-950/84 border rounded-lg px-2.5 py-1.5 shadow-md w-full max-w-[285px] ${
                 telemetry.activeWinchRescue.inHoverZone
                   ? 'border-emerald-500/75'
                   : telemetry.activeWinchRescue.kind === 'sea'
@@ -745,7 +763,7 @@ export function HUD({
 
           {telemetry.activeSlingCargo && (
             <div
-              className={`bg-slate-950/72 backdrop-blur-sm border rounded-lg px-2.5 py-1.5 shadow-md w-full max-w-[295px] ${
+              className={`bg-slate-950/84 border rounded-lg px-2.5 py-1.5 shadow-md w-full max-w-[295px] ${
                 telemetry.activeSlingCargo.inDropZone || telemetry.activeSlingCargo.inHookZone
                   ? 'border-emerald-400/80'
                   : 'border-amber-400/70'
@@ -816,7 +834,7 @@ export function HUD({
           {notification && (
             <div
               key={notification.id}
-              className={`bg-slate-950/70 backdrop-blur-sm border rounded-lg px-3 py-1.5 shadow-md max-w-[300px] text-center ${
+              className={`bg-slate-950/84 border rounded-lg px-3 py-1.5 shadow-md max-w-[300px] text-center ${
                 notification.tone === 'success'
                   ? 'border-emerald-500/60'
                   : notification.tone === 'warning'
@@ -855,7 +873,7 @@ export function HUD({
       {/* === BOTTOM ROW: TELEMETRY + BAMBI BUCKET + SEARCHLIGHT (LEFT) & CONTROLS (RIGHT) === */}
       <div className="flex items-end justify-between gap-2">
         {/* BOTTOM-LEFT: Compact Aviation Telemetry */}
-        <div className="pointer-events-auto bg-slate-950/65 backdrop-blur-sm border border-slate-700/60 rounded-lg p-2 sm:p-2.5 shadow-md w-[228px] sm:w-[258px] max-w-[52vw]">
+        <div className="pointer-events-auto bg-slate-950/82 border border-slate-700/60 rounded-lg p-2 sm:p-2.5 shadow-md w-[228px] sm:w-[258px] max-w-[52vw]">
           <div className="grid grid-cols-[1.3fr_0.95fr_0.85fr] gap-1.5 pb-1.5 border-b border-slate-800/80">
             <div className="min-w-0">
               <div className="flex items-center gap-1 leading-none">
@@ -907,6 +925,69 @@ export function HUD({
 
           {/* Fuel, Hull & Bambi Bucket Bars */}
           <div className="mt-1.5 space-y-1">
+            {/* Engine Ignition Status, Rotor RPM & [E] Toggle */}
+            <div className="pt-1 border-t border-slate-800/70">
+              <div className="flex items-center justify-between text-[10px] mb-0.5 gap-1">
+                <button
+                  type="button"
+                  onClick={onToggleEngine}
+                  className={`flex items-center gap-1 px-1.5 py-0.5 rounded border transition-colors cursor-pointer min-w-0 ${
+                    telemetry.engineStatus === 'RUNNING'
+                      ? 'bg-emerald-500/20 border-emerald-400/60 text-emerald-200 hover:bg-emerald-500/30'
+                      : telemetry.engineStatus === 'STARTING'
+                        ? 'bg-amber-500/20 border-amber-400/60 text-amber-200 hover:bg-amber-500/30'
+                        : telemetry.engineStatus === 'STOPPING'
+                          ? 'bg-orange-500/20 border-orange-400/60 text-orange-200 hover:bg-orange-500/30'
+                          : 'bg-slate-800/80 border-slate-700/70 text-slate-300 hover:bg-slate-700 hover:text-white'
+                  }`}
+                  title={
+                    telemetry.engineStatus === 'OFF' || telemetry.engineStatus === 'STOPPING'
+                      ? 'Ligar Motores do Helicóptero (Tecla E)'
+                      : 'Desligar Motores do Helicóptero (Tecla E)'
+                  }
+                >
+                  <Power
+                    className={`w-3 h-3 shrink-0 ${
+                      telemetry.engineStatus === 'RUNNING'
+                        ? 'text-emerald-300'
+                        : telemetry.engineStatus === 'STARTING'
+                          ? 'text-amber-300'
+                          : telemetry.engineStatus === 'STOPPING'
+                            ? 'text-orange-300'
+                            : 'text-slate-400'
+                    }`}
+                  />
+                  <span className="font-mono-tech font-bold truncate">
+                    MOTOR: {ENGINE_STATUS_LABELS[telemetry.engineStatus]}
+                  </span>
+                  <span className="font-mono-tech text-[9px] opacity-80 shrink-0">[E]</span>
+                </button>
+                <span
+                  className={`font-mono-tech font-bold shrink-0 ${
+                    telemetry.rotorRpmPercent >= 88
+                      ? 'text-emerald-300'
+                      : telemetry.rotorRpmPercent > 0
+                        ? 'text-amber-300'
+                        : 'text-slate-500'
+                  }`}
+                >
+                  {telemetry.rotorRpmPercent}% RPM
+                </span>
+              </div>
+              <div className="h-1 w-full bg-slate-800/90 rounded-sm overflow-hidden">
+                <div
+                  className={`h-full transition-transform duration-100 origin-left ${
+                    telemetry.rotorRpmPercent >= 88
+                      ? 'bg-emerald-400'
+                      : telemetry.engineStatus === 'STOPPING'
+                        ? 'bg-orange-400'
+                        : 'bg-amber-400'
+                  }`}
+                  style={{ transform: `scaleX(${telemetry.rotorRpmPercent / 100})` }}
+                />
+              </div>
+            </div>
+
             <div>
               <div className="flex items-center justify-between text-[10px] mb-0.5">
                 <span className="text-slate-400">Combustível</span>
@@ -1106,6 +1187,60 @@ export function HUD({
             </button>
           </div>
 
+          {/* Wingmen / Squad Spotlights Manual Toggle */}
+          <div className="mt-1 pt-1 border-t border-slate-800/70 flex items-center justify-between gap-1 text-[10px]">
+            <button
+              type="button"
+              onClick={onToggleWingmenSpotlight}
+              className={`w-full flex items-center justify-between gap-1 px-1.5 py-0.5 rounded border transition-colors cursor-pointer ${
+                telemetry.wingmenSpotlightOn
+                  ? 'bg-emerald-500/20 border-emerald-400/60 text-emerald-200 hover:bg-emerald-500/30'
+                  : 'bg-slate-800/75 border-slate-700/60 text-slate-400 hover:bg-slate-700 hover:text-slate-200'
+              }`}
+              title="Ligar/Desligar Holofotes dos 2 Parceiros Eli 1 e Eli 2 (Tecla V)"
+            >
+              <span className="flex items-center gap-1 min-w-0 truncate">
+                <Flashlight
+                  className={`w-3 h-3 shrink-0 ${
+                    telemetry.wingmenSpotlightOn ? 'text-emerald-300' : 'text-slate-500'
+                  }`}
+                />
+                <span className="font-mono-tech font-semibold truncate">
+                  HOLOFOTES ESQUADRILHA: {telemetry.wingmenSpotlightOn ? 'ON' : 'OFF'}
+                </span>
+              </span>
+              <span className="font-mono-tech text-[9px] text-slate-400 shrink-0">[V]</span>
+            </button>
+          </div>
+
+          {/* Flight Assist & Flight Sensitivity Settings */}
+          <div className="mt-1 pt-1 border-t border-slate-800/70 flex items-center justify-between gap-1 text-[10px]">
+            <button
+              type="button"
+              onClick={onToggleFlightAssist}
+              className={`flex items-center gap-1 px-1.5 py-0.5 rounded border transition-colors cursor-pointer whitespace-nowrap ${
+                telemetry.flightTuning.player.flightAssist
+                  ? 'bg-sky-500/20 border-sky-400/60 text-sky-200 hover:bg-sky-500/30'
+                  : 'bg-amber-500/20 border-amber-400/60 text-amber-200 hover:bg-amber-500/30'
+              }`}
+              title="Alternar Flight Assist (nivelamento automático ON / deslize livre OFF)"
+            >
+              <span className="font-mono-tech font-bold">
+                ASSIST: {telemetry.flightTuning.player.flightAssist ? 'ON' : 'OFF'}
+              </span>
+            </button>
+
+            <button
+              type="button"
+              onClick={onOpenFlightSettings}
+              className="flex-1 flex items-center justify-center gap-1 px-1.5 py-0.5 rounded bg-slate-800/85 hover:bg-slate-700 border border-slate-700/70 text-slate-200 hover:text-sky-200 transition-colors cursor-pointer whitespace-nowrap min-w-0"
+              title="Abrir Configurações de Sensibilidade e Manobras de Voo"
+            >
+              <SlidersHorizontal className="w-3 h-3 text-sky-300 shrink-0" />
+              <span className="font-mono-tech font-semibold truncate">SENSIBILIDADE VOO</span>
+            </button>
+          </div>
+
           {/* Quick Utility Buttons */}
           <div className="mt-1.5 pt-1.5 border-t border-slate-800/80 flex items-center justify-between gap-1.5 text-[10px]">
             <button
@@ -1179,7 +1314,7 @@ export function HUD({
 
         {/* BOTTOM-RIGHT: Discreet FPS / Draw Calls Meter + Collapsible Controls Reference Card */}
         <div className="pointer-events-auto shrink-0 flex flex-col items-end gap-1.5">
-          <div className="pointer-events-none bg-slate-950/60 backdrop-blur-sm border border-slate-700/50 rounded px-2 py-0.5 text-[10px] font-mono-tech tabular-nums shadow">
+          <div className="pointer-events-none bg-slate-950/80 border border-slate-700/50 rounded px-2 py-0.5 text-[10px] font-mono-tech tabular-nums shadow">
             <span
               className={
                 telemetry.fps >= 50
@@ -1191,11 +1326,15 @@ export function HUD({
             >
               {telemetry.fps} FPS
             </span>
-            <span className="text-slate-500 mx-1.5">|</span>
+            <span className="text-slate-500 mx-1">|</span>
+            <span className="text-slate-200">{telemetry.frameTimeMs.toFixed(1)} ms</span>
+            <span className="text-slate-500 mx-1">|</span>
             <span className="text-sky-300 font-semibold">{telemetry.drawCalls} calls</span>
+            <span className="text-slate-500 mx-1">|</span>
+            <span className="text-violet-300">{Math.round(telemetry.triangles / 1000)}k tris</span>
           </div>
           {showControls ? (
-            <div className="bg-slate-950/65 backdrop-blur-sm border border-slate-700/60 rounded-lg p-2 sm:p-2.5 shadow-md w-[206px] sm:w-[224px] max-w-[44vw]">
+            <div className="bg-slate-950/82 border border-slate-700/60 rounded-lg p-2 sm:p-2.5 shadow-md w-[206px] sm:w-[224px] max-w-[44vw]">
               <div className="flex items-center justify-between pb-1.5 mb-1.5 border-b border-slate-800/80">
                 <span className="font-display font-bold text-[10px] tracking-wider text-slate-200">
                   COMANDOS DE VOO
@@ -1211,20 +1350,24 @@ export function HUD({
 
               <div className="space-y-0.5 text-[10px]">
                 <div className="flex items-center justify-between gap-2">
+                  <span className="text-slate-400">Ligar / Desligar Motor</span>
+                  <span className="font-mono-tech text-emerald-300 font-semibold">E</span>
+                </div>
+                <div className="flex items-center justify-between gap-2">
                   <span className="text-slate-400">Acelerar / Frear</span>
                   <span className="font-mono-tech text-slate-100 font-semibold">W / S</span>
                 </div>
                 <div className="flex items-center justify-between gap-2">
                   <span className="text-slate-400">Girar / Lateral</span>
-                  <span className="font-mono-tech text-slate-100 font-semibold">A/D · Q/E</span>
+                  <span className="font-mono-tech text-slate-100 font-semibold">A/D · Q/Z/X · ←/→</span>
                 </div>
                 <div className="flex items-center justify-between gap-2">
                   <span className="text-slate-400">Subir / Descer</span>
-                  <span className="font-mono-tech text-slate-100 font-semibold">Espaço / Ctrl · ↓</span>
+                  <span className="font-mono-tech text-slate-100 font-semibold">Shift · Espaço / Ctrl</span>
                 </div>
                 <div className="flex items-center justify-between gap-2">
-                  <span className="text-slate-400">Potência Máxima</span>
-                  <span className="font-mono-tech text-amber-300 font-semibold">Shift + W</span>
+                  <span className="text-slate-400">Velocidade Forte</span>
+                  <span className="font-mono-tech text-amber-300 font-semibold">W + Shift</span>
                 </div>
 
                 <div className="pt-1 mt-1 border-t border-slate-800/70 flex items-center justify-between gap-2">
@@ -1253,6 +1396,10 @@ export function HUD({
                   <span className="font-mono-tech text-amber-200 font-semibold">L · G</span>
                 </div>
                 <div className="flex items-center justify-between gap-2">
+                  <span className="text-slate-400">Holofotes Esquadrilha</span>
+                  <span className="font-mono-tech text-emerald-300 font-semibold">V</span>
+                </div>
+                <div className="flex items-center justify-between gap-2">
                   <span className="text-slate-400">Rádio FM / Mudo</span>
                   <span className="font-mono-tech text-sky-300 font-semibold">T · M</span>
                 </div>
@@ -1274,7 +1421,7 @@ export function HUD({
             <button
               type="button"
               onClick={onToggleControls}
-              className="bg-slate-950/65 backdrop-blur-sm border border-slate-700/60 hover:border-slate-500 rounded-lg px-2.5 py-1 text-[10px] sm:text-[11px] font-mono-tech text-slate-300 hover:text-white shadow-md transition-colors cursor-pointer"
+              className="bg-slate-950/82 border border-slate-700/60 hover:border-slate-500 rounded-lg px-2.5 py-1 text-[10px] sm:text-[11px] font-mono-tech text-slate-300 hover:text-white shadow-md transition-colors cursor-pointer"
             >
               [H] Comandos
             </button>

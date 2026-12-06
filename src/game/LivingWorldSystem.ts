@@ -154,6 +154,11 @@ const _zeroScaleMat = new THREE.Matrix4().makeScale(0, 0, 0);
 const _tmpColor = new THREE.Color();
 const _tmpVantage = new THREE.Vector3();
 const _cullSphere = new THREE.Sphere();
+const _rbPt = { x: 0, z: 0 };
+const _rbPtNext = { x: 0, z: 0 };
+const _rbPtPrev = { x: 0, z: 0 };
+const _hwSample = { x: 0, y: 0, z: 0, yaw: 0, pitch: 0 };
+const _shipVantageCache: Array<{ index: number; x: number; y: number; z: number }> = [];
 
 function prepColoredPart(
   raw: THREE.BufferGeometry,
@@ -212,12 +217,14 @@ export class LivingWorldSystem {
   private textures: THREE.Texture[] = [];
 
   // Instanced city + highway traffic (cars + light box trucks)
-  private readonly cityCarCount = 56;
-  private readonly highwayCarCount = 28;
-  private readonly maxRenderedCars = 48;
-  private readonly maxCarCullDist = 250;
-  private readonly nearIndices = new Int32Array(48);
-  private readonly nearDistSqs = new Float32Array(48);
+  private readonly cityCarCount = 24;
+  private readonly highwayCarCount = 12;
+  private readonly maxRenderedCars = 20;
+  private readonly maxCarCullDist = 175;
+  private readonly nearIndices = new Int32Array(20);
+  private readonly nearDistSqs = new Float32Array(20);
+  private prevNearCount = 0;
+  private roadCheckTick = 0;
   private cars: AmbientCar[] = [];
   private carBodyInst: THREE.InstancedMesh;
   private carCabinInst: THREE.InstancedMesh;
@@ -446,17 +453,17 @@ export class LivingWorldSystem {
 
   private evalCityRoundaboutPoint(
     c: AmbientCar,
-    u: number
+    u: number,
+    out: { x: number; z: number } = _rbPt
   ): { x: number; z: number } {
     const theta = c.rbTheta0 + c.rbDTheta * u;
     const baseR = THREE.MathUtils.lerp(c.rbR0, c.rbR2, u);
     const blend = Math.pow(Math.sin(Math.PI * u), 0.72);
     // Stay strictly inside paved roundabout lanes [15.5m..31.0m], never crossing the 12.5m green center island
     const r = Math.max(15.5, Math.min(32.5, THREE.MathUtils.lerp(baseR, c.rbRMid, blend)));
-    return {
-      x: c.rbX + Math.cos(theta) * r,
-      z: c.rbZ + Math.sin(theta) * r,
-    };
+    out.x = c.rbX + Math.cos(theta) * r;
+    out.z = c.rbZ + Math.sin(theta) * r;
+    return out;
   }
 
   private beginCityTurn(c: AmbientCar, rng: () => number): void {
@@ -573,16 +580,16 @@ export class LivingWorldSystem {
     const rx = nx / nLen;
     const rz = nz / nLen;
 
-    const x = THREE.MathUtils.lerp(pA.x, pB.x, t) + rx * laneOffset;
-    const y = THREE.MathUtils.lerp(pA.y, pB.y, t);
-    const z = THREE.MathUtils.lerp(pA.z, pB.z, t) + rz * laneOffset;
+    _hwSample.x = THREE.MathUtils.lerp(pA.x, pB.x, t) + rx * laneOffset;
+    _hwSample.y = THREE.MathUtils.lerp(pA.y, pB.y, t);
+    _hwSample.z = THREE.MathUtils.lerp(pA.z, pB.z, t) + rz * laneOffset;
 
     const dx = (pB.x - pA.x) * dir;
     const dz = (pB.z - pA.z) * dir;
     const segLen = Math.max(1, Math.hypot(dx, dz));
-    const yaw = Math.atan2(dx, dz);
-    const pitch = -Math.atan2((pB.y - pA.y) * dir, segLen);
-    return { x, y, z, yaw, pitch };
+    _hwSample.yaw = Math.atan2(dx, dz);
+    _hwSample.pitch = -Math.atan2((pB.y - pA.y) * dir, segLen);
+    return _hwSample;
   }
 
   private initAmbientCars(): void {
@@ -777,10 +784,10 @@ export class LivingWorldSystem {
         scale: 1.85,
         centerX: 120,
         centerZ: 80,
-        radiusX: 6450,
-        radiusZ: 6250,
+        radiusX: 17400,
+        radiusZ: 17000,
         startAngle: 0.42,
-        angularSpeed: 0.0018,
+        angularSpeed: 0.0007,
       },
       // 2. Offshore Supply Boat looping near Oil Rig Alpha (Far SE)
       {
@@ -824,47 +831,47 @@ export class LivingWorldSystem {
         startAngle: 4.1,
         angularSpeed: -0.026,
       },
-      // 5. Sleek White Coastal Yacht sailing off Costa do Sol Beach & South-West Desert Coast
+      // 5. Sleek White Coastal Yacht sailing off Costa do Sol Golden Bay
       {
         kind: 'yacht',
         hullColor: 0xf8fafc,
         deckColor: 0x0284c7,
         accentColor: 0x1e293b,
         scale: 1.04,
-        centerX: 180,
-        centerZ: 240,
-        radiusX: 5980,
-        radiusZ: 5650,
-        startAngle: 1.12,
-        angularSpeed: 0.0022,
+        centerX: 6150,
+        centerZ: 11350,
+        radiusX: 1650,
+        radiusZ: 780,
+        startAngle: 0.4,
+        angularSpeed: 0.011,
       },
-      // 6. Coastal Fishing Trawler circling West Harbor Bay & North-West sea cliffs
+      // 6. Coastal Fishing Trawler patrolling West Harbor Bay off Port Quay
       {
         kind: 'trawler',
         hullColor: 0x0f766e,
         deckColor: 0xfef3c7,
         accentColor: 0xd97706,
         scale: 1.1,
-        centerX: -140,
-        centerZ: -80,
-        radiusX: 6150,
-        radiusZ: 6050,
-        startAngle: 3.1,
-        angularSpeed: -0.002,
+        centerX: -9100,
+        centerZ: -70,
+        radiusX: 1650,
+        radiusZ: 1900,
+        startAngle: 2.2,
+        angularSpeed: -0.008,
       },
-      // 7. Blue & Yellow Island Cruiser cruising North-East / East outer coastline
+      // 7. Blue & Yellow Island Cruiser cruising North-East outer coastline & Bravo Gulf
       {
         kind: 'cruiser',
         hullColor: 0x1d4ed8,
         deckColor: 0xf8fafc,
         accentColor: 0xfacc15,
         scale: 1.0,
-        centerX: 140,
-        centerZ: -110,
-        radiusX: 6320,
-        radiusZ: 6150,
-        startAngle: -0.45,
-        angularSpeed: 0.0021,
+        centerX: 12400,
+        centerZ: -10400,
+        radiusX: 1650,
+        radiusZ: 1550,
+        startAngle: -0.5,
+        angularSpeed: 0.009,
       },
     ];
 
@@ -1075,7 +1082,7 @@ export class LivingWorldSystem {
     const gullSpecs = [
       { cx: BEACH_PAD_POS.x + 80, cz: BEACH_PAD_POS.z + 180, r: 145, alt: 40, speed: 0.28, phase: 0.0 },
       { cx: PORT_QUAY_POS.x - 160, cz: PORT_QUAY_POS.z, r: 135, alt: 48, speed: -0.26, phase: 2.1 },
-      { cx: 5350, cz: 220, r: 165, alt: 54, speed: 0.27, phase: 4.3 },
+      { cx: 16250, cz: 3040, r: 220, alt: 56, speed: 0.25, phase: 4.3 },
       { cx: BEACH_PAD_POS.x - 120, cz: BEACH_PAD_POS.z + 240, r: 120, alt: 34, speed: -0.3, phase: 1.2 },
     ];
 
@@ -1163,9 +1170,6 @@ export class LivingWorldSystem {
 
     for (let i = 0; i < this.cars.length; i++) {
       const c = this.cars[i];
-      if (!isPointOnValidPavedRoad(c.x, c.z, 0.2)) {
-        this.teleportCarToValidAvenue(c, i);
-      }
       const roadY = c.y;
 
       let distSq = 0;
@@ -1280,15 +1284,26 @@ export class LivingWorldSystem {
       }
     }
 
-    // Zero-scale all trailing unused slots so zero orphaned headlights or bodies can ever linger
-    for (let slot = nearCount; slot < maxSlots; slot++) {
+    if (nearCount === 0 && this.prevNearCount === 0) {
+      this.carBodyInst.visible = false;
+      this.carCabinInst.visible = false;
+      this.carHeadlightInst.visible = false;
+      this.carTaillightInst.visible = false;
+      this.carBeamInst.visible = false;
+      this.truckCargoInst.visible = false;
+      return;
+    }
+
+    // Zero-scale only previously active trailing slots so zero orphaned headlights or bodies can linger
+    const clearEnd = Math.min(maxSlots, Math.max(nearCount, this.prevNearCount));
+    for (let slot = nearCount; slot < clearEnd; slot++) {
       this.carBodyInst.setMatrixAt(slot, _zeroScaleMat);
       this.carCabinInst.setMatrixAt(slot, _zeroScaleMat);
       this.carHeadlightInst.setMatrixAt(slot, _zeroScaleMat);
       this.carTaillightInst.setMatrixAt(slot, _zeroScaleMat);
       this.carBeamInst.setMatrixAt(slot, _zeroScaleMat);
     }
-    for (let slot = truckIdx; slot < maxSlots; slot++) {
+    for (let slot = truckIdx; slot < clearEnd; slot++) {
       this.truckCargoInst.setMatrixAt(slot, _zeroScaleMat);
     }
 
@@ -1314,10 +1329,13 @@ export class LivingWorldSystem {
     this.carHeadlightInst.instanceMatrix.needsUpdate = true;
     this.carTaillightInst.instanceMatrix.needsUpdate = true;
     this.carBeamInst.instanceMatrix.needsUpdate = true;
-    this.truckCargoInst.instanceMatrix.needsUpdate = true;
+    if (truckIdx > 0 || this.prevNearCount > 0) {
+      this.truckCargoInst.instanceMatrix.needsUpdate = true;
+    }
     if (truckIdx > 0 && this.truckCargoInst.instanceColor) {
       this.truckCargoInst.instanceColor.needsUpdate = true;
     }
+    this.prevNearCount = nearCount;
   }
 
   /**
@@ -1379,6 +1397,7 @@ export class LivingWorldSystem {
     // 2. Advance City & Inter-Biome Highway Vehicles strictly along asphalt lanes & clean turns
     const yawBlend = 1 - Math.exp(-12.0 * dt);
     const pitchBlend = 1 - Math.exp(-14.0 * dt);
+    this.roadCheckTick = (this.roadCheckTick + 1) & 1023;
 
     for (let i = 0; i < this.cars.length; i++) {
       const c = this.cars[i];
@@ -1441,11 +1460,11 @@ export class LivingWorldSystem {
           } else {
             const u = c.turnU;
             if (c.turnIsRoundabout) {
-              const p = this.evalCityRoundaboutPoint(c, u);
+              const p = this.evalCityRoundaboutPoint(c, u, _rbPt);
               const uNext = Math.min(1, u + 0.02);
               const uPrev = Math.max(0, u - 0.02);
-              const pNext = this.evalCityRoundaboutPoint(c, uNext);
-              const pPrev = this.evalCityRoundaboutPoint(c, uPrev);
+              const pNext = this.evalCityRoundaboutPoint(c, uNext, _rbPtNext);
+              const pPrev = this.evalCityRoundaboutPoint(c, uPrev, _rbPtPrev);
               c.x = p.x;
               c.y = URBAN_ROUNDABOUT_SURFACE_Y;
               c.z = p.z;
@@ -1597,9 +1616,9 @@ export class LivingWorldSystem {
             c.pitch = sample.pitch;
           } else {
             const u = c.turnU;
-            const p = this.evalCityRoundaboutPoint(c, u);
-            const pNext = this.evalCityRoundaboutPoint(c, Math.min(1, u + 0.015));
-            const pPrev = this.evalCityRoundaboutPoint(c, Math.max(0, u - 0.015));
+            const p = this.evalCityRoundaboutPoint(c, u, _rbPt);
+            const pNext = this.evalCityRoundaboutPoint(c, Math.min(1, u + 0.015), _rbPtNext);
+            const pPrev = this.evalCityRoundaboutPoint(c, Math.max(0, u - 0.015), _rbPtPrev);
             c.x = p.x;
             c.y = THREE.MathUtils.lerp(c.uturnY, URBAN_ROUNDABOUT_SURFACE_Y, Math.sin(Math.PI * u));
             c.z = p.z;
@@ -1609,8 +1628,8 @@ export class LivingWorldSystem {
         }
       }
 
-      // Safety verification before syncing matrices: if vehicle is outside valid black asphalt, teleport to valid city avenue
-      if (!isPointOnValidPavedRoad(c.x, c.z, 0.25)) {
+      // Staggered paved-road verification (checks each car every 32 frames instead of all 58 every frame)
+      if (((i + this.roadCheckTick) & 31) === 0 && !isPointOnValidPavedRoad(c.x, c.z, 0.25)) {
         this.teleportCarToValidAvenue(c, i + Math.floor(elapsed * 7));
       }
     }
@@ -1835,13 +1854,13 @@ export class LivingWorldSystem {
   }
 
   public getShipCameraVantages(): Array<{ index: number; x: number; y: number; z: number }> {
-    const list: Array<{ index: number; x: number; y: number; z: number }> = [];
+    _shipVantageCache.length = 0;
     for (let i = 0; i < this.ships.length; i++) {
       if (this.getShipVantageByIndex(i, _tmpVantage)) {
-        list.push({ index: i, x: _tmpVantage.x, y: _tmpVantage.y, z: _tmpVantage.z });
+        _shipVantageCache.push({ index: i, x: _tmpVantage.x, y: _tmpVantage.y, z: _tmpVantage.z });
       }
     }
-    return list;
+    return _shipVantageCache;
   }
 
   public dispose(): void {

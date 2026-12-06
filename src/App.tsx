@@ -4,7 +4,17 @@
  */
 
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { Home, Radio, RotateCcw, Trophy, Volume2, VolumeX, Wrench } from 'lucide-react';
+import {
+  Home,
+  Radio,
+  RotateCcw,
+  SlidersHorizontal,
+  Trophy,
+  Volume2,
+  VolumeX,
+  Wrench,
+} from 'lucide-react';
+import { FlightSettingsModal } from './components/FlightSettingsModal';
 import { HangarModal } from './components/HangarModal';
 import { HUD } from './components/HUD';
 import { StatsAchievementsModal } from './components/StatsAchievementsModal';
@@ -12,14 +22,17 @@ import { TacticalMapModal } from './components/TacticalMapModal';
 import { TitleScreen } from './components/TitleScreen';
 import { createEmptyCareerStats } from './game/CareerStats';
 import { createDefaultUpgrades, DEFAULT_COMPANY_NAME } from './game/FleetData';
+import { DEFAULT_FLIGHT_TUNING } from './game/FlightTuning';
 import { HelicopterEngine } from './game/HelicopterEngine';
 import type {
+  FlightTuningSettings,
   GamePhase,
   GraphicsQuality,
   HelicopterId,
   HudNotification,
   LiveryId,
   MinimapStaticData,
+  PartnerId,
   TelemetryState,
   UpgradeId,
 } from './game/types';
@@ -33,7 +46,8 @@ const INITIAL_TELEMETRY: TelemetryState = {
   headingDeg: 50,
   fuelPercent: 100,
   hullPercent: 100,
-  rotorRpmPercent: 42,
+  rotorRpmPercent: 0,
+  engineStatus: 'OFF',
   isLanded: true,
   landedPadId: 'pad_airbase',
   landedPadName: 'Base Aérea Rotor Ops',
@@ -46,10 +60,11 @@ const INITIAL_TELEMETRY: TelemetryState = {
   weather: 'CLEAR',
   searchlightOn: false,
   searchlightMode: 'FRONTAL',
+  wingmenSpotlightOn: false,
   radioStation: 'OFF',
-  x: -165,
+  x: -4860,
   y: 3,
-  z: 145,
+  z: 2260,
   yawRad: -0.88,
   pitchRad: 0,
   rollRad: 0,
@@ -76,14 +91,18 @@ const INITIAL_TELEMETRY: TelemetryState = {
   activeSlingCargo: null,
   winchStatus: 'STOWED',
   aiHelicopters: [],
+  partnerHelicopters: [],
   careerStats: createEmptyCareerStats(),
   unlockedAchievements: [],
   hasSavedCareer: false,
   masterVolume: 0.85,
   radioVolume: 0.72,
   graphicsQuality: 'high',
+  flightTuning: DEFAULT_FLIGHT_TUNING,
   fps: 60,
   drawCalls: 0,
+  triangles: 0,
+  frameTimeMs: 16.7,
 };
 
 export default function App() {
@@ -97,6 +116,7 @@ export default function App() {
   const [showControls, setShowControls] = useState<boolean>(false);
   const [showTacticalMap, setShowTacticalMap] = useState<boolean>(false);
   const [showStatsModal, setShowStatsModal] = useState<boolean>(false);
+  const [showFlightSettings, setShowFlightSettings] = useState<boolean>(false);
   const [notification, setNotification] = useState<HudNotification | null>(null);
 
   useEffect(() => {
@@ -112,8 +132,9 @@ export default function App() {
         if (nextPhase !== 'playing') {
           setShowTacticalMap(false);
         }
-        if (nextPhase === 'hangar' || nextPhase === 'damaged') {
+        if (nextPhase === 'hangar' || nextPhase === 'damaged' || nextPhase === 'title') {
           setShowStatsModal(false);
+          setShowFlightSettings(false);
         }
       },
       onNotification: (note) => {
@@ -156,6 +177,7 @@ export default function App() {
   const handleReturnToTitle = useCallback(() => {
     setShowStatsModal(false);
     setShowTacticalMap(false);
+    setShowFlightSettings(false);
     engineRef.current?.returnToTitleMenu();
   }, []);
 
@@ -165,6 +187,7 @@ export default function App() {
 
   const handleOpenHangar = useCallback(() => {
     setShowStatsModal(false);
+    setShowFlightSettings(false);
     engineRef.current?.openHangar();
   }, []);
 
@@ -216,6 +239,10 @@ export default function App() {
     engineRef.current?.cycleSearchlightMode();
   }, []);
 
+  const handleToggleWingmenSpotlight = useCallback(() => {
+    engineRef.current?.toggleWingmenSpotlight();
+  }, []);
+
   const handleCycleTimeOfDay = useCallback(() => {
     engineRef.current?.cycleTimeOfDay();
   }, []);
@@ -230,6 +257,30 @@ export default function App() {
 
   const handleToggleMute = useCallback(() => {
     engineRef.current?.toggleMute();
+  }, []);
+
+  const handleToggleEngine = useCallback(() => {
+    engineRef.current?.toggleEngine();
+  }, []);
+
+  const handleToggleFlightAssist = useCallback(() => {
+    engineRef.current?.toggleFlightAssist();
+  }, []);
+
+  const handleOpenFlightSettings = useCallback(() => {
+    setShowStatsModal(false);
+    setShowTacticalMap(false);
+    setShowFlightSettings(true);
+    engineRef.current?.setFlightSettingsOpen(true);
+  }, []);
+
+  const handleCloseFlightSettings = useCallback(() => {
+    setShowFlightSettings(false);
+    engineRef.current?.setFlightSettingsOpen(false);
+  }, []);
+
+  const handleUpdateFlightTuning = useCallback((next: FlightTuningSettings) => {
+    engineRef.current?.updateFlightTuning(next);
   }, []);
 
   const handleMasterVolumeChange = useCallback((vol: number) => {
@@ -270,12 +321,33 @@ export default function App() {
 
   const handleResume = useCallback(() => {
     setShowStatsModal(false);
+    setShowFlightSettings(false);
     engineRef.current?.resumeFlight();
   }, []);
 
   const handleResetToBase = useCallback(() => {
     setShowStatsModal(false);
+    setShowFlightSettings(false);
     engineRef.current?.resetToBase(true);
+  }, []);
+
+  const handleSendPartnersToPoint = useCallback(
+    (ids: PartnerId[], worldX: number, worldZ: number) => {
+      engineRef.current?.sendPartnersToMapPoint(ids, worldX, worldZ);
+    },
+    []
+  );
+
+  const handleCallPartnersToPlayer = useCallback((ids: PartnerId[]) => {
+    engineRef.current?.callPartnersToPlayer(ids);
+  }, []);
+
+  const handleReturnPartnersToPatrol = useCallback((ids: PartnerId[]) => {
+    engineRef.current?.returnPartnersToPatrol(ids);
+  }, []);
+
+  const handleReturnPartnersToBase = useCallback((ids: PartnerId[]) => {
+    engineRef.current?.returnPartnersToBase(ids);
   }, []);
 
   return (
@@ -309,10 +381,14 @@ export default function App() {
           onToggleCamera={handleToggleCamera}
           onToggleSearchlight={handleToggleSearchlight}
           onCycleSearchlightMode={handleCycleSearchlightMode}
+          onToggleWingmenSpotlight={handleToggleWingmenSpotlight}
           onCycleTimeOfDay={handleCycleTimeOfDay}
           onCycleWeather={handleCycleWeather}
           onCycleRadio={handleCycleRadio}
           onToggleMute={handleToggleMute}
+          onToggleEngine={handleToggleEngine}
+          onToggleFlightAssist={handleToggleFlightAssist}
+          onOpenFlightSettings={handleOpenFlightSettings}
           onToggleControls={handleToggleControls}
           onOpenFullMap={handleOpenFullMap}
           onTogglePause={handleTogglePause}
@@ -326,6 +402,10 @@ export default function App() {
           staticData={minimapData}
           telemetry={telemetry}
           onClose={handleCloseFullMap}
+          onSendPartnersToPoint={handleSendPartnersToPoint}
+          onCallPartnersToPlayer={handleCallPartnersToPlayer}
+          onReturnPartnersToPatrol={handleReturnPartnersToPatrol}
+          onReturnPartnersToBase={handleReturnPartnersToBase}
         />
       )}
 
@@ -342,8 +422,8 @@ export default function App() {
         />
       )}
 
-      {/* Pause Modal (Esc) with Audio/Radio Sliders, Stats, Hangar & Return to Menu */}
-      {phase === 'paused' && (
+      {/* Pause Modal (Esc) with Audio/Radio Sliders, Flight Settings, Stats, Hangar & Return to Menu */}
+      {phase === 'paused' && !showFlightSettings && (
         <div className="fixed inset-0 z-30 flex items-center justify-center bg-[#070d17]/72 backdrop-blur-[2px] p-4 select-none">
           <div className="bg-[#0B121E]/95 border border-slate-700/80 rounded-xl p-5 sm:p-6 w-full max-w-sm shadow-2xl">
             <h2 className="font-display font-bold text-2xl text-white tracking-wide">
@@ -406,12 +486,12 @@ export default function App() {
                   <span className="text-slate-300">Gráficos / LOD</span>
                   <span className="text-[10px] text-slate-400">
                     {telemetry.graphicsQuality === 'ultra'
-                      ? 'Sombras 2K · 1.5x · Máx.'
+                      ? '1.25x · Máx. LOD · Sem Sombras'
                       : telemetry.graphicsQuality === 'high'
-                        ? 'Sombras 2K · 1.5x · PBR'
+                        ? '1.25x · PBR · Sem Sombras'
                         : telemetry.graphicsQuality === 'medium'
-                          ? 'Sombras 2K · 1.5x · Eco'
-                          : 'Leve · 1.0x · Sombras 1K'}
+                          ? '1.15x · Eco · Sem Sombras'
+                          : '1.0x · Leve · Sem Sombras'}
                   </span>
                 </div>
                 <div className="grid grid-cols-4 gap-1 bg-slate-950/90 p-0.5 rounded-md border border-slate-800">
@@ -470,6 +550,15 @@ export default function App() {
 
               <button
                 type="button"
+                onClick={handleOpenFlightSettings}
+                className="w-full flex items-center justify-center gap-1.5 py-2 px-4 bg-sky-500/15 hover:bg-sky-500/25 border border-sky-500/45 text-sky-200 font-display font-bold text-xs tracking-wider rounded-lg transition-colors cursor-pointer"
+              >
+                <SlidersHorizontal className="w-3.5 h-3.5" />
+                <span>SENSIBILIDADE E MANOBRAS DE VOO</span>
+              </button>
+
+              <button
+                type="button"
                 onClick={handleResetToBase}
                 className="w-full flex items-center justify-center gap-1.5 py-2 px-4 bg-slate-800 hover:bg-slate-700 text-slate-100 font-medium text-xs rounded-lg transition-colors cursor-pointer"
               >
@@ -488,6 +577,16 @@ export default function App() {
             </div>
           </div>
         </div>
+      )}
+
+      {/* Flight Sensitivity & Maneuver Settings Modal */}
+      {showFlightSettings && (phase === 'playing' || phase === 'paused') && (
+        <FlightSettingsModal
+          tuning={telemetry.flightTuning}
+          activeHelicopterName={telemetry.activeHelicopterName}
+          onUpdate={handleUpdateFlightTuning}
+          onClose={handleCloseFlightSettings}
+        />
       )}
 
       {/* Company Logbook Statistics & Achievements Modal (Title, Pause, or Key I) */}

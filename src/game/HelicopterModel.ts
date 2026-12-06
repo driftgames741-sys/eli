@@ -7,7 +7,133 @@ import type { HelicopterId } from './types';
 export const BAMBI_CABLE_LENGTH = 6.6;
 export const SEARCHLIGHT_SPOT_ANGLE = Math.PI / 16;
 
-export interface HelicopterRig {
+export interface AviationLightsRig {
+  navRedMat: THREE.MeshStandardMaterial;
+  navGreenMat: THREE.MeshStandardMaterial;
+  navTailWhiteMat: THREE.MeshStandardMaterial;
+  navRedGlow?: THREE.Sprite;
+  navGreenGlow?: THREE.Sprite;
+  navTailGlow?: THREE.Sprite;
+  navGlowSprites?: THREE.Sprite[];
+  redBeaconMat: THREE.MeshStandardMaterial;
+  redBeaconGlow: THREE.Sprite;
+  redBeaconBellyGlow?: THREE.Sprite;
+  strobeMat: THREE.MeshStandardMaterial;
+  strobeGlows: THREE.Sprite[];
+}
+
+/**
+ * Animates realistic 3-group aviation lighting with zero per-frame allocations:
+ * 1. Navigation lights (Port Red, Starboard Green, Rear White): crisp & steady when active.
+ * 2. Red Anti-Collision Beacon: smooth rhythmic ~1 Hz pulse (rise & fall).
+ * 3. White High-Intensity Strobes: crisp double-flash (~80 ms apart) followed by ~1.2 s pause.
+ */
+export function animateAviationLights(
+  rig: AviationLightsRig,
+  elapsedSec: number,
+  phaseOffset: number,
+  twilightBoost: number,
+  systemsActive = true,
+  spriteScaleMult = 1.0
+): void {
+  if (!systemsActive) {
+    rig.navRedMat.emissiveIntensity = 0;
+    rig.navGreenMat.emissiveIntensity = 0;
+    rig.navTailWhiteMat.emissiveIntensity = 0;
+    if (rig.navRedGlow) rig.navRedGlow.visible = false;
+    if (rig.navGreenGlow) rig.navGreenGlow.visible = false;
+    if (rig.navTailGlow) rig.navTailGlow.visible = false;
+    if (rig.navGlowSprites) {
+      for (let i = 0; i < rig.navGlowSprites.length; i++) {
+        rig.navGlowSprites[i].visible = false;
+      }
+    }
+    rig.redBeaconMat.emissiveIntensity = 0;
+    rig.redBeaconGlow.visible = false;
+    if (rig.redBeaconBellyGlow) rig.redBeaconBellyGlow.visible = false;
+    rig.strobeMat.emissiveIntensity = 0;
+    for (let i = 0; i < rig.strobeGlows.length; i++) {
+      rig.strobeGlows[i].visible = false;
+    }
+    return;
+  }
+
+  // 1. Steady Navigation Lights (visible day & crisp at dusk/night/storm)
+  const navIntensity = 2.2 + twilightBoost * 2.8;
+  rig.navRedMat.emissiveIntensity = navIntensity;
+  rig.navGreenMat.emissiveIntensity = navIntensity;
+  rig.navTailWhiteMat.emissiveIntensity = 1.85 + twilightBoost * 2.4;
+
+  const navOpacity = THREE.MathUtils.clamp(0.28 + twilightBoost * 0.68, 0.26, 0.96);
+  const navScale = (1.42 + twilightBoost * 1.48) * spriteScaleMult;
+  if (rig.navRedGlow) {
+    rig.navRedGlow.visible = true;
+    rig.navRedGlow.scale.set(navScale, navScale, 1);
+    (rig.navRedGlow.material as THREE.SpriteMaterial).opacity = navOpacity;
+  }
+  if (rig.navGreenGlow) {
+    rig.navGreenGlow.visible = true;
+    rig.navGreenGlow.scale.set(navScale, navScale, 1);
+    (rig.navGreenGlow.material as THREE.SpriteMaterial).opacity = navOpacity;
+  }
+  if (rig.navTailGlow) {
+    rig.navTailGlow.visible = true;
+    const tScale = navScale * 0.78;
+    rig.navTailGlow.scale.set(tScale, tScale, 1);
+    (rig.navTailGlow.material as THREE.SpriteMaterial).opacity = navOpacity * 0.92;
+  }
+  if (rig.navGlowSprites) {
+    for (let i = 0; i < rig.navGlowSprites.length; i++) {
+      const sp = rig.navGlowSprites[i];
+      sp.visible = true;
+      const mult = i === 2 ? 0.78 : 1.0;
+      sp.scale.set(navScale * mult, navScale * mult, 1);
+      (sp.material as THREE.SpriteMaterial).opacity = navOpacity * (i === 2 ? 0.92 : 1.0);
+    }
+  }
+
+  // 2. Red Anti-Collision Beacon (~1 pulse/sec rhythmic rise & decay)
+  const beaconCycle = (((elapsedSec + phaseOffset * 0.73) % 1.04) + 1.04) % 1.04;
+  const bWave = Math.sin((beaconCycle / 1.04) * Math.PI * 2);
+  const bPulse = bWave > 0 ? Math.pow(bWave, 2.7) : 0;
+  rig.redBeaconMat.emissiveIntensity = 0.16 + bPulse * (5.4 + twilightBoost * 4.2);
+
+  const beaconVisible = bPulse > 0.03;
+  const beaconScale = (1.3 + bPulse * (2.25 + twilightBoost * 2.35)) * spriteScaleMult;
+  const beaconOpacity = bPulse * (0.76 + twilightBoost * 0.24);
+
+  rig.redBeaconGlow.visible = beaconVisible;
+  if (beaconVisible) {
+    rig.redBeaconGlow.scale.set(beaconScale, beaconScale, 1);
+    (rig.redBeaconGlow.material as THREE.SpriteMaterial).opacity = beaconOpacity;
+  }
+  if (rig.redBeaconBellyGlow) {
+    rig.redBeaconBellyGlow.visible = beaconVisible;
+    if (beaconVisible) {
+      const bellyScale = beaconScale * 0.88;
+      rig.redBeaconBellyGlow.scale.set(bellyScale, bellyScale, 1);
+      (rig.redBeaconBellyGlow.material as THREE.SpriteMaterial).opacity = beaconOpacity * 0.9;
+    }
+  }
+
+  // 3. White High-Intensity Double-Flash Strobes (2 crisp flashes + ~1.2s dark pause)
+  const strobeCycle = (((elapsedSec + phaseOffset) % 1.44) + 1.44) % 1.44;
+  const strobeOn = strobeCycle < 0.065 || (strobeCycle >= 0.145 && strobeCycle < 0.21);
+  rig.strobeMat.emissiveIntensity = strobeOn ? 6.8 + twilightBoost * 4.6 : 0.08;
+
+  const sScale = (2.45 + twilightBoost * 2.8) * spriteScaleMult;
+  const sOpacity = 0.8 + twilightBoost * 0.2;
+  for (let i = 0; i < rig.strobeGlows.length; i++) {
+    const sp = rig.strobeGlows[i];
+    sp.visible = strobeOn;
+    if (strobeOn) {
+      sp.scale.set(sScale, sScale, 1);
+      (sp.material as THREE.SpriteMaterial).opacity = sOpacity;
+    }
+  }
+}
+
+export interface HelicopterRig extends AviationLightsRig {
   helicopterId: HelicopterId;
   hasIntegratedTank: boolean;
   root: THREE.Group;
@@ -21,8 +147,15 @@ export interface HelicopterRig {
   beaconGlow: THREE.Sprite;
   navRedMat: THREE.MeshStandardMaterial;
   navGreenMat: THREE.MeshStandardMaterial;
+  navTailWhiteMat: THREE.MeshStandardMaterial;
   navRedGlow: THREE.Sprite;
   navGreenGlow: THREE.Sprite;
+  navTailGlow: THREE.Sprite;
+  redBeaconMat: THREE.MeshStandardMaterial;
+  redBeaconGlow: THREE.Sprite;
+  redBeaconBellyGlow?: THREE.Sprite;
+  strobeMat: THREE.MeshStandardMaterial;
+  strobeGlows: THREE.Sprite[];
   searchlightGimbal: THREE.Group;
   searchlight: THREE.SpotLight;
   searchlightTarget: THREE.Object3D;
@@ -250,29 +383,45 @@ export function createHelicopterRig(
     new THREE.MeshStandardMaterial({ color: 0x38bdf8, roughness: 0.14, metalness: 0.2 })
   );
 
-  // Aviation Navigation Lights
+  // Aviation Navigation, Red Anti-Collision Beacon & White Strobe Lights
   const beaconMat = trackMat(
     new THREE.MeshStandardMaterial({
       color: 0xffffff,
       emissive: 0xffffff,
       emissiveIntensity: 2.2,
-      roughness: 0.15,
+      roughness: 0.12,
+    })
+  );
+  const redBeaconMat = trackMat(
+    new THREE.MeshStandardMaterial({
+      color: 0xff2a2a,
+      emissive: 0xff1f1f,
+      emissiveIntensity: 2.6,
+      roughness: 0.14,
     })
   );
   const navGreenMat = trackMat(
     new THREE.MeshStandardMaterial({
-      color: 0x22c55e,
+      color: 0x22ff66,
       emissive: 0x22c55e,
-      emissiveIntensity: 2.0,
-      roughness: 0.2,
+      emissiveIntensity: 2.2,
+      roughness: 0.18,
     })
   );
   const navRedMat = trackMat(
     new THREE.MeshStandardMaterial({
-      color: 0xef4444,
+      color: 0xff3b3b,
       emissive: 0xef4444,
+      emissiveIntensity: 2.2,
+      roughness: 0.18,
+    })
+  );
+  const navTailWhiteMat = trackMat(
+    new THREE.MeshStandardMaterial({
+      color: 0xf8fafc,
+      emissive: 0xe2e8f0,
       emissiveIntensity: 2.0,
-      roughness: 0.2,
+      roughness: 0.16,
     })
   );
   const searchlightBulbMat = trackMat(
@@ -865,7 +1014,70 @@ export function createHelicopterRig(
     bodyGroup.add(shroud);
   }
 
-  const beaconLightMesh = new THREE.Mesh(trackGeo(new THREE.SphereGeometry(0.17, 8, 8)), beaconMat);
+  // Dorsal & Ventral Red Anti-Collision Beacon Domes (pulsing ~1 Hz)
+  const redBeaconDomeGeo = trackGeo(new THREE.SphereGeometry(0.14, 10, 8));
+  const redBeaconTopMesh = new THREE.Mesh(redBeaconDomeGeo, redBeaconMat);
+  redBeaconTopMesh.position.set(0, bellyY + 2.04, 1.32);
+  bodyGroup.add(redBeaconTopMesh);
+
+  const redBeaconGlowMat = trackMat(
+    new THREE.SpriteMaterial({
+      map: playerNavGlowTex,
+      color: 0xff2828,
+      transparent: true,
+      opacity: 0.72,
+      depthWrite: false,
+      blending: THREE.AdditiveBlending,
+    })
+  );
+  const redBeaconGlow = new THREE.Sprite(redBeaconGlowMat);
+  redBeaconGlow.position.copy(redBeaconTopMesh.position);
+  redBeaconGlow.scale.set(2.2, 2.2, 1);
+  bodyGroup.add(redBeaconGlow);
+
+  const redBeaconBellyMesh = new THREE.Mesh(redBeaconDomeGeo, redBeaconMat);
+  redBeaconBellyMesh.position.set(0, bellyY - 0.38, 0.45);
+  bodyGroup.add(redBeaconBellyMesh);
+
+  const redBeaconBellyGlow = new THREE.Sprite(
+    trackMat(
+      new THREE.SpriteMaterial({
+        map: playerNavGlowTex,
+        color: 0xff2828,
+        transparent: true,
+        opacity: 0.65,
+        depthWrite: false,
+        blending: THREE.AdditiveBlending,
+      })
+    )
+  );
+  redBeaconBellyGlow.position.copy(redBeaconBellyMesh.position);
+  redBeaconBellyGlow.scale.set(1.9, 1.9, 1);
+  bodyGroup.add(redBeaconBellyGlow);
+
+  // Rear Tail Steady White Navigation Light
+  const navTailMesh = new THREE.Mesh(trackGeo(new THREE.SphereGeometry(0.11, 8, 8)), navTailWhiteMat);
+  navTailMesh.position.set(0, bellyY + 1.0, tailTipZ + 0.34);
+  bodyGroup.add(navTailMesh);
+
+  const navTailGlow = new THREE.Sprite(
+    trackMat(
+      new THREE.SpriteMaterial({
+        map: playerNavGlowTex,
+        color: 0xe6f2ff,
+        transparent: true,
+        opacity: 0.42,
+        depthWrite: false,
+        blending: THREE.AdditiveBlending,
+      })
+    )
+  );
+  navTailGlow.position.copy(navTailMesh.position);
+  navTailGlow.scale.set(1.35, 1.35, 1);
+  bodyGroup.add(navTailGlow);
+
+  // White Double-Flash Strobes (Top of Tail Fin + Left/Right Horizontal Stabilizer Tips)
+  const beaconLightMesh = new THREE.Mesh(trackGeo(new THREE.SphereGeometry(0.16, 8, 8)), beaconMat);
   beaconLightMesh.position.set(0, bellyY + 2.48, tailTipZ + 0.22);
   bodyGroup.add(beaconLightMesh);
 
@@ -874,15 +1086,41 @@ export function createHelicopterRig(
       map: playerNavGlowTex,
       color: 0xffffff,
       transparent: true,
-      opacity: 0.7,
+      opacity: 0.85,
       depthWrite: false,
       blending: THREE.AdditiveBlending,
     })
   );
   const beaconGlow = new THREE.Sprite(beaconGlowMat);
   beaconGlow.position.copy(beaconLightMesh.position);
-  beaconGlow.scale.set(2.4, 2.4, 1);
+  beaconGlow.scale.set(2.5, 2.5, 1);
   bodyGroup.add(beaconGlow);
+
+  const strobeGlows: THREE.Sprite[] = [beaconGlow];
+  const epHalfX = helicopterId === 'resolute' ? 1.58 : 1.28;
+  const wingStrobeGeo = trackGeo(new THREE.SphereGeometry(0.11, 8, 8));
+  for (const side of [-1, 1]) {
+    const wsBulb = new THREE.Mesh(wingStrobeGeo, beaconMat);
+    wsBulb.position.set(side * epHalfX, bellyY + 1.34, tailTipZ - 1.25);
+    bodyGroup.add(wsBulb);
+
+    const wsGlow = new THREE.Sprite(
+      trackMat(
+        new THREE.SpriteMaterial({
+          map: playerNavGlowTex,
+          color: 0xffffff,
+          transparent: true,
+          opacity: 0.85,
+          depthWrite: false,
+          blending: THREE.AdditiveBlending,
+        })
+      )
+    );
+    wsGlow.position.copy(wsBulb.position);
+    wsGlow.scale.set(2.3, 2.3, 1);
+    bodyGroup.add(wsGlow);
+    strobeGlows.push(wsGlow);
+  }
 
   // === 8. MAIN ROTOR, SWASHPLATE & TAIL ROTOR (WITH MOTION-BLUR DISCS) ===
   const mastY = bellyY + 2.18;
@@ -1142,8 +1380,15 @@ export function createHelicopterRig(
     beaconGlow,
     navRedMat,
     navGreenMat,
+    navTailWhiteMat,
     navRedGlow,
     navGreenGlow,
+    navTailGlow,
+    redBeaconMat,
+    redBeaconGlow,
+    redBeaconBellyGlow,
+    strobeMat: beaconMat,
+    strobeGlows,
     searchlightGimbal,
     searchlight,
     searchlightTarget,
@@ -1175,7 +1420,7 @@ export function createHelicopterRig(
 
 export type AIHelicopterVariant = 'executive_blue' | 'press_yellow';
 
-export interface AIHelicopterRig {
+export interface AIHelicopterRig extends AviationLightsRig {
   variant: AIHelicopterVariant;
   root: THREE.Group;
   bodyGroup: THREE.Group;
@@ -1185,6 +1430,9 @@ export interface AIHelicopterRig {
   tailRotorBlur: THREE.Mesh;
   strobeMat: THREE.MeshStandardMaterial;
   strobeSprite: THREE.Sprite;
+  strobeGlows: THREE.Sprite[];
+  redBeaconMat: THREE.MeshStandardMaterial;
+  redBeaconGlow: THREE.Sprite;
   navRedMat: THREE.MeshStandardMaterial;
   navGreenMat: THREE.MeshStandardMaterial;
   navTailWhiteMat: THREE.MeshStandardMaterial;
@@ -1314,6 +1562,14 @@ export function createAIHelicopterRig(
       emissive: 0xffffff,
       emissiveIntensity: 3.5,
       roughness: 0.1,
+    })
+  );
+  const redBeaconMat = trackMat(
+    new THREE.MeshStandardMaterial({
+      color: 0xff2a2a,
+      emissive: 0xff1f1f,
+      emissiveIntensity: 2.6,
+      roughness: 0.14,
     })
   );
 
@@ -1525,8 +1781,16 @@ export function createAIHelicopterRig(
     addNavLight(0, bellyY + 1.0, tailTipZ + 0.36, navTailWhiteMat, 0xe2f2ff, 3.0)
   );
 
-  // Top tail fin high-visibility blinking WHITE strobe
-  const strobeSprite = addNavLight(0, bellyY + 2.48, tailTipZ + 0.18, strobeMat, 0xffffff, 5.8);
+  // Dorsal RED anti-collision beacon atop rear engine cowling (~1 Hz rhythmic pulse)
+  const redBeaconGlow = addNavLight(0, bellyY + 2.04, 1.24, redBeaconMat, 0xff2828, 4.2);
+
+  // Double-flash WHITE strobes: Top tail fin + Port & Starboard extremity strobes
+  const strobeSprite = addNavLight(0, bellyY + 2.48, tailTipZ + 0.18, strobeMat, 0xffffff, 5.4);
+  const strobeGlows: THREE.Sprite[] = [
+    strobeSprite,
+    addNavLight(-navX, navY + 0.18, navZ + 0.12, strobeMat, 0xffffff, 4.6),
+    addNavLight(navX, navY + 0.18, navZ + 0.12, strobeMat, 0xffffff, 4.6),
+  ];
 
   // 8. Main & Tail Rotors with Motion-Blur Discs
   const mastY = bellyY + 2.16;
@@ -1631,6 +1895,9 @@ export function createAIHelicopterRig(
     tailRotorBlur,
     strobeMat,
     strobeSprite,
+    strobeGlows,
+    redBeaconMat,
+    redBeaconGlow,
     navRedMat,
     navGreenMat,
     navTailWhiteMat,
@@ -1642,4 +1909,551 @@ export function createAIHelicopterRig(
     },
   };
 }
+
+export type PartnerHelicopterVariant = 'patrol_emerald' | 'patrol_amber';
+
+export interface PartnerHelicopterRig extends AviationLightsRig {
+  variant: PartnerHelicopterVariant;
+  root: THREE.Group;
+  bodyGroup: THREE.Group;
+  mainRotorGroup: THREE.Group;
+  mainRotorBlur: THREE.Mesh;
+  tailRotorGroup: THREE.Group;
+  tailRotorBlur: THREE.Mesh;
+  strobeMat: THREE.MeshStandardMaterial;
+  strobeSprite: THREE.Sprite;
+  strobeGlows: THREE.Sprite[];
+  redBeaconMat: THREE.MeshStandardMaterial;
+  redBeaconGlow: THREE.Sprite;
+  navRedMat: THREE.MeshStandardMaterial;
+  navGreenMat: THREE.MeshStandardMaterial;
+  navTailWhiteMat: THREE.MeshStandardMaterial;
+  navGlowSprites: THREE.Sprite[];
+  searchlightGimbal: THREE.Group;
+  searchlightLensAnchor: THREE.Object3D;
+  searchlightBulbMat: THREE.MeshStandardMaterial;
+  searchlightCone: THREE.Mesh;
+  searchlightGroundPool: THREE.Mesh;
+  dispose: () => void;
+}
+
+function createPartnerSpotlightPoolTexture(): THREE.CanvasTexture {
+  const size = 128;
+  const canvas = document.createElement('canvas');
+  canvas.width = size;
+  canvas.height = size;
+  const ctx = canvas.getContext('2d')!;
+  const grad = ctx.createRadialGradient(size / 2, size / 2, 2, size / 2, size / 2, size / 2);
+  grad.addColorStop(0.0, 'rgba(255, 250, 228, 0.92)');
+  grad.addColorStop(0.38, 'rgba(255, 244, 206, 0.56)');
+  grad.addColorStop(0.72, 'rgba(255, 236, 184, 0.16)');
+  grad.addColorStop(1.0, 'rgba(255, 236, 184, 0.0)');
+  ctx.fillStyle = grad;
+  ctx.fillRect(0, 0, size, size);
+  const tex = new THREE.CanvasTexture(canvas);
+  tex.colorSpace = THREE.SRGBColorSpace;
+  tex.needsUpdate = true;
+  return tex;
+}
+
+/**
+ * Lightweight tactical patrol helicopter rig for autonomous wingmen (Eli 1 & Eli 2)
+ * with merged static geometry, castShadow=false, articulated searchlight gimbal,
+ * additive volumetric air cone, and GPU-free additive ground illumination pool.
+ */
+export function createPartnerHelicopterRig(
+  maxAnisotropy: number,
+  variant: PartnerHelicopterVariant
+): PartnerHelicopterRig {
+  const isEmerald = variant === 'patrol_emerald';
+  const root = new THREE.Group();
+  const bodyGroup = new THREE.Group();
+  root.add(bodyGroup);
+
+  const geometries: THREE.BufferGeometry[] = [];
+  const materials: THREE.Material[] = [];
+  const textures: THREE.Texture[] = [];
+
+  const trackGeo = <T extends THREE.BufferGeometry>(g: T): T => {
+    geometries.push(g);
+    return g;
+  };
+  const trackMat = <T extends THREE.Material>(m: T): T => {
+    materials.push(m);
+    return m;
+  };
+
+  const primaryMat = trackMat(
+    new THREE.MeshStandardMaterial({
+      color: isEmerald ? 0x10b981 : 0xf59e0b,
+      roughness: 0.28,
+      metalness: 0.18,
+    })
+  );
+  const secondaryMat = trackMat(
+    new THREE.MeshStandardMaterial({
+      color: 0x1e293b,
+      roughness: 0.34,
+      metalness: 0.22,
+    })
+  );
+  const accentMat = trackMat(
+    new THREE.MeshStandardMaterial({
+      color: isEmerald ? 0xa7f3d0 : 0xfef08a,
+      roughness: 0.26,
+      metalness: 0.15,
+    })
+  );
+  const darkMetalMat = trackMat(
+    new THREE.MeshStandardMaterial({ color: 0x263142, roughness: 0.48, metalness: 0.7 })
+  );
+  const skidMat = trackMat(
+    new THREE.MeshStandardMaterial({ color: 0xcbd5e1, roughness: 0.25, metalness: 0.8 })
+  );
+  const glassMat = trackMat(
+    new THREE.MeshStandardMaterial({
+      color: 0x0b1f33,
+      roughness: 0.08,
+      metalness: 0.85,
+      transparent: true,
+      opacity: 0.82,
+    })
+  );
+  const bladeMat = trackMat(
+    new THREE.MeshStandardMaterial({ color: 0x1e293b, roughness: 0.58, metalness: 0.32 })
+  );
+
+  const navRedMat = trackMat(
+    new THREE.MeshStandardMaterial({
+      color: 0xff3b3b,
+      emissive: 0xef4444,
+      emissiveIntensity: 2.8,
+      roughness: 0.15,
+    })
+  );
+  const navGreenMat = trackMat(
+    new THREE.MeshStandardMaterial({
+      color: 0x22ff66,
+      emissive: 0x22c55e,
+      emissiveIntensity: 2.8,
+      roughness: 0.15,
+    })
+  );
+  const navTailWhiteMat = trackMat(
+    new THREE.MeshStandardMaterial({
+      color: 0xf8fafc,
+      emissive: 0xe2e8f0,
+      emissiveIntensity: 2.4,
+      roughness: 0.15,
+    })
+  );
+  const strobeMat = trackMat(
+    new THREE.MeshStandardMaterial({
+      color: 0xffffff,
+      emissive: 0xffffff,
+      emissiveIntensity: 3.5,
+      roughness: 0.1,
+    })
+  );
+  const redBeaconMat = trackMat(
+    new THREE.MeshStandardMaterial({
+      color: 0xff2a2a,
+      emissive: 0xff1f1f,
+      emissiveIntensity: 2.6,
+      roughness: 0.14,
+    })
+  );
+  const searchlightBulbMat = trackMat(
+    new THREE.MeshStandardMaterial({
+      color: 0xfff8dc,
+      emissive: 0xfff0b3,
+      emissiveIntensity: 0.2,
+      roughness: 0.12,
+    })
+  );
+
+  const w = 2.08;
+  const len = 4.18;
+  const tailLen = 5.65;
+  const bladeLen = 5.6;
+  const bellyY = 1.06;
+
+  // 1. Tactical Patrol Fuselage & Nose
+  const belly = new THREE.Mesh(trackGeo(new THREE.BoxGeometry(w, 0.72, len)), secondaryMat);
+  belly.position.set(0, bellyY, -0.05);
+  bodyGroup.add(belly);
+
+  const upperCabin = new THREE.Mesh(
+    trackGeo(new THREE.BoxGeometry(w * 0.96, 1.06, len * 0.94)),
+    primaryMat
+  );
+  upperCabin.position.set(0, bellyY + 0.82, 0.06);
+  bodyGroup.add(upperCabin);
+
+  const noseLower = new THREE.Mesh(
+    trackGeo(new THREE.BoxGeometry(w * 0.86, 0.64, 1.46)),
+    secondaryMat
+  );
+  noseLower.position.set(0, bellyY + 0.06, -len / 2 - 0.52);
+  noseLower.rotation.x = 0.16;
+  bodyGroup.add(noseLower);
+
+  const noseTip = new THREE.Mesh(
+    trackGeo(new THREE.BoxGeometry(w * 0.62, 0.44, 0.78)),
+    primaryMat
+  );
+  noseTip.position.set(0, bellyY + 0.22, -len / 2 - 1.12);
+  noseTip.rotation.x = 0.3;
+  bodyGroup.add(noseTip);
+
+  const stripe = new THREE.Mesh(
+    trackGeo(new THREE.BoxGeometry(w * 1.02, 0.24, len * 0.9)),
+    accentMat
+  );
+  stripe.position.set(0, bellyY + 0.54, 0.2);
+  bodyGroup.add(stripe);
+
+  // 2. Cockpit Glass & Side Windows
+  const windshield = new THREE.Mesh(
+    trackGeo(new THREE.BoxGeometry(w * 0.88, 0.92, 1.5)),
+    glassMat
+  );
+  windshield.position.set(0, bellyY + 0.84, -len / 2 - 0.08);
+  windshield.rotation.x = 0.58;
+  bodyGroup.add(windshield);
+
+  const sideWindows = new THREE.Mesh(
+    trackGeo(new THREE.BoxGeometry(w * 0.99, 0.6, len * 0.52)),
+    glassMat
+  );
+  sideWindows.position.set(0, bellyY + 0.92, -len * 0.16);
+  bodyGroup.add(sideWindows);
+
+  // 3. Patrol Stub Wings & Sensor Pods
+  const wing = new THREE.Mesh(trackGeo(new THREE.BoxGeometry(4.0, 0.16, 1.06)), secondaryMat);
+  wing.position.set(0, bellyY + 0.34, 0.32);
+  bodyGroup.add(wing);
+
+  for (const side of [-1, 1]) {
+    const winglet = new THREE.Mesh(trackGeo(new THREE.BoxGeometry(0.14, 0.48, 0.9)), accentMat);
+    winglet.position.set(side * 2.0, bellyY + 0.52, 0.36);
+    winglet.rotation.z = side * -0.22;
+    bodyGroup.add(winglet);
+  }
+
+  // 4. Engine Cowling & Exhausts
+  const cowling = new THREE.Mesh(trackGeo(new THREE.BoxGeometry(1.36, 0.64, 2.5)), secondaryMat);
+  cowling.position.set(0, bellyY + 1.58, 0.35);
+  bodyGroup.add(cowling);
+
+  const cowlingCap = new THREE.Mesh(trackGeo(new THREE.BoxGeometry(1.4, 0.16, 2.2)), primaryMat);
+  cowlingCap.position.set(0, bellyY + 1.88, 0.35);
+  bodyGroup.add(cowlingCap);
+
+  // 5. Landing Skids
+  const skidLength = len + 1.08;
+  const skidHalfWidth = w * 0.56;
+  const skidGeo = trackGeo(new THREE.CylinderGeometry(0.085, 0.085, skidLength, 7));
+  skidGeo.rotateX(Math.PI / 2);
+  const strutGeo = trackGeo(new THREE.CylinderGeometry(0.065, 0.065, 1.0, 6));
+
+  for (const side of [-1, 1]) {
+    const skidBar = new THREE.Mesh(skidGeo, skidMat);
+    skidBar.position.set(side * skidHalfWidth, 0.09, -0.2);
+    bodyGroup.add(skidBar);
+
+    for (const sz of [-1.2, 1.0]) {
+      const strut = new THREE.Mesh(strutGeo, darkMetalMat);
+      strut.position.set(side * (skidHalfWidth - 0.18), 0.44, sz);
+      strut.rotation.z = side * 0.44;
+      bodyGroup.add(strut);
+    }
+  }
+
+  // 6. Tail Boom, Stabilizer & Fin
+  const tailStartZ = len / 2 - 0.15;
+  const tailCenterZ = tailStartZ + tailLen / 2;
+  const tailTipZ = tailStartZ + tailLen;
+
+  const tailBoomGeo = trackGeo(new THREE.CylinderGeometry(0.24, 0.56, tailLen, 6));
+  tailBoomGeo.rotateX(Math.PI / 2);
+  const tailBoom = new THREE.Mesh(tailBoomGeo, secondaryMat);
+  tailBoom.position.set(0, bellyY + 0.94, tailCenterZ);
+  bodyGroup.add(tailBoom);
+
+  const tailStripeGeo = trackGeo(new THREE.CylinderGeometry(0.34, 0.42, 1.2, 6));
+  tailStripeGeo.rotateX(Math.PI / 2);
+  const tailStripe = new THREE.Mesh(tailStripeGeo, primaryMat);
+  tailStripe.position.set(0, bellyY + 0.94, tailCenterZ + 0.5);
+  bodyGroup.add(tailStripe);
+
+  const hStab = new THREE.Mesh(trackGeo(new THREE.BoxGeometry(2.6, 0.1, 0.62)), primaryMat);
+  hStab.position.set(0, bellyY + 0.98, tailTipZ - 1.2);
+  bodyGroup.add(hStab);
+
+  const vFin = new THREE.Mesh(trackGeo(new THREE.BoxGeometry(0.22, 1.88, 1.1)), primaryMat);
+  vFin.position.set(0, bellyY + 1.48, tailTipZ - 0.12);
+  vFin.rotation.x = -0.44;
+  bodyGroup.add(vFin);
+
+  // 7. Articulated Nose Searchlight Gimbal + Volumetric Cone + Additive Ground Pool
+  const gimbalMountPos = new THREE.Vector3(0, 0.68, -len / 2 - 0.68);
+  const gimbalBase = new THREE.Mesh(
+    trackGeo(new THREE.CylinderGeometry(0.22, 0.26, 0.18, 8)),
+    darkMetalMat
+  );
+  gimbalBase.position.set(gimbalMountPos.x, gimbalMountPos.y + 0.12, gimbalMountPos.z);
+  bodyGroup.add(gimbalBase);
+
+  const searchlightGimbal = new THREE.Group();
+  searchlightGimbal.position.copy(gimbalMountPos);
+  bodyGroup.add(searchlightGimbal);
+
+  const housingGeo = trackGeo(new THREE.CylinderGeometry(0.17, 0.27, 0.44, 8));
+  housingGeo.rotateX(-Math.PI / 2);
+  const searchHousing = new THREE.Mesh(housingGeo, darkMetalMat);
+  searchHousing.position.set(0, 0, 0.04);
+  searchlightGimbal.add(searchHousing);
+
+  const searchBulb = new THREE.Mesh(
+    trackGeo(new THREE.SphereGeometry(0.2, 8, 8)),
+    searchlightBulbMat
+  );
+  searchBulb.position.set(0, 0, 0.24);
+  searchlightGimbal.add(searchBulb);
+
+  const searchlightLensAnchor = new THREE.Object3D();
+  searchlightLensAnchor.position.set(0, 0, 0.28);
+  searchlightGimbal.add(searchlightLensAnchor);
+
+  const coneGeo = trackGeo(new THREE.ConeGeometry(1, 1, 18, 1, true));
+  coneGeo.translate(0, -0.5, 0);
+  coneGeo.rotateX(-Math.PI / 2);
+
+  const coneCanvas = document.createElement('canvas');
+  coneCanvas.width = 4;
+  coneCanvas.height = 64;
+  const coneCtx = coneCanvas.getContext('2d');
+  if (coneCtx) {
+    const grad = coneCtx.createLinearGradient(0, 0, 0, 64);
+    grad.addColorStop(0.0, 'rgba(255, 248, 224, 0.92)');
+    grad.addColorStop(0.22, 'rgba(255, 244, 210, 0.68)');
+    grad.addColorStop(0.62, 'rgba(255, 240, 198, 0.28)');
+    grad.addColorStop(1.0, 'rgba(255, 236, 188, 0.0)');
+    coneCtx.fillStyle = grad;
+    coneCtx.fillRect(0, 0, 4, 64);
+  }
+  const coneTex = new THREE.CanvasTexture(coneCanvas);
+  coneTex.colorSpace = THREE.SRGBColorSpace;
+  coneTex.needsUpdate = true;
+  textures.push(coneTex);
+
+  const coneMat = trackMat(
+    new THREE.MeshBasicMaterial({
+      map: coneTex,
+      color: 0xfff3c4,
+      transparent: true,
+      opacity: 0.14,
+      depthWrite: false,
+      side: THREE.FrontSide,
+      blending: THREE.AdditiveBlending,
+    })
+  );
+  const searchlightCone = new THREE.Mesh(coneGeo, coneMat);
+  searchlightCone.visible = false;
+  searchlightCone.frustumCulled = false;
+
+  const poolTex = createPartnerSpotlightPoolTexture();
+  textures.push(poolTex);
+  const poolMat = trackMat(
+    new THREE.MeshBasicMaterial({
+      map: poolTex,
+      color: 0xfff3c4,
+      transparent: true,
+      opacity: 0.45,
+      depthWrite: false,
+      blending: THREE.AdditiveBlending,
+      polygonOffset: true,
+      polygonOffsetFactor: -2,
+      polygonOffsetUnits: -2,
+    })
+  );
+  const searchlightGroundPool = new THREE.Mesh(
+    trackGeo(new THREE.PlaneGeometry(2, 2)),
+    poolMat
+  );
+  searchlightGroundPool.rotation.x = -Math.PI / 2;
+  searchlightGroundPool.visible = false;
+  searchlightGroundPool.frustumCulled = false;
+  searchlightGroundPool.renderOrder = 7;
+
+  // 8. Navigation Lights & Strobe
+  const glowTex = createNavGlowTexture();
+  textures.push(glowTex);
+  const navGlowSprites: THREE.Sprite[] = [];
+
+  const addNavLight = (
+    x: number,
+    y: number,
+    z: number,
+    bulbMat: THREE.MeshStandardMaterial,
+    spriteColor: number,
+    spriteScale: number
+  ): THREE.Sprite => {
+    const bulb = new THREE.Mesh(trackGeo(new THREE.SphereGeometry(0.18, 8, 8)), bulbMat);
+    bulb.position.set(x, y, z);
+    bodyGroup.add(bulb);
+
+    const spriteMat = trackMat(
+      new THREE.SpriteMaterial({
+        map: glowTex,
+        color: spriteColor,
+        transparent: true,
+        opacity: 0.48,
+        depthWrite: false,
+        blending: THREE.AdditiveBlending,
+      })
+    );
+    const sprite = new THREE.Sprite(spriteMat);
+    sprite.position.set(x, y, z);
+    sprite.scale.set(spriteScale, spriteScale, 1);
+    bodyGroup.add(sprite);
+    return sprite;
+  };
+
+  navGlowSprites.push(addNavLight(-2.04, bellyY + 0.56, 0.35, navRedMat, 0xff3b3b, 3.8));
+  navGlowSprites.push(addNavLight(2.04, bellyY + 0.56, 0.35, navGreenMat, 0x22ff66, 3.8));
+  navGlowSprites.push(
+    addNavLight(0, bellyY + 1.0, tailTipZ + 0.36, navTailWhiteMat, 0xe2f2ff, 3.0)
+  );
+  const redBeaconGlow = addNavLight(0, bellyY + 2.04, 1.24, redBeaconMat, 0xff2828, 4.2);
+  const strobeSprite = addNavLight(0, bellyY + 2.48, tailTipZ + 0.18, strobeMat, 0xffffff, 5.4);
+  const strobeGlows: THREE.Sprite[] = [
+    strobeSprite,
+    addNavLight(-2.04, bellyY + 0.76, 0.44, strobeMat, 0xffffff, 4.6),
+    addNavLight(2.04, bellyY + 0.76, 0.44, strobeMat, 0xffffff, 4.6),
+  ];
+
+  // 9. Main & Tail Rotors with Motion-Blur Discs
+  const mastY = bellyY + 2.16;
+  const mast = new THREE.Mesh(trackGeo(new THREE.CylinderGeometry(0.16, 0.22, 0.72, 7)), darkMetalMat);
+  mast.position.set(0, mastY, 0.1);
+  bodyGroup.add(mast);
+
+  const mainRotorGroup = new THREE.Group();
+  mainRotorGroup.position.set(0, mastY + 0.34, 0.1);
+  bodyGroup.add(mainRotorGroup);
+
+  const rotorHub = new THREE.Mesh(trackGeo(new THREE.CylinderGeometry(0.38, 0.44, 0.24, 8)), darkMetalMat);
+  mainRotorGroup.add(rotorHub);
+
+  const bladeGeo = trackGeo(new THREE.BoxGeometry(0.26, 0.045, bladeLen));
+  const tipGeo = trackGeo(new THREE.BoxGeometry(0.27, 0.05, 0.54));
+
+  for (let i = 0; i < 4; i++) {
+    const pivot = new THREE.Group();
+    pivot.rotation.y = (i * Math.PI) / 2;
+
+    const blade = new THREE.Mesh(bladeGeo, bladeMat);
+    blade.position.set(0, 0, bladeLen / 2 + 0.24);
+    pivot.add(blade);
+
+    const tip = new THREE.Mesh(tipGeo, accentMat);
+    tip.position.set(0, 0, bladeLen + 0.02);
+    pivot.add(tip);
+
+    mainRotorGroup.add(pivot);
+  }
+
+  const blurTex = createRotorBlurTexture(maxAnisotropy);
+  textures.push(blurTex);
+  const mainBlurMat = trackMat(
+    new THREE.MeshBasicMaterial({
+      map: blurTex,
+      transparent: true,
+      opacity: 0.0,
+      depthWrite: false,
+      side: THREE.DoubleSide,
+    })
+  );
+  const mainRotorBlur = new THREE.Mesh(
+    trackGeo(new THREE.CircleGeometry(bladeLen + 0.3, 32)),
+    mainBlurMat
+  );
+  mainRotorBlur.rotation.x = -Math.PI / 2;
+  mainRotorBlur.position.y = -0.01;
+  mainRotorGroup.add(mainRotorBlur);
+
+  const tailRotorGroup = new THREE.Group();
+  tailRotorGroup.position.set(0.28, bellyY + 1.24, tailTipZ - 0.08);
+  bodyGroup.add(tailRotorGroup);
+
+  const tailBlade = new THREE.Mesh(trackGeo(new THREE.BoxGeometry(0.04, 1.72, 0.14)), bladeMat);
+  tailBlade.position.x = 0.08;
+  tailRotorGroup.add(tailBlade);
+
+  const tailBlurMat = trackMat(
+    new THREE.MeshBasicMaterial({
+      map: blurTex,
+      transparent: true,
+      opacity: 0.0,
+      depthWrite: false,
+      side: THREE.DoubleSide,
+    })
+  );
+  const tailRotorBlur = new THREE.Mesh(
+    trackGeo(new THREE.CircleGeometry(0.92, 20)),
+    tailBlurMat
+  );
+  tailRotorBlur.rotation.y = Math.PI / 2;
+  tailRotorBlur.position.x = 0.09;
+  tailRotorGroup.add(tailRotorBlur);
+
+  const noShadows = new Set<THREE.Material>();
+  mergeStaticGroupByMaterial(
+    mainRotorGroup,
+    new Set<THREE.Object3D>([mainRotorBlur]),
+    trackGeo,
+    noShadows
+  );
+  mergeStaticGroupByMaterial(
+    bodyGroup,
+    new Set<THREE.Object3D>([mainRotorGroup, tailRotorGroup, searchlightGimbal]),
+    trackGeo,
+    noShadows
+  );
+  root.traverse((o) => {
+    if (o instanceof THREE.Mesh) o.castShadow = false;
+  });
+
+  return {
+    variant,
+    root,
+    bodyGroup,
+    mainRotorGroup,
+    mainRotorBlur,
+    tailRotorGroup,
+    tailRotorBlur,
+    strobeMat,
+    strobeSprite,
+    strobeGlows,
+    redBeaconMat,
+    redBeaconGlow,
+    navRedMat,
+    navGreenMat,
+    navTailWhiteMat,
+    navGlowSprites,
+    searchlightGimbal,
+    searchlightLensAnchor,
+    searchlightBulbMat,
+    searchlightCone,
+    searchlightGroundPool,
+    dispose: () => {
+      geometries.forEach((g) => g.dispose());
+      materials.forEach((m) => m.dispose());
+      textures.forEach((t) => t.dispose());
+    },
+  };
+}
+
 

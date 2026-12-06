@@ -4,6 +4,8 @@ import type { GraphicsQuality, WeatherMode } from './types';
 export interface FoliageChunk {
   sphere: THREE.Sphere;
   group: THREE.Object3D;
+  maxDistHigh: number;
+  maxDistLow: number;
   isVisible: boolean;
 }
 
@@ -42,21 +44,34 @@ export function createTrafficLightDotTexture(): THREE.CanvasTexture {
 }
 
 /**
- * Spatial Frustum Culling & Micro-Detail Streaming Manager:
- * - Vegetation chunks (trees, giant redwoods, snow pines, palms, cacti) use PURE Frustum Culling ("O CONE")
- *   with ZERO distance cutoff so biomes stay lush and rich all the way to the fog horizon with zero pop-in.
- * - Micro-detail layers (streetlamps, tiny rooftop antennas/HVAC, individual beach umbrellas) cull beyond
- *   450m–600m and outside the camera frustum to keep city & beach frame rates locked high.
+ * Spatial Frustum & Distance Culling Manager:
+ * - Vegetation chunks (trees, giant redwoods, snow pines, palms, cacti) use Frustum Culling + distance cutoff
+ *   by sector sphere edge distance so distant out-of-view biome sectors never drain FPS.
+ * - Micro-detail layers (streetlamps, rooftop HVAC, understory ferns/grass/vines, parked cars) cull tightly.
  */
 export class SpatialLODManager {
   private foliageChunks: FoliageChunk[] = [];
   private detailLayers: SpatialDetailLayer[] = [];
 
-  public addFoliageChunk(sphere: THREE.Sphere, group: THREE.Object3D): void {
+  private lastCamPos = new THREE.Vector3(1e9, 1e9, 1e9);
+  private lastCamFwd = new THREE.Vector3(0, 0, -1);
+  private lastQuality: GraphicsQuality | null = null;
+  private lastWeather: WeatherMode | null = null;
+  private lastLightsActive = false;
+  private updateTick = 0;
+
+  public addFoliageChunk(
+    sphere: THREE.Sphere,
+    group: THREE.Object3D,
+    maxDistHigh = 1250,
+    maxDistLow = 900
+  ): void {
     group.frustumCulled = true;
     this.foliageChunks.push({
       sphere,
       group,
+      maxDistHigh,
+      maxDistLow,
       isVisible: group.visible,
     });
   }
@@ -84,29 +99,54 @@ export class SpatialLODManager {
     frustum: THREE.Frustum,
     quality: GraphicsQuality,
     weather: WeatherMode,
-    lightsOnFactor: number
+    lightsOnFactor: number,
+    camForward?: THREE.Vector3
   ): void {
-    // 1. O CONE (Pure Frustum Culling for Foliage):
-    //    NEVER hide trees, giant redwoods, snow pines, palms, or cacti by distance — keep InstancedMesh
-    //    always visible throughout the entire camera & fog range while skipping chunks behind the camera.
+    const lightsActive = lightsOnFactor > 0.04;
+    this.updateTick = (this.updateTick + 1) & 255;
+
+    const movedFar = cameraPos.distanceToSquared(this.lastCamPos) > 16; // > 4m
+    const rotated = camForward !== undefined && camForward.dot(this.lastCamFwd) < 0.9985;
+    const stateChanged =
+      quality !== this.lastQuality ||
+      weather !== this.lastWeather ||
+      lightsActive !== this.lastLightsActive;
+
+    if (!movedFar && !rotated && !stateChanged && (this.updateTick & 3) !== 0) {
+      return;
+    }
+
+    this.lastCamPos.copy(cameraPos);
+    if (camForward) this.lastCamFwd.copy(camForward);
+    this.lastQuality = quality;
+    this.lastWeather = weather;
+    this.lastLightsActive = lightsActive;
+
+    const weatherDistMult =
+      weather === 'FOG' ? 0.68 : weather === 'BLIZZARD' ? 0.78 : weather === 'STORM' ? 0.88 : 1.0;
+
+    const qualityMult =
+      quality === 'ultra' ? 0.95 : quality === 'high' ? 0.84 : quality === 'medium' ? 0.72 : 0.62;
+
+    // 1. Frustum + Strict Squared-Distance Culling for Vegetation & Macro Sectors (zero Math.sqrt)
     for (let i = 0; i < this.foliageChunks.length; i++) {
       const ch = this.foliageChunks[i];
-      const inView = frustum.intersectsSphere(ch.sphere);
-      if (inView !== ch.isVisible) {
-        ch.group.visible = inView;
-        ch.isVisible = inView;
+      let show = frustum.intersectsSphere(ch.sphere);
+      if (show) {
+        const baseDist = quality === 'low' ? ch.maxDistLow : ch.maxDistHigh * qualityMult;
+        const maxDist = Math.max(200, baseDist * weatherDistMult);
+        const cutoff = maxDist + ch.sphere.radius * 0.75;
+        if (cameraPos.distanceToSquared(ch.sphere.center) > cutoff * cutoff) {
+          show = false;
+        }
+      }
+      if (show !== ch.isVisible) {
+        ch.group.visible = show;
+        ch.isVisible = show;
       }
     }
 
-    // 2. Micro-Details Only (450m–600m distance culling + frustum culling):
-    //    Streetlamps, tiny rooftop antennas/HVAC, and individual beach umbrellas.
-    const weatherDistMult =
-      weather === 'FOG' ? 0.72 : weather === 'BLIZZARD' ? 0.84 : weather === 'STORM' ? 0.92 : 1.0;
-
-    const qualityMult =
-      quality === 'ultra' ? 1.12 : quality === 'high' ? 1.0 : quality === 'medium' ? 0.9 : 0.84;
-
-    const lightsActive = lightsOnFactor > 0.04;
+    // 2. Tight Squared-Distance + Frustum Culling for Micro-Details & City Layers
     for (let i = 0; i < this.detailLayers.length; i++) {
       const layer = this.detailLayers[i];
       let show = true;
@@ -118,12 +158,9 @@ export class SpatialLODManager {
       } else {
         const baseDist =
           quality === 'low' ? layer.maxDistLow : layer.maxDistHigh * qualityMult;
-        const maxDist = Math.max(250, baseDist * weatherDistMult);
-        const edgeDist = Math.max(
-          0,
-          cameraPos.distanceTo(layer.sphere.center) - layer.sphere.radius * 0.65
-        );
-        if (edgeDist > maxDist) {
+        const maxDist = Math.max(120, baseDist * weatherDistMult);
+        const cutoff = maxDist + layer.sphere.radius * 0.65;
+        if (cameraPos.distanceToSquared(layer.sphere.center) > cutoff * cutoff) {
           show = false;
         }
       }

@@ -1,5 +1,7 @@
 export type GamePhase = 'title' | 'playing' | 'paused' | 'hangar' | 'damaged';
 
+export type EngineStatus = 'OFF' | 'STARTING' | 'RUNNING' | 'STOPPING';
+
 export type CameraMode = 'chase' | 'topdown' | 'cockpit' | 'orbit' | 'flyby';
 
 export type DutyStatus = 'OFF_DUTY' | 'ON_DUTY';
@@ -47,6 +49,34 @@ export interface AIHelicopterTelemetry {
   yawRad: number;
   state: AIHeliFlightState;
   accentColor: string;
+}
+
+export type PartnerId = 'wingman_1' | 'wingman_2';
+
+export type PartnerCommandMode =
+  | 'LANDED_AT_BASE'
+  | 'TAKING_OFF'
+  | 'FOLLOW'
+  | 'GOTO_ORBIT'
+  | 'RETURN_TO_PLAYER'
+  | 'RETURNING_TO_BASE';
+
+export interface PartnerHelicopterTelemetry {
+  id: PartnerId;
+  callsign: string;
+  label: string;
+  x: number;
+  y: number;
+  z: number;
+  yawRad: number;
+  mode: PartnerCommandMode;
+  engineStatus: EngineStatus;
+  targetX: number | null;
+  targetZ: number | null;
+  spotlightOn: boolean;
+  accentColor: string;
+  distanceToPlayer: number;
+  hullPercent: number;
 }
 
 export type AchievementId =
@@ -190,6 +220,16 @@ export interface BuildingCollider {
   helipadId?: string;
 }
 
+export interface TreeCollider {
+  x: number;
+  z: number;
+  baseY: number;
+  canopyBaseY: number;
+  topY: number;
+  trunkRadius: number;
+  canopyRadius: number;
+}
+
 export interface BuildingSpec {
   id: string;
   x: number;
@@ -299,6 +339,7 @@ export interface TelemetryState {
   fuelPercent: number;
   hullPercent: number;
   rotorRpmPercent: number;
+  engineStatus: EngineStatus;
   isLanded: boolean;
   landedPadId: string | null;
   landedPadName: string | null;
@@ -315,6 +356,7 @@ export interface TelemetryState {
   weather: WeatherMode;
   searchlightOn: boolean;
   searchlightMode: SearchlightMode;
+  wingmenSpotlightOn: boolean;
   radioStation: RadioStation;
 
   // Position & attitude for minimap & cockpit artificial horizon
@@ -354,6 +396,9 @@ export interface TelemetryState {
   // Phase 8: Autonomous AI air traffic telemetry for radar & tactical map
   aiHelicopters: AIHelicopterTelemetry[];
 
+  // Autonomous patrol partner helicopters (Eli 1 & Eli 2)
+  partnerHelicopters: PartnerHelicopterTelemetry[];
+
   // Phase 8: Career logbook, achievements, save state & volume settings
   careerStats: CareerStats;
   unlockedAchievements: AchievementId[];
@@ -361,8 +406,31 @@ export interface TelemetryState {
   masterVolume: number;
   radioVolume: number;
   graphicsQuality: GraphicsQuality;
+  flightTuning: FlightTuningSettings;
   fps: number;
   drawCalls: number;
+  triangles: number;
+  frameTimeMs: number;
+}
+
+export interface PlayerFlightTuning {
+  rollSensitivity: number;
+  yawSensitivity: number;
+  damping: number;
+  flightAssist: boolean;
+}
+
+export interface PartnerUnitFlightTuning {
+  rollSensitivity: number;
+  yawSensitivity: number;
+  agility: number;
+}
+
+export interface FlightTuningSettings {
+  player: PlayerFlightTuning;
+  partnersSync: boolean;
+  eli1: PartnerUnitFlightTuning;
+  eli2: PartnerUnitFlightTuning;
 }
 
 export interface MinimapStaticData {

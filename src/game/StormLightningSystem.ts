@@ -95,6 +95,12 @@ export class StormLightningSystem {
   private strikePos = new THREE.Vector3(0, 0, 0);
   private cloudOriginPos = new THREE.Vector3(0, 235, 0);
   private pendingThunders: PendingThunder[] = [];
+  private readonly thunderEventScratch = { distanceNorm: 0 };
+  private readonly updateResultScratch: LightningUpdateResult = {
+    flashIntensity: 0,
+    strikePosition: this.strikePos,
+    thunderEvent: null,
+  };
 
   private colliders: BuildingCollider[];
 
@@ -433,14 +439,15 @@ export class StormLightningSystem {
     heliPos: THREE.Vector3,
     camera: THREE.Camera
   ): LightningUpdateResult {
-    let thunderEvent: { distanceNorm: number } | null = null;
+    let hasThunder = false;
 
     // Advance pending thunder delays
     for (let i = this.pendingThunders.length - 1; i >= 0; i--) {
       this.pendingThunders[i].delay -= dt;
       if (this.pendingThunders[i].delay <= 0) {
         if (weather === 'STORM' && active) {
-          thunderEvent = { distanceNorm: this.pendingThunders[i].distanceNorm };
+          this.thunderEventScratch.distanceNorm = this.pendingThunders[i].distanceNorm;
+          hasThunder = true;
         }
         this.pendingThunders.splice(i, 1);
       }
@@ -451,11 +458,9 @@ export class StormLightningSystem {
         this.clearImmediate();
       }
       this.flashIntensity = THREE.MathUtils.damp(this.flashIntensity, 0, 14, dt);
-      return {
-        flashIntensity: this.flashIntensity,
-        strikePosition: this.strikePos,
-        thunderEvent: null,
-      };
+      this.updateResultScratch.flashIntensity = this.flashIntensity;
+      this.updateResultScratch.thunderEvent = null;
+      return this.updateResultScratch;
     }
 
     this.nextStrikeTimer -= dt;
@@ -536,11 +541,9 @@ export class StormLightningSystem {
       this.flashIntensity = 0;
     }
 
-    return {
-      flashIntensity: this.flashIntensity,
-      strikePosition: this.strikePos,
-      thunderEvent,
-    };
+    this.updateResultScratch.flashIntensity = this.flashIntensity;
+    this.updateResultScratch.thunderEvent = hasThunder ? this.thunderEventScratch : null;
+    return this.updateResultScratch;
   }
 
   public dispose(): void {

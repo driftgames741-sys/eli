@@ -990,9 +990,17 @@ export function createDauphinAS365Rig(maxAnisotropy: number): HelicopterRig {
       roughness: 0.12,
     })
   );
+  const redBeaconMat = trackMat(
+    new THREE.MeshStandardMaterial({
+      color: 0xff2a2a,
+      emissive: 0xff1f1f,
+      emissiveIntensity: 2.6,
+      roughness: 0.14,
+    })
+  );
   const navGreenMat = trackMat(
     new THREE.MeshStandardMaterial({
-      color: 0x22c55e,
+      color: 0x22ff66,
       emissive: 0x22c55e,
       emissiveIntensity: 2.2,
       roughness: 0.18,
@@ -1000,10 +1008,18 @@ export function createDauphinAS365Rig(maxAnisotropy: number): HelicopterRig {
   );
   const navRedMat = trackMat(
     new THREE.MeshStandardMaterial({
-      color: 0xef4444,
+      color: 0xff3b3b,
       emissive: 0xef4444,
       emissiveIntensity: 2.2,
       roughness: 0.18,
+    })
+  );
+  const navTailWhiteMat = trackMat(
+    new THREE.MeshStandardMaterial({
+      color: 0xf8fafc,
+      emissive: 0xe2e8f0,
+      emissiveIntensity: 2.0,
+      roughness: 0.16,
     })
   );
   const landingLightMat = trackMat(
@@ -2559,7 +2575,80 @@ export function createDauphinAS365Rig(maxAnisotropy: number): HelicopterRig {
     else navGreenGlow = navGlow;
   }
 
-  // Anti-collision Strobe Beacon atop the tall swept Fenestron vertical tail fin
+  // Rear Tail Steady White Navigation Light on Fenestron trailing edge
+  const navTailBulb = new THREE.Mesh(
+    trackGeo(new THREE.SphereGeometry(0.068, 10, 8)),
+    navTailWhiteMat
+  );
+  navTailBulb.position.set(0, fenCenterY - 0.14, fenCenterZ + 1.08);
+  bodyGroup.add(navTailBulb);
+
+  const navTailGlow = new THREE.Sprite(
+    trackMat(
+      new THREE.SpriteMaterial({
+        map: glowTex,
+        color: 0xe6f2ff,
+        transparent: true,
+        opacity: 0.36,
+        depthWrite: false,
+        blending: THREE.AdditiveBlending,
+      })
+    )
+  );
+  navTailGlow.position.copy(navTailBulb.position);
+  navTailGlow.scale.set(1.25, 1.25, 1);
+  bodyGroup.add(navTailGlow);
+
+  // Dorsal & Ventral Red Anti-Collision Beacon Domes (pulsing ~1 Hz)
+  const redBeaconBase = new THREE.Mesh(
+    trackGeo(new THREE.CylinderGeometry(0.085, 0.105, 0.05, 12)),
+    darkMetalMat
+  );
+  redBeaconBase.position.set(0, 3.05, 2.04);
+  bodyGroup.add(redBeaconBase);
+
+  const redBeaconDomeGeo = trackGeo(new THREE.SphereGeometry(0.095, 12, 10));
+  const redBeaconTopMesh = new THREE.Mesh(redBeaconDomeGeo, redBeaconMat);
+  redBeaconTopMesh.position.set(0, 3.10, 2.04);
+  bodyGroup.add(redBeaconTopMesh);
+
+  const redBeaconGlow = new THREE.Sprite(
+    trackMat(
+      new THREE.SpriteMaterial({
+        map: glowTex,
+        color: 0xff2828,
+        transparent: true,
+        opacity: 0.72,
+        depthWrite: false,
+        blending: THREE.AdditiveBlending,
+      })
+    )
+  );
+  redBeaconGlow.position.copy(redBeaconTopMesh.position);
+  redBeaconGlow.scale.set(2.0, 2.0, 1);
+  bodyGroup.add(redBeaconGlow);
+
+  const redBeaconBellyMesh = new THREE.Mesh(redBeaconDomeGeo, redBeaconMat);
+  redBeaconBellyMesh.position.set(0, 0.56, 0.48);
+  bodyGroup.add(redBeaconBellyMesh);
+
+  const redBeaconBellyGlow = new THREE.Sprite(
+    trackMat(
+      new THREE.SpriteMaterial({
+        map: glowTex,
+        color: 0xff2828,
+        transparent: true,
+        opacity: 0.65,
+        depthWrite: false,
+        blending: THREE.AdditiveBlending,
+      })
+    )
+  );
+  redBeaconBellyGlow.position.copy(redBeaconBellyMesh.position);
+  redBeaconBellyGlow.scale.set(1.75, 1.75, 1);
+  bodyGroup.add(redBeaconBellyGlow);
+
+  // White Double-Flash Strobes: Top of tall swept Fenestron vertical tail fin + horizontal stabilizer endplate tips
   const beaconLightMesh = new THREE.Mesh(
     trackGeo(new THREE.SphereGeometry(0.115, 10, 8)),
     beaconMat
@@ -2572,7 +2661,7 @@ export function createDauphinAS365Rig(maxAnisotropy: number): HelicopterRig {
       map: glowTex,
       color: 0xffffff,
       transparent: true,
-      opacity: 0.72,
+      opacity: 0.85,
       depthWrite: false,
       blending: THREE.AdditiveBlending,
     })
@@ -2581,6 +2670,31 @@ export function createDauphinAS365Rig(maxAnisotropy: number): HelicopterRig {
   beaconGlow.position.copy(beaconLightMesh.position);
   beaconGlow.scale.set(2.4, 2.4, 1);
   bodyGroup.add(beaconGlow);
+
+  const strobeGlows: THREE.Sprite[] = [beaconGlow];
+  const tipStrobeGeo = trackGeo(new THREE.SphereGeometry(0.072, 10, 8));
+  for (const side of [-1, 1]) {
+    const tipStrobeMesh = new THREE.Mesh(tipStrobeGeo, beaconMat);
+    tipStrobeMesh.position.set(side * (hStabSpan * 0.5 + 0.01), 2.50, 7.66);
+    bodyGroup.add(tipStrobeMesh);
+
+    const tipGlow = new THREE.Sprite(
+      trackMat(
+        new THREE.SpriteMaterial({
+          map: glowTex,
+          color: 0xffffff,
+          transparent: true,
+          opacity: 0.85,
+          depthWrite: false,
+          blending: THREE.AdditiveBlending,
+        })
+      )
+    );
+    tipGlow.position.copy(tipStrobeMesh.position);
+    tipGlow.scale.set(2.1, 2.1, 1);
+    bodyGroup.add(tipGlow);
+    strobeGlows.push(tipGlow);
+  }
 
   // === 12. 360° ARTICULATED NOSE SEARCHLIGHT GIMBAL (SINGLE REAL SPOTLIGHT IN SCENE SPACE) ===
   const gimbalMountPos = new THREE.Vector3(0.36, 0.56, -4.02);
@@ -2834,8 +2948,15 @@ export function createDauphinAS365Rig(maxAnisotropy: number): HelicopterRig {
     beaconGlow,
     navRedMat,
     navGreenMat,
+    navTailWhiteMat,
     navRedGlow,
     navGreenGlow,
+    navTailGlow,
+    redBeaconMat,
+    redBeaconGlow,
+    redBeaconBellyGlow,
+    strobeMat: beaconMat,
+    strobeGlows,
     searchlightGimbal,
     searchlight,
     searchlightTarget,

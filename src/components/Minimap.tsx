@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
+import { PARTNER_BASE_PADS } from '../game/WorldData';
 import type { MinimapStaticData, TelemetryState } from '../game/types';
 
 interface MinimapProps {
@@ -45,7 +46,7 @@ export function Minimap({ staticData, telemetry, onOpenFullMap }: MinimapProps) 
     const cx = size / 2;
     const cy = size / 2;
     const radius = size / 2 - 4;
-    const scale = radius / 4600;
+    const scale = radius / 9200;
 
     // 1. Clip to circular radar aperture
     ctx.save();
@@ -124,9 +125,9 @@ export function Minimap({ staticData, telemetry, onOpenFullMap }: MinimapProps) 
       const solar = staticData.solarStationPos;
       ctx.fillStyle = '#1e3a8a';
       ctx.strokeStyle = '#38bdf8';
-      ctx.lineWidth = 8;
-      ctx.fillRect(solar.x - 58, solar.z - 42, 116, 84);
-      ctx.strokeRect(solar.x - 58, solar.z - 42, 116, 84);
+      ctx.lineWidth = 12;
+      ctx.fillRect(solar.x - 86, solar.z - 62, 172, 124);
+      ctx.strokeRect(solar.x - 86, solar.z - 62, 172, 124);
 
       // 2C. Costa do Sol Golden Beach (South-East coastal bay ONLY)
       const beach = staticData.beachRegion;
@@ -290,17 +291,17 @@ export function Minimap({ staticData, telemetry, onOpenFullMap }: MinimapProps) 
       ctx.translate(rig.x, rig.z);
       ctx.fillStyle = '#334155';
       ctx.strokeStyle = '#fb923c';
-      ctx.lineWidth = 26;
-      ctx.fillRect(-130, -104, 260, 208);
-      ctx.strokeRect(-130, -104, 260, 208);
+      ctx.lineWidth = 36;
+      ctx.fillRect(-185, -148, 370, 296);
+      ctx.strokeRect(-185, -148, 370, 296);
       ctx.beginPath();
-      ctx.arc(54, -30, 40, 0, Math.PI * 2);
+      ctx.arc(76, -42, 56, 0, Math.PI * 2);
       ctx.fillStyle = '#f97316';
       ctx.fill();
       ctx.restore();
     }
 
-    // 5. All 21 Helipads (color-coded by biome, scaled clearly for 2x radar range)
+    // 5. All Helipads (color-coded by biome, scaled clearly for +50% continental radar range)
     const activeTargetId = telemetry.activeDispatch?.targetPadId ?? null;
 
     for (const pad of staticData.helipads) {
@@ -308,16 +309,16 @@ export function Minimap({ staticData, telemetry, onOpenFullMap }: MinimapProps) 
 
       if (isTarget) {
         ctx.beginPath();
-        ctx.arc(pad.x, pad.z, 175, 0, Math.PI * 2);
+        ctx.arc(pad.x, pad.z, 245, 0, Math.PI * 2);
         ctx.fillStyle = 'rgba(52, 211, 153, 0.34)';
         ctx.fill();
-        ctx.lineWidth = 28;
+        ctx.lineWidth = 38;
         ctx.strokeStyle = '#34d399';
         ctx.stroke();
       }
 
       ctx.beginPath();
-      ctx.arc(pad.x, pad.z, pad.isBase ? 105 : 82, 0, Math.PI * 2);
+      ctx.arc(pad.x, pad.z, pad.isBase ? 148 : 116, 0, Math.PI * 2);
       ctx.fillStyle =
         pad.biome === 'oilrig'
           ? '#163b36'
@@ -333,7 +334,7 @@ export function Minimap({ staticData, telemetry, onOpenFullMap }: MinimapProps) 
                     ? '#1e293b'
                     : '#273242';
       ctx.fill();
-      ctx.lineWidth = 22;
+      ctx.lineWidth = 30;
       ctx.strokeStyle = isTarget
         ? '#34d399'
         : pad.biome === 'oilrig'
@@ -353,11 +354,22 @@ export function Minimap({ staticData, telemetry, onOpenFullMap }: MinimapProps) 
       ctx.translate(pad.x, pad.z);
       ctx.rotate(-telemetry.yawRad);
       ctx.fillStyle = isTarget ? '#34d399' : pad.biome === 'snow' ? '#e0f2fe' : '#fde047';
-      ctx.font = 'bold 92px "JetBrains Mono", monospace';
+      ctx.font = 'bold 126px "JetBrains Mono", monospace';
       ctx.textAlign = 'center';
       ctx.textBaseline = 'middle';
-      ctx.fillText('H', 0, 6);
+      ctx.fillText('H', 0, 8);
       ctx.restore();
+    }
+
+    // 5B. Auxiliary Standby Partner Helipads near Airbase HQ
+    for (const auxPad of PARTNER_BASE_PADS) {
+      ctx.fillStyle = '#0f172a';
+      ctx.strokeStyle = auxPad.accentColor;
+      ctx.lineWidth = 18;
+      ctx.beginPath();
+      ctx.rect(auxPad.x - 52, auxPad.z - 52, 104, 104);
+      ctx.fill();
+      ctx.stroke();
     }
 
     // 6. Active 3D Emergency Fire marker (blinking red/amber radar icon)
@@ -365,10 +377,10 @@ export function Minimap({ staticData, telemetry, onOpenFullMap }: MinimapProps) 
     if (activeFire) {
       const blink = blinkPhase;
       ctx.beginPath();
-      ctx.arc(activeFire.x, activeFire.z, blink ? 120 : 80, 0, Math.PI * 2);
+      ctx.arc(activeFire.x, activeFire.z, blink ? 170 : 115, 0, Math.PI * 2);
       ctx.fillStyle = blink ? 'rgba(239, 68, 68, 0.45)' : 'rgba(249, 115, 22, 0.25)';
       ctx.fill();
-      ctx.lineWidth = 20;
+      ctx.lineWidth = 28;
       ctx.strokeStyle = blink ? '#ef4444' : '#fb923c';
       ctx.stroke();
 
@@ -378,10 +390,10 @@ export function Minimap({ staticData, telemetry, onOpenFullMap }: MinimapProps) 
       ctx.rotate(-telemetry.yawRad);
       ctx.fillStyle = blink ? '#ef4444' : '#facc15';
       ctx.beginPath();
-      ctx.moveTo(0, -56);
-      ctx.lineTo(40, 16);
-      ctx.lineTo(0, 46);
-      ctx.lineTo(-40, 16);
+      ctx.moveTo(0, -78);
+      ctx.lineTo(56, 22);
+      ctx.lineTo(0, 64);
+      ctx.lineTo(-56, 22);
       ctx.closePath();
       ctx.fill();
       ctx.restore();
@@ -392,15 +404,15 @@ export function Minimap({ staticData, telemetry, onOpenFullMap }: MinimapProps) 
     if (activePursuit) {
       const blueOn = blinkPhase;
       ctx.beginPath();
-      ctx.arc(activePursuit.x, activePursuit.z, blueOn ? 112 : 88, 0, Math.PI * 2);
+      ctx.arc(activePursuit.x, activePursuit.z, blueOn ? 160 : 124, 0, Math.PI * 2);
       ctx.fillStyle = blueOn ? 'rgba(59, 130, 246, 0.42)' : 'rgba(239, 68, 68, 0.42)';
       ctx.fill();
-      ctx.lineWidth = 20;
+      ctx.lineWidth = 28;
       ctx.strokeStyle = blueOn ? '#3b82f6' : '#ef4444';
       ctx.stroke();
 
       ctx.beginPath();
-      ctx.arc(activePursuit.x, activePursuit.z, 42, 0, Math.PI * 2);
+      ctx.arc(activePursuit.x, activePursuit.z, 58, 0, Math.PI * 2);
       ctx.fillStyle = blueOn ? '#ef4444' : '#60a5fa';
       ctx.fill();
     }
@@ -418,10 +430,10 @@ export function Minimap({ staticData, telemetry, onOpenFullMap }: MinimapProps) 
             ? 'rgba(251, 146, 60, 0.45)'
             : 'rgba(251, 146, 60, 0.2)';
       ctx.beginPath();
-      ctx.arc(activeWinch.x, activeWinch.z, blinkPhase ? 116 : 80, 0, Math.PI * 2);
+      ctx.arc(activeWinch.x, activeWinch.z, blinkPhase ? 165 : 115, 0, Math.PI * 2);
       ctx.fillStyle = flareFill;
       ctx.fill();
-      ctx.lineWidth = 20;
+      ctx.lineWidth = 28;
       ctx.strokeStyle = flareColor;
       ctx.stroke();
 
@@ -429,8 +441,8 @@ export function Minimap({ staticData, telemetry, onOpenFullMap }: MinimapProps) 
       ctx.translate(activeWinch.x, activeWinch.z);
       ctx.rotate(-telemetry.yawRad);
       ctx.fillStyle = '#ffffff';
-      ctx.fillRect(-40, -14, 80, 28);
-      ctx.fillRect(-14, -40, 28, 80);
+      ctx.fillRect(-56, -20, 112, 40);
+      ctx.fillRect(-20, -56, 40, 112);
       ctx.restore();
     }
 
@@ -441,7 +453,7 @@ export function Minimap({ staticData, telemetry, onOpenFullMap }: MinimapProps) 
       const tx = isCarrying ? activeCargo.dropX : activeCargo.cargoX;
       const tz = isCarrying ? activeCargo.dropZ : activeCargo.cargoZ;
       ctx.beginPath();
-      ctx.arc(tx, tz, blinkPhase ? 116 : 80, 0, Math.PI * 2);
+      ctx.arc(tx, tz, blinkPhase ? 165 : 115, 0, Math.PI * 2);
       ctx.fillStyle = isCarrying
         ? blinkPhase
           ? 'rgba(52, 211, 153, 0.42)'
@@ -450,7 +462,7 @@ export function Minimap({ staticData, telemetry, onOpenFullMap }: MinimapProps) 
           ? 'rgba(250, 204, 21, 0.45)'
           : 'rgba(245, 158, 11, 0.22)';
       ctx.fill();
-      ctx.lineWidth = 20;
+      ctx.lineWidth = 28;
       ctx.strokeStyle = isCarrying ? '#34d399' : '#facc15';
       ctx.stroke();
 
@@ -458,10 +470,10 @@ export function Minimap({ staticData, telemetry, onOpenFullMap }: MinimapProps) 
       ctx.translate(tx, tz);
       ctx.rotate(-telemetry.yawRad);
       ctx.fillStyle = isCarrying ? '#34d399' : '#facc15';
-      ctx.fillRect(-35, -35, 70, 70);
+      ctx.fillRect(-50, -50, 100, 100);
       ctx.strokeStyle = '#0f172a';
-      ctx.lineWidth = 11;
-      ctx.strokeRect(-35, -35, 70, 70);
+      ctx.lineWidth = 16;
+      ctx.strokeRect(-50, -50, 100, 100);
       ctx.restore();
     }
 
@@ -472,12 +484,51 @@ export function Minimap({ staticData, telemetry, onOpenFullMap }: MinimapProps) 
       ctx.rotate(-ai.yawRad);
       ctx.fillStyle = ai.state === 'PARKED' ? '#94e2f8' : '#22d3ee';
       ctx.strokeStyle = '#ffffff';
-      ctx.lineWidth = 12;
+      ctx.lineWidth = 16;
       ctx.beginPath();
-      ctx.moveTo(0, -64);
-      ctx.lineTo(44, 44);
-      ctx.lineTo(0, 22);
-      ctx.lineTo(-44, 44);
+      ctx.moveTo(0, -90);
+      ctx.lineTo(62, 62);
+      ctx.lineTo(0, 31);
+      ctx.lineTo(-62, 62);
+      ctx.closePath();
+      ctx.fill();
+      ctx.stroke();
+      ctx.restore();
+    }
+
+    // 6E. Autonomous Patrol Partner Helicopters (Eli 1 Emerald & Eli 2 Amber)
+    for (const p of telemetry.partnerHelicopters) {
+      if (
+        (p.mode === 'GOTO_ORBIT' || p.mode === 'RETURNING_TO_BASE') &&
+        p.targetX !== null &&
+        p.targetZ !== null
+      ) {
+        ctx.save();
+        ctx.setLineDash([70, 55]);
+        ctx.strokeStyle = p.accentColor;
+        ctx.lineWidth = 18;
+        ctx.beginPath();
+        ctx.moveTo(p.x, p.z);
+        ctx.lineTo(p.targetX, p.targetZ);
+        ctx.stroke();
+        ctx.setLineDash([]);
+        ctx.beginPath();
+        ctx.arc(p.targetX, p.targetZ, p.mode === 'GOTO_ORBIT' ? 75 : 55, 0, Math.PI * 2);
+        ctx.stroke();
+        ctx.restore();
+      }
+
+      ctx.save();
+      ctx.translate(p.x, p.z);
+      ctx.rotate(-p.yawRad);
+      ctx.fillStyle = p.accentColor;
+      ctx.strokeStyle = '#ffffff';
+      ctx.lineWidth = 20;
+      ctx.beginPath();
+      ctx.moveTo(0, -110);
+      ctx.lineTo(78, 78);
+      ctx.lineTo(0, 38);
+      ctx.lineTo(-78, 78);
       ctx.closePath();
       ctx.fill();
       ctx.stroke();
@@ -647,6 +698,7 @@ export function Minimap({ staticData, telemetry, onOpenFullMap }: MinimapProps) 
     telemetry.activeSlingCargo?.cargoX,
     telemetry.activeSlingCargo?.cargoZ,
     telemetry.aiHelicopters,
+    telemetry.partnerHelicopters,
     blinkPhase,
   ]);
 
@@ -675,7 +727,7 @@ export function Minimap({ staticData, telemetry, onOpenFullMap }: MinimapProps) 
       onClick={onOpenFullMap}
       tabIndex={-1}
       title="Abrir Mapa Tático Completo (Tecla Tab)"
-      className="group flex flex-col items-center bg-slate-950/65 backdrop-blur-sm border border-slate-700/60 hover:border-sky-400/70 rounded-lg p-1.5 shadow-md transition-colors cursor-pointer text-left"
+      className="group flex flex-col items-center bg-slate-950/82 border border-slate-700/60 hover:border-sky-400/70 rounded-lg p-1.5 shadow-md transition-colors cursor-pointer text-left"
     >
       <div className="relative w-[116px] h-[116px] sm:w-[136px] sm:h-[136px]">
         <canvas

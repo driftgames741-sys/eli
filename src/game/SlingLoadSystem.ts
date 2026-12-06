@@ -220,6 +220,7 @@ export class SlingLoadSystem {
   } | null = null;
 
   private lastJobIdx = -1;
+  private readonly eventsScratch: SlingUpdateEvents = {};
 
   constructor() {
     this.buildVisuals();
@@ -639,7 +640,9 @@ export class SlingLoadSystem {
   }
 
   public update(params: SlingUpdateParams): SlingUpdateEvents {
-    const events: SlingUpdateEvents = {};
+    const events = this.eventsScratch;
+    events.delivered = undefined;
+    events.cargoDamaged = undefined;
     const job = this.activeJob;
     if (!job) return events;
 

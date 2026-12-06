@@ -1,19 +1,45 @@
-import { useEffect, useRef, useState } from 'react';
-import { Compass, Navigation, X } from 'lucide-react';
-import { DAM_ROTATION_Y, DAM_X, DAM_Z, SKI_BASE_POS, SNOW_PEAK_POS } from '../game/WorldData';
-import type { HelipadData, MinimapStaticData, TelemetryState } from '../game/types';
+import { useEffect, useRef, useState, type MouseEvent } from 'react';
+import { Compass, Crosshair, Flashlight, Home, Navigation, Radio, Users, X } from 'lucide-react';
+import {
+  DAM_ROTATION_Y,
+  DAM_X,
+  DAM_Z,
+  PARTNER_BASE_PADS,
+  SKI_BASE_POS,
+  SNOW_PEAK_POS,
+} from '../game/WorldData';
+import type {
+  HelipadData,
+  MinimapStaticData,
+  PartnerCommandMode,
+  PartnerId,
+  TelemetryState,
+} from '../game/types';
 
 interface TacticalMapModalProps {
   staticData: MinimapStaticData | null;
   telemetry: TelemetryState;
   onClose: () => void;
+  onSendPartnersToPoint: (ids: PartnerId[], worldX: number, worldZ: number) => void;
+  onCallPartnersToPlayer: (ids: PartnerId[]) => void;
+  onReturnPartnersToPatrol: (ids: PartnerId[]) => void;
+  onReturnPartnersToBase: (ids: PartnerId[]) => void;
 }
 
-// World bounds framing the entire 10x Continental World, all 5 Biomes, and 3 far offshore Oil Rigs
-const WORLD_MIN_X = -7200;
-const WORLD_MAX_X = 6800;
-const WORLD_MIN_Z = -6400;
-const WORLD_MAX_Z = 6000;
+function getPartnerModeLabel(mode: PartnerCommandMode): string {
+  if (mode === 'LANDED_AT_BASE') return 'Na Base';
+  if (mode === 'TAKING_OFF') return 'Decolando';
+  if (mode === 'RETURNING_TO_BASE') return 'Voltando à Base';
+  if (mode === 'GOTO_ORBIT') return 'Órbita';
+  if (mode === 'RETURN_TO_PLAYER') return 'Vindo';
+  return 'Patrulha';
+}
+
+// Fallback world bounds framing the +90% Continental World, all 5 Biomes, and 3 offshore Oil Rigs
+const DEFAULT_WORLD_MIN_X = -16400;
+const DEFAULT_WORLD_MAX_X = 16500;
+const DEFAULT_WORLD_MIN_Z = -16200;
+const DEFAULT_WORLD_MAX_Z = 15200;
 
 function formatDistance(meters: number): string {
   const m = Math.max(0, Math.round(meters));
@@ -93,11 +119,67 @@ function getPadLabelOffset(pad: HelipadData): { dx: number; dy: number; align: C
   }
 }
 
-export function TacticalMapModal({ staticData, telemetry, onClose }: TacticalMapModalProps) {
+export function TacticalMapModal({
+  staticData,
+  telemetry,
+  onClose,
+  onSendPartnersToPoint,
+  onCallPartnersToPlayer,
+  onReturnPartnersToPatrol,
+  onReturnPartnersToBase,
+}: TacticalMapModalProps) {
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const containerRef = useRef<HTMLDivElement | null>(null);
   const [canvasSize, setCanvasSize] = useState<{ w: number; h: number }>({ w: 760, h: 460 });
   const [pulsePhase, setPulsePhase] = useState(true);
+  const [selectedPartners, setSelectedPartners] = useState<Record<PartnerId, boolean>>({
+    wingman_1: true,
+    wingman_2: true,
+  });
+
+  const activePartnerIds: PartnerId[] = (['wingman_1', 'wingman_2'] as PartnerId[]).filter(
+    (id) => selectedPartners[id]
+  );
+
+  const togglePartnerSelect = (id: PartnerId) => {
+    setSelectedPartners((prev) => ({
+      ...prev,
+      [id]: !prev[id],
+    }));
+  };
+
+  const selectBothPartners = () => {
+    setSelectedPartners({ wingman_1: true, wingman_2: true });
+  };
+
+  const handleCanvasClick = (e: MouseEvent<HTMLCanvasElement>) => {
+    if (!staticData || activePartnerIds.length === 0) return;
+    const canvas = canvasRef.current;
+    if (!canvas) return;
+    const rect = canvas.getBoundingClientRect();
+    if (rect.width <= 0 || rect.height <= 0) return;
+
+    const sx = e.clientX - rect.left;
+    const sy = e.clientY - rect.top;
+    const w = canvasSize.w;
+    const h = canvasSize.h;
+    const padding = 24;
+    const worldMinX = staticData.worldBounds?.minX ?? DEFAULT_WORLD_MIN_X;
+    const worldMaxX = staticData.worldBounds?.maxX ?? DEFAULT_WORLD_MAX_X;
+    const worldMinZ = staticData.worldBounds?.minZ ?? DEFAULT_WORLD_MIN_Z;
+    const worldMaxZ = staticData.worldBounds?.maxZ ?? DEFAULT_WORLD_MAX_Z;
+    const worldW = worldMaxX - worldMinX;
+    const worldH = worldMaxZ - worldMinZ;
+    const scale = Math.min((w - padding * 2) / worldW, (h - padding * 2) / worldH);
+    const worldCenterX = (worldMinX + worldMaxX) * 0.5;
+    const worldCenterZ = (worldMinZ + worldMaxZ) * 0.5;
+
+    const rawWx = worldCenterX + (sx - w * 0.5) / scale;
+    const rawWz = worldCenterZ + (sy - h * 0.5) / scale;
+    const clampedX = Math.max(worldMinX, Math.min(worldMaxX, rawWx));
+    const clampedZ = Math.max(worldMinZ, Math.min(worldMaxZ, rawWz));
+    onSendPartnersToPoint(activePartnerIds, clampedX, clampedZ);
+  };
 
   useEffect(() => {
     const id = window.setInterval(() => {
@@ -206,13 +288,17 @@ export function TacticalMapModal({ staticData, telemetry, onClose }: TacticalMap
     ctx.save();
     ctx.scale(dpr, dpr);
 
-    // Uniform world -> screen projection (North-Up)
+    // Uniform world -> screen projection (North-Up) derived dynamically from worldBounds
     const padding = 24;
-    const worldW = WORLD_MAX_X - WORLD_MIN_X;
-    const worldH = WORLD_MAX_Z - WORLD_MIN_Z;
+    const worldMinX = staticData.worldBounds?.minX ?? DEFAULT_WORLD_MIN_X;
+    const worldMaxX = staticData.worldBounds?.maxX ?? DEFAULT_WORLD_MAX_X;
+    const worldMinZ = staticData.worldBounds?.minZ ?? DEFAULT_WORLD_MIN_Z;
+    const worldMaxZ = staticData.worldBounds?.maxZ ?? DEFAULT_WORLD_MAX_Z;
+    const worldW = worldMaxX - worldMinX;
+    const worldH = worldMaxZ - worldMinZ;
     const scale = Math.min((w - padding * 2) / worldW, (h - padding * 2) / worldH);
-    const worldCenterX = (WORLD_MIN_X + WORLD_MAX_X) * 0.5;
-    const worldCenterZ = (WORLD_MIN_Z + WORLD_MAX_Z) * 0.5;
+    const worldCenterX = (worldMinX + worldMaxX) * 0.5;
+    const worldCenterZ = (worldMinZ + worldMaxZ) * 0.5;
 
     const toScreenX = (wx: number) => w * 0.5 + (wx - worldCenterX) * scale;
     const toScreenY = (wz: number) => h * 0.5 + (wz - worldCenterZ) * scale;
@@ -232,17 +318,17 @@ export function TacticalMapModal({ staticData, telemetry, onClose }: TacticalMap
     ctx.fillStyle = oceanGrad;
     ctx.fillRect(0, 0, w, h);
 
-    // 2. Subtle tactical coordinate grid (2 km spacing for 10x Continental Map + Oil Rigs)
+    // 2. Subtle tactical coordinate grid (3 km spacing across +90% Continental Map + Oil Rigs)
     ctx.strokeStyle = 'rgba(148, 210, 255, 0.08)';
     ctx.lineWidth = 1;
-    for (let gx = -8000; gx <= 8000; gx += 2000) {
+    for (let gx = -18000; gx <= 18000; gx += 3000) {
       const sx = Math.round(toScreenX(gx)) + 0.5;
       ctx.beginPath();
       ctx.moveTo(sx, 0);
       ctx.lineTo(sx, h);
       ctx.stroke();
     }
-    for (let gz = -8000; gz <= 8000; gz += 2000) {
+    for (let gz = -18000; gz <= 18000; gz += 3000) {
       const sy = Math.round(toScreenY(gz)) + 0.5;
       ctx.beginPath();
       ctx.moveTo(0, sy);
@@ -685,13 +771,13 @@ export function TacticalMapModal({ staticData, telemetry, onClose }: TacticalMap
     ctx.textAlign = 'center';
     ctx.textBaseline = 'middle';
     ctx.fillStyle = 'rgba(15, 23, 42, 0.62)';
-    ctx.fillText('CORDILHEIRA & PLANÍCIES DE NEVE', toScreenX(staticData.snowRegion.x), toScreenY(staticData.snowRegion.z - 680));
+    ctx.fillText('CORDILHEIRA & PLANÍCIES DE NEVE', toScreenX(staticData.snowRegion.x), toScreenY(staticData.snowRegion.z - 1200));
     ctx.fillStyle = 'rgba(226, 232, 240, 0.56)';
-    ctx.fillText('FLORESTA AMAZÔNICA & RIOS', toScreenX(staticData.forestRegion.x + 480), toScreenY(staticData.forestRegion.z - 120));
+    ctx.fillText('FLORESTA AMAZÔNICA & RIOS', toScreenX(staticData.forestRegion.x + 720), toScreenY(staticData.forestRegion.z - 220));
     ctx.fillStyle = 'rgba(255, 247, 237, 0.62)';
-    ctx.fillText('DESERTO & CÂNIONS', toScreenX(staticData.desertRegion.x - 160), toScreenY(staticData.desertRegion.z + 560));
+    ctx.fillText('DESERTO & CÂNIONS', toScreenX(staticData.desertRegion.x - 260), toScreenY(staticData.desertRegion.z + 980));
     ctx.fillStyle = 'rgba(15, 23, 42, 0.62)';
-    ctx.fillText('COSTA DO SOL', toScreenX(staticData.beachRegion.x + 80), toScreenY(staticData.beachRegion.z + 320));
+    ctx.fillText('COSTA DO SOL', toScreenX(staticData.beachRegion.x + 160), toScreenY(staticData.beachRegion.z + 660));
     ctx.restore();
 
     // 7. All 3 Far Offshore Oil Rig Platforms (Alpha SE, Bravo NE, Charlie W/SW — >1.5 km offshore)
@@ -763,6 +849,27 @@ export function TacticalMapModal({ staticData, telemetry, onClose }: TacticalMap
         ctx.textBaseline = 'middle';
         ctx.fillText(distLabel, midX, midY + 0.5);
       }
+      ctx.restore();
+    }
+
+    // 8B. Auxiliary Standby Helipads for Eli 1 & Eli 2 near Airbase HQ
+    for (const auxPad of PARTNER_BASE_PADS) {
+      const ax = toScreenX(auxPad.x);
+      const ay = toScreenY(auxPad.z);
+      ctx.save();
+      ctx.fillStyle = '#0f172a';
+      ctx.strokeStyle = auxPad.accentColor;
+      ctx.lineWidth = 1.4;
+      ctx.beginPath();
+      ctx.roundRect(ax - 5, ay - 5, 10, 10, 2);
+      ctx.fill();
+      ctx.stroke();
+
+      ctx.fillStyle = auxPad.accentColor;
+      ctx.font = '700 6.5px "JetBrains Mono", monospace';
+      ctx.textAlign = 'center';
+      ctx.textBaseline = 'middle';
+      ctx.fillText(auxPad.partnerId === 'wingman_1' ? 'E1' : 'E2', ax, ay + 0.5);
       ctx.restore();
     }
 
@@ -958,6 +1065,113 @@ export function TacticalMapModal({ staticData, telemetry, onClose }: TacticalMap
       ctx.restore();
     }
 
+    // 10C. Autonomous Patrol Partner Helicopters (Eli 1 & Eli 2) + Route Lines & Orbit Zones
+    for (const p of telemetry.partnerHelicopters) {
+      const px = toScreenX(p.x);
+      const py = toScreenY(p.z);
+
+      if (p.mode === 'GOTO_ORBIT' && p.targetX !== null && p.targetZ !== null) {
+        const tx = toScreenX(p.targetX);
+        const ty = toScreenY(p.targetZ);
+        const orbitPx = Math.max(9, 58 * scale);
+
+        ctx.save();
+        ctx.setLineDash([5, 4]);
+        ctx.strokeStyle = p.accentColor;
+        ctx.lineWidth = 1.6;
+        ctx.beginPath();
+        ctx.moveTo(px, py);
+        ctx.lineTo(tx, ty);
+        ctx.stroke();
+        ctx.setLineDash([]);
+
+        ctx.beginPath();
+        ctx.arc(tx, ty, pulsePhase ? orbitPx + 3 : orbitPx, 0, Math.PI * 2);
+        ctx.fillStyle =
+          p.id === 'wingman_1' ? 'rgba(16, 185, 129, 0.16)' : 'rgba(245, 158, 11, 0.16)';
+        ctx.fill();
+        ctx.strokeStyle = p.accentColor;
+        ctx.lineWidth = 1.5;
+        ctx.stroke();
+
+        ctx.fillStyle = p.accentColor;
+        ctx.beginPath();
+        ctx.arc(tx, ty, 3, 0, Math.PI * 2);
+        ctx.fill();
+
+        ctx.font = '700 8.5px "JetBrains Mono", monospace';
+        ctx.textAlign = 'center';
+        ctx.fillStyle = p.accentColor;
+        ctx.fillText(`ÓRBITA ${p.callsign}`, tx, ty - orbitPx - 6);
+        ctx.restore();
+      } else if (p.mode === 'RETURN_TO_PLAYER') {
+        ctx.save();
+        ctx.setLineDash([4, 4]);
+        ctx.strokeStyle = p.accentColor;
+        ctx.lineWidth = 1.4;
+        ctx.beginPath();
+        ctx.moveTo(px, py);
+        ctx.lineTo(heliX, heliY);
+        ctx.stroke();
+        ctx.restore();
+      } else if (p.mode === 'RETURNING_TO_BASE' && p.targetX !== null && p.targetZ !== null) {
+        const bx = toScreenX(p.targetX);
+        const by = toScreenY(p.targetZ);
+        ctx.save();
+        ctx.setLineDash([4, 4]);
+        ctx.strokeStyle = p.accentColor;
+        ctx.lineWidth = 1.5;
+        ctx.beginPath();
+        ctx.moveTo(px, py);
+        ctx.lineTo(bx, by);
+        ctx.stroke();
+        ctx.setLineDash([]);
+        ctx.beginPath();
+        ctx.arc(bx, by, 7.5, 0, Math.PI * 2);
+        ctx.stroke();
+        ctx.restore();
+      }
+
+      ctx.save();
+      ctx.translate(px, py);
+      ctx.rotate(-p.yawRad);
+
+      if (p.spotlightOn) {
+        const beamGrad = ctx.createLinearGradient(0, -3, 0, -24);
+        beamGrad.addColorStop(0, 'rgba(254, 240, 138, 0.42)');
+        beamGrad.addColorStop(1, 'rgba(254, 240, 138, 0)');
+        ctx.fillStyle = beamGrad;
+        ctx.beginPath();
+        ctx.moveTo(0, -3);
+        ctx.lineTo(-8, -24);
+        ctx.lineTo(8, -24);
+        ctx.closePath();
+        ctx.fill();
+      }
+
+      ctx.fillStyle = p.accentColor;
+      ctx.strokeStyle = '#ffffff';
+      ctx.lineWidth = 1.5;
+      ctx.beginPath();
+      ctx.moveTo(0, -8.2);
+      ctx.lineTo(5.8, 6.2);
+      ctx.lineTo(0, 3);
+      ctx.lineTo(-5.8, 6.2);
+      ctx.closePath();
+      ctx.fill();
+      ctx.stroke();
+      ctx.restore();
+
+      ctx.save();
+      ctx.font = '700 9px "JetBrains Mono", monospace';
+      ctx.textAlign = 'center';
+      ctx.fillStyle = '#071322';
+      ctx.fillText(p.callsign, px + 1, py + 15);
+      ctx.fillStyle = p.accentColor;
+      ctx.fillText(p.callsign, px, py + 14);
+      ctx.restore();
+    }
+
     // 11. Player Helicopter Real-Time Position & Heading Chevron
     ctx.save();
     ctx.translate(heliX, heliY);
@@ -1064,6 +1278,7 @@ export function TacticalMapModal({ staticData, telemetry, onClose }: TacticalMap
     telemetry.activeSlingCargo?.cargoZ,
     telemetry.activeSlingCargo?.distanceMeters,
     telemetry.aiHelicopters,
+    telemetry.partnerHelicopters,
     activeObjective,
     pulsePhase,
   ]);
@@ -1112,15 +1327,111 @@ export function TacticalMapModal({ staticData, telemetry, onClose }: TacticalMap
           </button>
         </div>
 
+        {/* Partner Command Strip (Eli 1 & Eli 2 selection + Vir Ate Mim / Patrulha) */}
+        <div className="px-3.5 py-2 border-b border-slate-800/90 bg-slate-900/85 flex flex-wrap items-center justify-between gap-2 text-[11px] font-mono-tech">
+          <div className="flex flex-wrap items-center gap-2">
+            <span className="flex items-center gap-1 text-slate-400 uppercase tracking-wider text-[10px]">
+              <Radio className="w-3.5 h-3.5 text-emerald-400" />
+              Parceiros:
+            </span>
+
+            {(['wingman_1', 'wingman_2'] as PartnerId[]).map((pid) => {
+              const unit = telemetry.partnerHelicopters.find((p) => p.id === pid);
+              const isSelected = selectedPartners[pid];
+              const isEmerald = pid === 'wingman_1';
+              const accentClass = isEmerald
+                ? isSelected
+                  ? 'border-emerald-400/90 bg-emerald-500/20 text-emerald-200'
+                  : 'border-slate-700 bg-slate-900/70 text-slate-400'
+                : isSelected
+                  ? 'border-amber-400/90 bg-amber-500/20 text-amber-200'
+                  : 'border-slate-700 bg-slate-900/70 text-slate-400';
+
+              return (
+                <label
+                  key={pid}
+                  className={`flex items-center gap-1.5 px-2 py-1 rounded border cursor-pointer transition-colors ${accentClass}`}
+                >
+                  <input
+                    type="checkbox"
+                    checked={isSelected}
+                    onChange={() => togglePartnerSelect(pid)}
+                    className="accent-emerald-400 w-3.5 h-3.5 cursor-pointer"
+                  />
+                  <span className="font-bold">{isEmerald ? 'Eli 1' : 'Eli 2'}</span>
+                  {unit && (
+                    <span className="text-[9.5px] opacity-80">
+                      ({getPartnerModeLabel(unit.mode)}
+                      {unit.hullPercent < 100 ? ` · ${unit.hullPercent}%` : ''})
+                    </span>
+                  )}
+                  {unit?.spotlightOn && <Flashlight className="w-3 h-3 text-yellow-300" />}
+                </label>
+              );
+            })}
+
+            <button
+              type="button"
+              onClick={selectBothPartners}
+              className={`flex items-center gap-1 px-2 py-1 rounded border text-[10.5px] transition-colors cursor-pointer ${
+                activePartnerIds.length === 2
+                  ? 'border-sky-400/80 bg-sky-500/20 text-sky-200 font-bold'
+                  : 'border-slate-700 bg-slate-800/80 text-slate-300 hover:bg-slate-700'
+              }`}
+            >
+              <Users className="w-3 h-3" />
+              Ambos
+            </button>
+          </div>
+
+          <div className="flex flex-wrap items-center gap-1.5">
+            <span className="hidden md:inline text-[10px] text-slate-400 mr-1">
+              {activePartnerIds.length > 0
+                ? 'Clique no mapa para enviar ponto de órbita'
+                : 'Selecione Eli 1 ou Eli 2'}
+            </span>
+            <button
+              type="button"
+              disabled={activePartnerIds.length === 0}
+              onClick={() => onCallPartnersToPlayer(activePartnerIds)}
+              title="Ordenar parceiros selecionados a voar até a sua localização atual"
+              className="flex items-center gap-1.5 px-2.5 py-1 rounded border border-red-400/60 bg-red-500/20 hover:bg-red-500/35 disabled:opacity-40 disabled:cursor-not-allowed text-red-100 font-bold transition-colors cursor-pointer"
+            >
+              <Crosshair className="w-3.5 h-3.5 text-red-300" />
+              Vir Até Mim
+            </button>
+            <button
+              type="button"
+              disabled={activePartnerIds.length === 0}
+              onClick={() => onReturnPartnersToPatrol(activePartnerIds)}
+              title="Retornar parceiros selecionados para patrulha autônoma em formação"
+              className="flex items-center gap-1 px-2.5 py-1 rounded border border-slate-600 bg-slate-800/90 hover:bg-slate-700 disabled:opacity-40 disabled:cursor-not-allowed text-slate-200 transition-colors cursor-pointer"
+            >
+              Patrulha
+            </button>
+            <button
+              type="button"
+              disabled={activePartnerIds.length === 0}
+              onClick={() => onReturnPartnersToBase(activePartnerIds)}
+              title="Ordenar parceiros selecionados a retornar e pousar nos helipontos da base"
+              className="flex items-center gap-1 px-2.5 py-1 rounded border border-sky-500/60 bg-sky-500/15 hover:bg-sky-500/30 disabled:opacity-40 disabled:cursor-not-allowed text-sky-100 transition-colors cursor-pointer"
+            >
+              <Home className="w-3 h-3 text-sky-300" />
+              Base
+            </button>
+          </div>
+        </div>
+
         {/* Interactive High-DPI Tactical Map Canvas */}
         <div
           ref={containerRef}
-          className="relative w-full h-[54vh] min-h-[300px] max-h-[540px] bg-[#071f36]"
+          className="relative w-full h-[50vh] min-h-[280px] max-h-[500px] bg-[#071f36]"
         >
           <canvas
             ref={canvasRef}
-            className="w-full h-full block"
-            aria-label="Mapa tático completo da ilha, helipontos e objetivos"
+            onClick={handleCanvasClick}
+            className={`w-full h-full block ${activePartnerIds.length > 0 ? 'cursor-crosshair' : 'cursor-default'}`}
+            aria-label="Mapa tático completo da ilha — clique para enviar parceiros de patrulha"
           />
 
           {/* Active Objective Floating Banner (top-right inside map canvas) */}
@@ -1147,7 +1458,15 @@ export function TacticalMapModal({ staticData, telemetry, onClose }: TacticalMap
           <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
             <span className="flex items-center gap-1.5">
               <span className="inline-block w-2.5 h-2.5 bg-red-500 border border-white rotate-45" />
-              Helicóptero
+              Você
+            </span>
+            <span className="flex items-center gap-1.5 text-emerald-300">
+              <span className="inline-block w-0 h-0 border-l-[4.5px] border-l-transparent border-r-[4.5px] border-r-transparent border-b-[8px] border-b-emerald-400" />
+              Eli 1
+            </span>
+            <span className="flex items-center gap-1.5 text-amber-300">
+              <span className="inline-block w-0 h-0 border-l-[4.5px] border-l-transparent border-r-[4.5px] border-r-transparent border-b-[8px] border-b-amber-400" />
+              Eli 2
             </span>
             <span className="flex items-center gap-1.5">
               <span

@@ -593,17 +593,18 @@ export function createAmazonFloorTexture(maxAnisotropy: number): THREE.CanvasTex
     });
   }
 
-  // 3. Lush emerald & olive tropical moss beds
+  // 3. Lush emerald, olive moss cushions & organic grassy turf bands ("faixas de relva")
   const mossColors = [
-    ['rgba(29, 64, 24, 0.62)', 'rgba(22, 48, 19, 0.0)'],
-    ['rgba(40, 82, 30, 0.55)', 'rgba(28, 56, 22, 0.0)'],
-    ['rgba(50, 94, 34, 0.46)', 'rgba(32, 64, 22, 0.0)'],
+    ['rgba(29, 64, 24, 0.64)', 'rgba(22, 48, 19, 0.0)'],
+    ['rgba(44, 88, 31, 0.56)', 'rgba(28, 56, 22, 0.0)'],
+    ['rgba(62, 102, 34, 0.48)', 'rgba(38, 66, 22, 0.0)'],
+    ['rgba(78, 114, 40, 0.42)', 'rgba(42, 70, 24, 0.0)'],
     ['rgba(24, 52, 22, 0.65)', 'rgba(18, 38, 16, 0.0)'],
   ];
-  for (let i = 0; i < 95; i++) {
+  for (let i = 0; i < 125; i++) {
     const cx = rand() * size;
     const cy = rand() * size;
-    const rx = 18 + rand() * 52;
+    const rx = 20 + rand() * 58;
     const ry = 14 + rand() * 44;
     const rot = rand() * Math.PI;
     const [c0, c1] = mossColors[Math.floor(rand() * mossColors.length)];
@@ -616,7 +617,7 @@ export function createAmazonFloorTexture(maxAnisotropy: number): THREE.CanvasTex
       ctx.translate(gx, gy);
       ctx.rotate(rot);
       ctx.scale(1, ry / rx);
-      const grad = ctx.createRadialGradient(0, 0, rx * 0.15, 0, 0, rx);
+      const grad = ctx.createRadialGradient(0, 0, rx * 0.14, 0, 0, rx);
       grad.addColorStop(0, c0);
       grad.addColorStop(1, c1);
       ctx.fillStyle = grad;
@@ -627,9 +628,37 @@ export function createAmazonFloorTexture(maxAnisotropy: number): THREE.CanvasTex
     });
   }
 
-  // 4. Tangled dark surface roots & fallen twigs
+  // 3B. Fine woven grass-blade strips across turf patches (natural "relva" texture)
   ctx.lineCap = 'round';
-  for (let i = 0; i < 62; i++) {
+  const grassStrokes = [
+    'rgba(58, 104, 34, 0.48)',
+    'rgba(74, 118, 42, 0.44)',
+    'rgba(44, 82, 28, 0.52)',
+    'rgba(92, 122, 44, 0.36)',
+  ];
+  for (let i = 0; i < 420; i++) {
+    const gx0 = rand() * size;
+    const gy0 = rand() * size;
+    const gAng = -Math.PI * 0.5 + (rand() - 0.5) * 1.4;
+    const gLen = 5 + rand() * 11;
+    const gx1 = gx0 + Math.cos(gAng) * gLen;
+    const gy1 = gy0 + Math.sin(gAng) * gLen;
+    const col = grassStrokes[Math.floor(rand() * grassStrokes.length)];
+    drawWrapped((ox, oy) => {
+      const sx0 = gx0 + ox;
+      const sy0 = gy0 + oy;
+      if (sx0 < -14 || sx0 > size + 14 || sy0 < -14 || sy0 > size + 14) return;
+      ctx.strokeStyle = col;
+      ctx.lineWidth = 1.1 + rand() * 1.1;
+      ctx.beginPath();
+      ctx.moveTo(sx0, sy0);
+      ctx.lineTo(gx1 + ox, gy1 + oy);
+      ctx.stroke();
+    });
+  }
+
+  // 4. Tangled dark surface roots & fallen twigs
+  for (let i = 0; i < 66; i++) {
     const x0 = rand() * size;
     const y0 = rand() * size;
     const ang = rand() * Math.PI * 2;
@@ -663,22 +692,24 @@ export function createAmazonFloorTexture(maxAnisotropy: number): THREE.CanvasTex
     });
   }
 
-  // 5. Dense carpet of fallen dry ochre/brown leaves & decomposing rainforest litter
+  // 5. Dense carpet of serapilheira (fallen ochre, amber, russet & olive tropical leaves)
   const leafColors = [
-    '#5e4022',
-    '#734f29',
+    '#664321',
+    '#7d5428',
+    '#96642b',
+    '#a3752c',
     '#4c331a',
     '#3e4f21',
-    '#855d2e',
-    '#664825',
+    '#7c4324',
+    '#5c6626',
     '#2f5924',
     '#49371e',
   ];
-  for (let i = 0; i < 680; i++) {
+  for (let i = 0; i < 820; i++) {
     const lx = rand() * size;
     const ly = rand() * size;
-    const lw = 3.5 + rand() * 7.5;
-    const lh = 1.8 + rand() * 3.8;
+    const lw = 3.2 + rand() * 7.4;
+    const lh = 1.7 + rand() * 3.6;
     const rot = rand() * Math.PI * 2;
     const col = leafColors[Math.floor(rand() * leafColors.length)];
     drawWrapped((ox, oy) => {
@@ -697,17 +728,17 @@ export function createAmazonFloorTexture(maxAnisotropy: number): THREE.CanvasTex
   }
 
   // 6. Fine organic micro-grain & damp pebbles/moss specks
-  for (let i = 0; i < 1200; i++) {
+  for (let i = 0; i < 1400; i++) {
     const px = rand() * size;
     const py = rand() * size;
     const pr = 0.8 + rand() * 2.1;
     const pick = rand();
     ctx.fillStyle =
-      pick < 0.35
+      pick < 0.32
         ? 'rgba(18, 14, 9, 0.42)'
-        : pick < 0.7
-          ? 'rgba(64, 108, 42, 0.38)'
-          : 'rgba(128, 92, 50, 0.32)';
+        : pick < 0.68
+          ? 'rgba(64, 108, 42, 0.40)'
+          : 'rgba(142, 96, 46, 0.34)';
     ctx.fillRect(px, py, pr, pr);
   }
 

@@ -20,11 +20,18 @@ import {
   UPGRADE_CATALOG,
 } from './FleetData';
 import {
+  clampFlightTuning,
+  loadFlightTuning,
+  saveFlightTuning,
+} from './FlightTuning';
+import {
+  animateAviationLights,
   BAMBI_CABLE_LENGTH,
   createHelicopterRig,
   type HelicopterRig,
 } from './HelicopterModel';
 import { LivingWorldSystem } from './LivingWorldSystem';
+import { PartnerHelicopters } from './PartnerHelicopters';
 import { SlingLoadSystem } from './SlingLoadSystem';
 import { SpecialMissionsSystem } from './SpecialMissionsSystem';
 import { StormLightningSystem } from './StormLightningSystem';
@@ -32,6 +39,7 @@ import { buildCoastalIslandWorld, type WorldHandles } from './WorldBuilder';
 import {
   BUILDING_SPECS,
   buildWorldMetadata,
+  getForestWeight,
   getSurfaceHeightAt,
   getTerrainHeight,
   getWaterLevelAt,
@@ -50,7 +58,9 @@ import type {
   DispatchAssignment,
   DispatchMissionKind,
   DutyStatus,
+  EngineStatus,
   FleetUpgrades,
+  FlightTuningSettings,
   GamePhase,
   GraphicsQuality,
   HelicopterId,
@@ -59,6 +69,7 @@ import type {
   HudNotification,
   LiveryId,
   MinimapStaticData,
+  PartnerId,
   RadioStation,
   SearchlightMode,
   TelemetryState,
@@ -88,8 +99,10 @@ const _vecCockpitEye = new THREE.Vector3();
 const _vecCockpitLook = new THREE.Vector3();
 const _vecCockpitUp = new THREE.Vector3();
 const _vecWinchAnchorWorld = new THREE.Vector3();
+const _vecPartnerImpact = new THREE.Vector3();
 const _eulerCockpit = new THREE.Euler(0, 0, 0, 'YXZ');
 const _projScreenMatrix = new THREE.Matrix4();
+const _visibleRaycastTargets: THREE.Object3D[] = [];
 
 // Atmosphere & 3-band SkyDome color keyframes (pre-allocated)
 // Vibrant Clear Day: Deep royal blue zenith (#1e4fa3) -> vivid sky blue (#3b82f6) -> luminous horizon (#b8dcff)
@@ -298,6 +311,13 @@ interface SnowDownwashPuff {
   peakOpacity: number;
 }
 
+interface SupportSurfaceSample {
+  height: number;
+  onRoof: boolean;
+  collider: BuildingCollider | null;
+  helipad: HelipadData | null;
+}
+
 export interface EngineCallbacks {
   onTelemetry: (telemetry: TelemetryState) => void;
   onPhaseChange: (phase: GamePhase) => void;
@@ -329,6 +349,11 @@ export class HelicopterEngine {
   private fpsSampleStartMs = 0;
   private currentFps = 60;
   private currentDrawCalls = 0;
+  private currentTriangles = 0;
+  private currentFrameTimeMs = 16.7;
+  private frameTimeAccumMs = 0;
+  private cpuTimeAccumMs = 0;
+  private perfLogAccumMs = 0;
   private hemiLight: THREE.HemisphereLight;
   private sunLight: THREE.DirectionalLight;
   private rimLight: THREE.DirectionalLight;
@@ -338,6 +363,7 @@ export class HelicopterEngine {
   private slingLoad: SlingLoadSystem;
   private livingWorld: LivingWorldSystem;
   private aiHelicopters: AITrafficHelicopters;
+  private partnerHelicopters: PartnerHelicopters;
   private stormLightning: StormLightningSystem;
   private heli: HelicopterRig;
   private audio: AudioEngine;
@@ -345,6 +371,73 @@ export class HelicopterEngine {
   public readonly minimapData: MinimapStaticData;
   private helipads: HelipadData[];
   private colliders: BuildingCollider[];
+  private collidersMinX = 0;
+  private collidersMaxX = 0;
+  private collidersMinZ = 0;
+  private collidersMaxZ = 0;
+  private readonly _surfHeli: SupportSurfaceSample = {
+    height: 0,
+    onRoof: false,
+    collider: null,
+    helipad: null,
+  };
+  private readonly _surfScratch: SupportSurfaceSample = {
+    height: 0,
+    onRoof: false,
+    collider: null,
+    helipad: null,
+  };
+  private readonly _surfDrop: SupportSurfaceSample = {
+    height: 0,
+    onRoof: false,
+    collider: null,
+    helipad: null,
+  };
+  private readonly _surfSling: SupportSurfaceSample = {
+    height: 0,
+    onRoof: false,
+    collider: null,
+    helipad: null,
+  };
+  private readonly _surfGimbAhead: SupportSurfaceSample = {
+    height: 0,
+    onRoof: false,
+    collider: null,
+    helipad: null,
+  };
+  private readonly sampleSurfaceYBound = (x: number, z: number, refY: number): number =>
+    this.sampleSupportSurfaceInto(x, z, refY, this._surfSling).height;
+  private readonly onPartnerPlayerImpactBound = (severity: number, callsign: string): void => {
+    if (this.impactCooldown <= 0) {
+      this.registerImpact(severity, `Colisão com Parceiro (${callsign})`);
+    }
+  };
+  private readonly onPartnerStructureImpactBound = (
+    x: number,
+    y: number,
+    z: number,
+    severity: number,
+    callsign: string,
+    structureLabel: string,
+    hullPercent: number,
+    criticalRtb: boolean
+  ): void => {
+    _vecPartnerImpact.set(x, y, z);
+    this.spawnBurst(_vecPartnerImpact, 12, Math.min(11, 5.5 + severity * 0.4), 'spark');
+    const distToPlayer = Math.hypot(x - this.pos.x, z - this.pos.z);
+    if (distToPlayer < 450 && structureLabel !== 'Aeronave do Jogador') {
+      this.audio.playImpact(Math.min(0.65, severity / 22) * (1 - distToPlayer / 450));
+    }
+    if (criticalRtb) {
+      this.audio.playChime('radio');
+      this.pushNotification(
+        `${callsign}: Dano Crítico (${hullPercent}%)`,
+        `Colisão com ${structureLabel}. Retornando à Base Aérea HQ para reparos.`,
+        'warning'
+      );
+      this.emitTelemetry();
+    }
+  };
 
   // Pooled impact/wash particles (dust, snow, water spray, sparks)
   private particles: Particle[] = [];
@@ -380,6 +473,7 @@ export class HelicopterEngine {
   private weather: WeatherMode = 'CLEAR';
   private searchlightOn = false;
   private searchlightMode: SearchlightMode = 'FRONTAL';
+  private wingmenSpotlightOn = false;
   private radioStation: RadioStation = 'OFF';
   private raycaster = new THREE.Raycaster();
   private beamRaycaster = new THREE.Raycaster();
@@ -388,7 +482,7 @@ export class HelicopterEngine {
   private lightningFlash = 0;
   private stormFactor = 0;
   private blizzardFactor = 0;
-  private fogDensityCurrent = 0.00024;
+  private fogDensityCurrent = 0.000105;
 
   // Phase 4 & 9: Company customization, fleet ownership, workshop upgrades & paint livery
   private companyName = 'ROTOR OPS';
@@ -408,7 +502,10 @@ export class HelicopterEngine {
   private pitch = 0;
   private roll = 0;
 
-  private rotorRpm = 0.25;
+  private rotorRpm = 0;
+  private engineStatus: EngineStatus = 'OFF';
+  private inFlightCutoffWarnTimer = 0;
+  private engineLockedToastCooldown = 0;
   private isLanded = true;
   private landedPad: HelipadData | null = null;
   private activeDispatch: DispatchAssignment | null = null;
@@ -457,8 +554,8 @@ export class HelicopterEngine {
   // Dual-band realistic speed & Shift Max Power / Cruise state
   private maxPowerBlend = 0;
   private maxPowerActive = false;
-  private cruiseHoldAltitudeY = 0;
-  private cruiseAltHoldLocked = false;
+  private touchdownFxCooldown = 0;
+  private camGroundFloorY = OCEAN_LEVEL + 2.4;
 
   // Camera smoothing & Phase 8 cinematic orbital swoop transition state
   private camPosCurrent = new THREE.Vector3();
@@ -490,11 +587,15 @@ export class HelicopterEngine {
 
   // Input state
   private keys = new Set<string>();
+  private flightTuning: FlightTuningSettings = loadFlightTuning();
+  private flightSettingsOpen = false;
+  private flightSettingsOpenedFromPause = false;
   private frameId = 0;
   private disposed = false;
   private lastTimeMs = 0;
   private elapsedSec = 0;
   private telemetryAccum = 0;
+  private shadowUpdateCounter = 0;
 
   // Bound event listeners
   private onKeyDownBound: (e: KeyboardEvent) => void;
@@ -531,8 +632,10 @@ export class HelicopterEngine {
     this.renderer.toneMapping = THREE.ACESFilmicToneMapping;
     this.renderer.toneMappingExposure = 1.0;
     this.renderer.setPixelRatio(this.getTargetPixelRatio(this.graphicsQuality));
-    this.renderer.shadowMap.enabled = !this.isSoftwareGl;
-    this.renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+    this.renderer.shadowMap.enabled = false;
+    this.renderer.shadowMap.type = THREE.PCFShadowMap;
+    this.renderer.shadowMap.autoUpdate = false;
+    this.renderer.shadowMap.needsUpdate = false;
     this.renderer.setSize(
       container.clientWidth || window.innerWidth,
       container.clientHeight || window.innerHeight
@@ -550,7 +653,7 @@ export class HelicopterEngine {
     this.fog = new THREE.FogExp2(initFogColor, this.fogDensityCurrent);
     this.scene.fog = this.fog;
 
-    this.skyDomeGeo = new THREE.SphereGeometry(21000, 32, 20);
+    this.skyDomeGeo = new THREE.SphereGeometry(40000, 32, 20);
     this.skyDomeMat = new THREE.ShaderMaterial({
       uniforms: {
         uTime: { value: 0 },
@@ -758,7 +861,7 @@ export class HelicopterEngine {
     const aspect =
       (container.clientWidth || window.innerWidth) /
       Math.max(1, container.clientHeight || window.innerHeight);
-    this.camera = new THREE.PerspectiveCamera(58, aspect, 0.5, 25000);
+    this.camera = new THREE.PerspectiveCamera(58, aspect, 0.5, 48000);
 
     // Outdoor lighting rig dynamically driven by solar arc (Day/Dusk/Night) & Storm Lightning
     this.hemiLight = new THREE.HemisphereLight(0x87cefa, 0x4a5d4e, 0.65);
@@ -766,17 +869,17 @@ export class HelicopterEngine {
 
     const sunLight = new THREE.DirectionalLight(0xfff5e4, 1.75);
     sunLight.position.set(170, 135, 138);
-    sunLight.castShadow = !this.isSoftwareGl;
-    const initShadowRes = this.graphicsQuality === 'low' ? 1024 : 2048;
+    sunLight.castShadow = false;
+    const initShadowRes = this.graphicsQuality === 'low' ? 512 : 1024;
     sunLight.shadow.mapSize.width = initShadowRes;
     sunLight.shadow.mapSize.height = initShadowRes;
-    const shadowBound = 200;
+    const shadowBound = 65;
     sunLight.shadow.camera.left = -shadowBound;
     sunLight.shadow.camera.right = shadowBound;
     sunLight.shadow.camera.top = shadowBound;
     sunLight.shadow.camera.bottom = -shadowBound;
     sunLight.shadow.camera.near = 20;
-    sunLight.shadow.camera.far = 650;
+    sunLight.shadow.camera.far = 420;
     sunLight.shadow.bias = -0.0004;
     sunLight.shadow.normalBias = 0.04;
     this.scene.add(sunLight);
@@ -808,6 +911,23 @@ export class HelicopterEngine {
     const meta = buildWorldMetadata();
     this.helipads = meta.helipads;
     this.colliders = meta.colliders;
+    if (this.colliders.length > 0) {
+      let minX = Infinity;
+      let maxX = -Infinity;
+      let minZ = Infinity;
+      let maxZ = -Infinity;
+      for (let i = 0; i < this.colliders.length; i++) {
+        const c = this.colliders[i];
+        if (c.minX < minX) minX = c.minX;
+        if (c.maxX > maxX) maxX = c.maxX;
+        if (c.minZ < minZ) minZ = c.minZ;
+        if (c.maxZ > maxZ) maxZ = c.maxZ;
+      }
+      this.collidersMinX = minX;
+      this.collidersMaxX = maxX;
+      this.collidersMinZ = minZ;
+      this.collidersMaxZ = maxZ;
+    }
     this.minimapData = meta.minimapData;
 
     const hwAniso = this.renderer.capabilities.getMaxAnisotropy();
@@ -830,6 +950,17 @@ export class HelicopterEngine {
 
     this.aiHelicopters = new AITrafficHelicopters(this.helipads, this.maxAniso);
     this.scene.add(this.aiHelicopters.root);
+
+    const baseSpawnPad = this.helipads[0];
+    this.partnerHelicopters = new PartnerHelicopters(
+      this.colliders,
+      this.world.treeColliders,
+      this.maxAniso,
+      baseSpawnPad?.x ?? -4860,
+      baseSpawnPad?.z ?? 2260
+    );
+    this.partnerHelicopters.setFlightTuning(this.flightTuning.eli1, this.flightTuning.eli2);
+    this.scene.add(this.partnerHelicopters.root);
 
     this.stormLightning = new StormLightningSystem(this.colliders);
     this.scene.add(this.stormLightning.root);
@@ -1038,13 +1169,14 @@ export class HelicopterEngine {
     this.camTransitionElapsed = 0;
     this.camPosCurrent.copy(this.camTransitionStartPos);
     this.camLookCurrent.copy(this.camTransitionStartLook);
+    this.camGroundFloorY = Math.max(OCEAN_LEVEL + 2.4, this.pos.y + 4.0);
 
     this.phase = 'playing';
     this.callbacks.onPhaseChange('playing');
 
     this.pushNotification(
       `Base Aérea ${this.companyName}`,
-      `Aeronave: ${this.activeSpec.name} · [P] Hangar · [J] Missões · [I] Estatísticas · [Tab] Mapa.`,
+      `Aeronave: ${this.activeSpec.name} · Pressione [E] para ligar os motores · [Tab] Mapa.`,
       'info'
     );
     this.emitTelemetry();
@@ -1062,7 +1194,8 @@ export class HelicopterEngine {
     this.audio.updateWaterSound('none');
     this.audio.updateWeatherSound(this.weather, false);
     this.audio.updateWinchSound('none');
-    this.audio.updateFlightSound(0.25, 0, false);
+    this.audio.updateFlightSound(0, 0, false);
+    this.audio.silencePartnerFlightSounds();
     this.phase = 'title';
     this.callbacks.onPhaseChange('title');
     this.audio.playChime('click');
@@ -1117,7 +1250,9 @@ export class HelicopterEngine {
 
   private getTargetPixelRatio(quality: GraphicsQuality): number {
     if (this.isSoftwareGl || quality === 'low') return 1.0;
-    return Math.max(1.0, Math.min(window.devicePixelRatio || 1, 1.5));
+    const dpr = window.devicePixelRatio || 1;
+    if (quality === 'medium') return Math.max(1.0, Math.min(dpr, 1.15));
+    return Math.max(1.0, Math.min(dpr, 1.25));
   }
 
   public setGraphicsQuality(quality: GraphicsQuality): void {
@@ -1128,8 +1263,8 @@ export class HelicopterEngine {
     } catch {
       // Ignore storage errors in restricted iframes
     }
-    const useShadows = !this.isSoftwareGl;
-    const targetShadowRes = quality === 'low' ? 1024 : 2048;
+    const useShadows = false;
+    const targetShadowRes = quality === 'low' ? 512 : 1024;
     if (this.sunLight.shadow.mapSize.width !== targetShadowRes) {
       this.sunLight.shadow.mapSize.set(targetShadowRes, targetShadowRes);
       if (this.sunLight.shadow.map) {
@@ -1140,7 +1275,7 @@ export class HelicopterEngine {
     this.renderer.setPixelRatio(this.getTargetPixelRatio(quality));
     this.renderer.shadowMap.enabled = useShadows;
     this.sunLight.castShadow = useShadows;
-    this.renderer.shadowMap.needsUpdate = true;
+    this.renderer.shadowMap.needsUpdate = useShadows;
     this.world.setGraphicsQuality(quality);
     this.audio.playChime('click');
     this.emitTelemetry();
@@ -1253,6 +1388,8 @@ export class HelicopterEngine {
     this.mouseDumpHeld = false;
     this.audio.updateWaterSound('none');
     this.audio.updateWeatherSound(this.weather, false);
+    this.audio.updateFlightSound(0, 0, false);
+    this.audio.silencePartnerFlightSounds();
     this.callbacks.onPhaseChange('hangar');
     this.audio.playChime('click');
     this.emitTelemetry();
@@ -1342,9 +1479,14 @@ export class HelicopterEngine {
     this.isDumpingWater = false;
     this.maxPowerBlend = 0;
     this.maxPowerActive = false;
-    this.cruiseAltHoldLocked = false;
+    this.touchdownFxCooldown = 0;
     this.fuel = 100;
     this.hull = 100;
+    if (this.isLanded) {
+      this.engineStatus = 'OFF';
+      this.rotorRpm = 0;
+      this.inFlightCutoffWarnTimer = 0;
+    }
 
     const nightFactor = this.computeNightFactor();
     const duskFactor = this.computeDuskFactor();
@@ -1372,14 +1514,91 @@ export class HelicopterEngine {
     this.phase = this.phase === 'paused' ? 'playing' : 'paused';
     this.keys.clear();
     this.mouseDumpHeld = false;
+    this.orbitDragging = false;
     this.audio.updateWaterSound('none');
     this.audio.updateWeatherSound(this.weather, this.phase === 'playing');
+    if (this.phase === 'paused') {
+      this.audio.updateFlightSound(0, 0, false);
+      this.audio.silencePartnerFlightSounds();
+    }
     this.callbacks.onPhaseChange(this.phase);
     this.audio.playChime('click');
   }
 
+  public setFlightSettingsOpen(open: boolean): void {
+    if (open) {
+      if (this.flightSettingsOpen) return;
+      this.flightSettingsOpen = true;
+      this.flightSettingsOpenedFromPause = this.phase === 'paused';
+      this.keys.clear();
+      this.mouseDumpHeld = false;
+      this.orbitDragging = false;
+      if (this.phase === 'playing') {
+        this.phase = 'paused';
+        this.audio.updateWaterSound('none');
+        this.audio.updateWeatherSound(this.weather, false);
+        this.audio.updateFlightSound(0, 0, false);
+        this.audio.silencePartnerFlightSounds();
+        this.callbacks.onPhaseChange('paused');
+      }
+      this.audio.playChime('click');
+      this.emitTelemetry();
+      return;
+    }
+
+    if (!this.flightSettingsOpen) return;
+    this.flightSettingsOpen = false;
+    this.keys.clear();
+    this.mouseDumpHeld = false;
+    this.orbitDragging = false;
+    const openedFromPause = this.flightSettingsOpenedFromPause;
+    this.flightSettingsOpenedFromPause = false;
+    if (!openedFromPause && this.phase === 'paused') {
+      this.phase = 'playing';
+      this.audio.updateWeatherSound(this.weather, true);
+      this.callbacks.onPhaseChange('playing');
+    }
+    this.audio.playChime('click');
+    this.emitTelemetry();
+  }
+
+  public updateFlightTuning(next: FlightTuningSettings): void {
+    const clamped = clampFlightTuning(next);
+    this.flightTuning = clamped;
+    saveFlightTuning(clamped);
+    this.partnerHelicopters.setFlightTuning(clamped.eli1, clamped.eli2);
+    this.emitTelemetry();
+  }
+
+  public toggleFlightAssist(): void {
+    this.audio.unlock();
+    const nextAssist = !this.flightTuning.player.flightAssist;
+    const updated = clampFlightTuning({
+      ...this.flightTuning,
+      player: {
+        ...this.flightTuning.player,
+        flightAssist: nextAssist,
+      },
+    });
+    this.flightTuning = updated;
+    saveFlightTuning(updated);
+    this.audio.playChime('click');
+    this.pushNotification(
+      nextAssist ? 'Flight Assist: ATIVADO' : 'Flight Assist: DESATIVADO (Deslize Livre)',
+      nextAssist
+        ? 'Nivelamento automático ativo ao soltar os comandos.'
+        : 'Inércia e inclinação aerodinâmica mantidas para curvas suaves e deslize livre.',
+      'info'
+    );
+    this.emitTelemetry();
+  }
+
   public resumeFlight(): void {
     if (this.phase === 'paused' || this.phase === 'hangar') {
+      this.flightSettingsOpen = false;
+      this.flightSettingsOpenedFromPause = false;
+      this.keys.clear();
+      this.mouseDumpHeld = false;
       this.phase = 'playing';
       this.callbacks.onPhaseChange('playing');
       this.audio.playChime('click');
@@ -1490,6 +1709,7 @@ export class HelicopterEngine {
       this.gameMinutes = 10 * 60;
       this.pushNotification('Horário: Dia Claro', 'Visibilidade solar total na ilha.', 'info');
     }
+    this.syncPartnerSearchlightsNow();
     this.emitTelemetry();
   }
 
@@ -1524,6 +1744,7 @@ export class HelicopterEngine {
       this.stormLightning.clearImmediate();
       this.pushNotification('Clima: Céu Limpo', 'Condições visuais favoráveis para voo.', 'success');
     }
+    this.syncPartnerSearchlightsNow();
     this.emitTelemetry();
   }
 
@@ -1541,6 +1762,7 @@ export class HelicopterEngine {
         : 'Holofote desligado.',
       'info'
     );
+    this.syncPartnerSearchlightsNow();
     this.emitTelemetry();
   }
 
@@ -1566,6 +1788,24 @@ export class HelicopterEngine {
     this.pushNotification(
       `Holofote Gimbal: ${modeLabel}`,
       modeDetail,
+      'info'
+    );
+    this.syncPartnerSearchlightsNow();
+    this.emitTelemetry();
+  }
+
+  public toggleWingmenSpotlight(): void {
+    this.audio.unlock();
+    this.wingmenSpotlightOn = !this.wingmenSpotlightOn;
+    this.audio.playChime('click');
+    this.syncPartnerSearchlightsNow();
+    this.pushNotification(
+      this.wingmenSpotlightOn
+        ? 'Holofotes da Esquadrilha: ON'
+        : 'Holofotes da Esquadrilha: OFF',
+      this.wingmenSpotlightOn
+        ? 'Eli 1 e Eli 2 ligaram seus holofotes para varredura da área.'
+        : 'Holofotes dos 2 parceiros desligados.',
       'info'
     );
     this.emitTelemetry();
@@ -1652,11 +1892,134 @@ export class HelicopterEngine {
     this.emitTelemetry();
   }
 
+  public sendPartnersToMapPoint(ids: PartnerId[], worldX: number, worldZ: number): void {
+    if (ids.length === 0) return;
+    this.audio.unlock();
+    this.audio.playChime('radio');
+    this.partnerHelicopters.sendToPoint(ids, worldX, worldZ);
+    const label =
+      ids.length === 2 ? 'Eli 1 & Eli 2' : ids[0] === 'wingman_1' ? 'Eli 1' : 'Eli 2';
+    this.pushNotification(
+      `Ordem Enviada: ${label}`,
+      'Deslocando-se para o ponto marcado para órbita de vigilância.',
+      'info'
+    );
+    this.emitTelemetry();
+  }
+
+  public callPartnersToPlayer(ids: PartnerId[]): void {
+    if (ids.length === 0) return;
+    this.audio.unlock();
+    this.audio.playChime('radio');
+    this.partnerHelicopters.callToPlayer(ids, this.pos.x, this.pos.z);
+    const label =
+      ids.length === 2 ? 'Eli 1 & Eli 2' : ids[0] === 'wingman_1' ? 'Eli 1' : 'Eli 2';
+    this.pushNotification(
+      `${label}: A Caminho da Sua Posição`,
+      'Voando até você para retomar a patrulha em formação.',
+      'info'
+    );
+    this.emitTelemetry();
+  }
+
+  public returnPartnersToPatrol(ids: PartnerId[]): void {
+    if (ids.length === 0) return;
+    this.audio.unlock();
+    this.audio.playChime('radio');
+    this.partnerHelicopters.returnToPatrol(ids, this.pos.x, this.pos.z);
+    const label =
+      ids.length === 2 ? 'Eli 1 & Eli 2' : ids[0] === 'wingman_1' ? 'Eli 1' : 'Eli 2';
+    this.pushNotification(
+      `${label}: Retornando à Patrulha`,
+      'Reassumindo escolta autônoma em formação.',
+      'info'
+    );
+    this.emitTelemetry();
+  }
+
+  public returnPartnersToBase(ids: PartnerId[]): void {
+    if (ids.length === 0) return;
+    this.audio.unlock();
+    this.audio.playChime('radio');
+    this.partnerHelicopters.returnToBase(ids);
+    const label =
+      ids.length === 2 ? 'Eli 1 & Eli 2' : ids[0] === 'wingman_1' ? 'Eli 1' : 'Eli 2';
+    this.pushNotification(
+      `${label}: Retornando à Base`,
+      'Aproximando para pouso nos helipontos auxiliares da Base Aérea HQ.',
+      'info'
+    );
+    this.emitTelemetry();
+  }
+
   public toggleMute(): boolean {
     this.audio.unlock();
     const muted = this.audio.toggleMute();
     this.emitTelemetry();
     return muted;
+  }
+
+  public toggleEngine(): void {
+    this.audio.unlock();
+    if (this.phase !== 'playing') return;
+
+    if (this.engineStatus === 'OFF' || this.engineStatus === 'STOPPING') {
+      if (this.fuel <= 0.1) {
+        this.audio.playChime('alarm');
+        this.pushNotification(
+          'Sem Combustível',
+          'Reabasteça na Base Aérea antes de acionar os motores.',
+          'warning'
+        );
+        return;
+      }
+      this.engineStatus = 'STARTING';
+      this.inFlightCutoffWarnTimer = 0;
+      this.engineLockedToastCooldown = 0;
+      this.audio.playEngineStarter(true);
+      this.pushNotification(
+        'Turbina: Partida Iniciada',
+        'Acelerando rotores progressivamente até a rotação nominal de decolagem.',
+        'info'
+      );
+      this.emitTelemetry();
+      return;
+    }
+
+    // Engine is STARTING or RUNNING -> shut down safely
+    if (this.isLanded) {
+      this.engineStatus = 'STOPPING';
+      this.maxPowerActive = false;
+      this.inFlightCutoffWarnTimer = 0;
+      this.audio.playEngineStarter(false);
+      this.pushNotification(
+        'Desligando Motores',
+        'Rotores desacelerando suavemente até a parada completa.',
+        'info'
+      );
+      this.emitTelemetry();
+    } else {
+      if (this.inFlightCutoffWarnTimer <= 0) {
+        this.inFlightCutoffWarnTimer = 3.0;
+        this.audio.playChime('alarm');
+        this.pushNotification(
+          'Aeronave em Voo!',
+          'Pressione [E] novamente em 3s para confirmar corte de motor (Autorrotação).',
+          'warning'
+        );
+      } else {
+        this.inFlightCutoffWarnTimer = 0;
+        this.engineStatus = 'STOPPING';
+        this.maxPowerActive = false;
+        this.audio.playEngineStarter(false);
+        this.pushNotification(
+          'Corte de Motor em Voo',
+          'Modo de autorrotação controlada ativo. Pressione [E] para religar a turbina.',
+          'warning'
+        );
+        this.emitTelemetry();
+      }
+    }
   }
 
   public resetToBase(notify = true): void {
@@ -1672,6 +2035,10 @@ export class HelicopterEngine {
     this.landedPad = basePad;
     this.fuel = 100;
     this.hull = 100;
+    this.rotorRpm = 0;
+    this.engineStatus = 'OFF';
+    this.inFlightCutoffWarnTimer = 0;
+    this.engineLockedToastCooldown = 0;
     this.cameraShake = 0;
     this.hitstopTimer = 0;
     this.bucketSwingX = 0;
@@ -1682,6 +2049,10 @@ export class HelicopterEngine {
     this.mouseDumpHeld = false;
     this.isDumpingWater = false;
     this.isScoopingWater = false;
+    this.maxPowerBlend = 0;
+    this.maxPowerActive = false;
+    this.touchdownFxCooldown = 0;
+    this.audio.updateFlightSound(0, 0, false);
 
     if (this.phase === 'damaged' || this.phase === 'paused') {
       this.phase = 'playing';
@@ -1694,7 +2065,10 @@ export class HelicopterEngine {
     this.computeChaseCamGoal(_vecCamTargetPos, _vecCamLookAt);
     this.camPosCurrent.copy(_vecCamTargetPos);
     this.camLookCurrent.copy(_vecCamLookAt);
+    this.camGroundFloorY = _vecCamTargetPos.y;
     this.updateSearchlightGimbal(0, initNight);
+    this.partnerHelicopters.resetToBase();
+    this.syncPartnerSearchlightsNow();
 
     if (notify) {
       this.audio.playChime('radio');
@@ -1705,6 +2079,10 @@ export class HelicopterEngine {
       );
     }
     this.emitTelemetry();
+  }
+
+  private syncPartnerSearchlightsNow(): void {
+    this.partnerHelicopters.syncSearchlightsImmediate(this.wingmenSpotlightOn);
   }
 
   private getTimeOfDayPeriod(): TimeOfDayPeriod {
@@ -1849,9 +2227,11 @@ export class HelicopterEngine {
     (this.scene.background as THREE.Color).copy(_tmpFogCol);
     this.fog.color.copy(_tmpFogCol);
 
-    // 2. Smooth Exponential FogExp2 Density (Continental-range aerial perspective for 10x Open World)
-    const baseClearDensity = THREE.MathUtils.lerp(0.000082, 0.000082, night);
-    const clearDensity = THREE.MathUtils.lerp(baseClearDensity, 0.00011, dusk * 0.9);
+    // 2. Smooth Exponential FogExp2 Density (Continental-range aerial perspective + soft tropical hill haze)
+    const forestHazeBoost =
+      getForestWeight(this.pos.x, this.pos.z) * 0.000036 * (1 - night * 0.55);
+    const baseClearDensity = THREE.MathUtils.lerp(0.000082, 0.000068, night) + forestHazeBoost;
+    const clearDensity = THREE.MathUtils.lerp(baseClearDensity, 0.000105 + forestHazeBoost * 0.6, dusk * 0.9);
     const stormOrBlizDensity = THREE.MathUtils.lerp(
       THREE.MathUtils.lerp(clearDensity, 0.00175, this.blizzardFactor),
       0.00185,
@@ -2257,7 +2637,9 @@ export class HelicopterEngine {
       code === 'ArrowUp' ||
       code === 'ArrowDown' ||
       code === 'ArrowLeft' ||
-      code === 'ArrowRight'
+      code === 'ArrowRight' ||
+      (this.phase === 'playing' &&
+        (code === 'ControlLeft' || code === 'ControlRight' || e.ctrlKey))
     ) {
       e.preventDefault();
     }
@@ -2278,11 +2660,13 @@ export class HelicopterEngine {
     }
 
     if (code === 'KeyP') {
+      if (this.flightSettingsOpen) return;
       this.toggleHangar();
       return;
     }
 
     if (code === 'Escape') {
+      if (this.flightSettingsOpen) return;
       this.togglePause();
       return;
     }
@@ -2332,6 +2716,10 @@ export class HelicopterEngine {
       this.cycleSearchlightMode();
       return;
     }
+    if (code === 'KeyV') {
+      this.toggleWingmenSpotlight();
+      return;
+    }
     if (code === 'KeyT') {
       this.cycleRadioStation();
       return;
@@ -2342,6 +2730,10 @@ export class HelicopterEngine {
     }
     if (code === 'KeyM') {
       this.toggleMute();
+      return;
+    }
+    if (code === 'KeyE') {
+      this.toggleEngine();
       return;
     }
     if (code === 'KeyR') {
@@ -2683,10 +3075,11 @@ export class HelicopterEngine {
         }
       }
 
-      const surf = this.sampleSupportSurface(
+      const surf = this.sampleSupportSurfaceInto(
         d.mesh.position.x,
         d.mesh.position.z,
-        d.mesh.position.y + 4
+        d.mesh.position.y + 4,
+        this._surfDrop
       );
       if (d.life <= 0 || d.mesh.position.y <= surf.height + 0.15) {
         if (d.mesh.position.y <= surf.height + 0.5) {
@@ -2732,32 +3125,41 @@ export class HelicopterEngine {
     this.emitTelemetry();
   }
 
-  private sampleSupportSurface(x: number, z: number, currentY: number): {
-    height: number;
-    onRoof: boolean;
-    collider: BuildingCollider | null;
-    helipad: HelipadData | null;
-  } {
+  private sampleSupportSurfaceInto(
+    x: number,
+    z: number,
+    currentY: number,
+    out: SupportSurfaceSample
+  ): SupportSurfaceSample {
     let supportY = getSurfaceHeightAt(x, z);
     let onRoof = false;
     let roofCollider: BuildingCollider | null = null;
     let padMatch: HelipadData | null = null;
 
-    for (let i = 0; i < this.colliders.length; i++) {
-      const c = this.colliders[i];
-      if (x >= c.minX - 0.8 && x <= c.maxX + 0.8 && z >= c.minZ - 0.8 && z <= c.maxZ + 0.8) {
-        if (currentY >= c.topY - 2.2 && c.topY > supportY) {
-          supportY = c.topY;
-          onRoof = true;
-          roofCollider = c;
+    if (
+      this.colliders.length > 0 &&
+      x >= this.collidersMinX - 0.8 &&
+      x <= this.collidersMaxX + 0.8 &&
+      z >= this.collidersMinZ - 0.8 &&
+      z <= this.collidersMaxZ + 0.8
+    ) {
+      for (let i = 0; i < this.colliders.length; i++) {
+        const c = this.colliders[i];
+        if (x >= c.minX - 0.8 && x <= c.maxX + 0.8 && z >= c.minZ - 0.8 && z <= c.maxZ + 0.8) {
+          if (currentY >= c.topY - 2.2 && c.topY > supportY) {
+            supportY = c.topY;
+            onRoof = true;
+            roofCollider = c;
+          }
         }
       }
     }
 
     for (let i = 0; i < this.helipads.length; i++) {
       const hp = this.helipads[i];
-      const dist = Math.hypot(x - hp.x, z - hp.z);
-      if (dist <= hp.radius) {
+      const dx = x - hp.x;
+      const dz = z - hp.z;
+      if (dx * dx + dz * dz <= hp.radius * hp.radius) {
         if (currentY >= hp.y - 2.2 && hp.y >= supportY - 0.3) {
           supportY = Math.max(supportY, hp.y);
           padMatch = hp;
@@ -2765,31 +3167,90 @@ export class HelicopterEngine {
       }
     }
 
-    return { height: supportY, onRoof, collider: roofCollider, helipad: padMatch };
+    out.height = supportY;
+    out.onRoof = onRoof;
+    out.collider = roofCollider;
+    out.helipad = padMatch;
+    return out;
   }
 
-  private stepFlightPhysics(dt: number): void {
-    const pitchIn = (this.keys.has('KeyW') ? 1 : 0) - (this.keys.has('KeyS') ? 1 : 0);
+  private sampleSupportSurface(x: number, z: number, currentY: number): SupportSurfaceSample {
+    return this.sampleSupportSurfaceInto(x, z, currentY, this._surfScratch);
+  }
+
+  private stepFlightPhysics(rawDt: number): void {
+    const dt = Math.min(Math.max(rawDt, 0.001), 0.05);
+    if (this.touchdownFxCooldown > 0) {
+      this.touchdownFxCooldown = Math.max(0, this.touchdownFxCooldown - dt);
+    }
+    if (this.inFlightCutoffWarnTimer > 0) {
+      this.inFlightCutoffWarnTimer = Math.max(0, this.inFlightCutoffWarnTimer - dt);
+    }
+    if (this.engineLockedToastCooldown > 0) {
+      this.engineLockedToastCooldown = Math.max(0, this.engineLockedToastCooldown - dt);
+    }
+
+    const wHeld = this.keys.has('KeyW');
+    const sHeld = this.keys.has('KeyS');
+    const pitchIn = (wHeld ? 1 : 0) - (sHeld ? 1 : 0);
     const yawIn = (this.keys.has('KeyA') ? 1 : 0) - (this.keys.has('KeyD') ? 1 : 0);
-    const strafeIn = (this.keys.has('KeyE') ? 1 : 0) - (this.keys.has('KeyQ') ? 1 : 0);
+    const strafeIn =
+      (this.keys.has('ArrowRight') || this.keys.has('KeyX') ? 1 : 0) -
+      (this.keys.has('ArrowLeft') || this.keys.has('KeyQ') || this.keys.has('KeyZ') ? 1 : 0);
     const shiftHeld = this.keys.has('ShiftLeft') || this.keys.has('ShiftRight');
-    const explicitDescend =
-      this.keys.has('ControlLeft') ||
-      this.keys.has('ControlRight') ||
-      this.keys.has('ArrowDown');
-    // Shift + W engages Max Power / Cruise without descending; hovering with Shift (when not cruising) still descends smoothly
-    const legacyHoverShiftDescend = shiftHeld && pitchIn <= 0 && this.maxPowerBlend < 0.08;
-    const climbIn =
-      (this.keys.has('Space') || this.keys.has('ArrowUp') ? 1 : 0) -
-      (explicitDescend || legacyHoverShiftDescend ? 1 : 0);
+    const ctrlHeld = this.keys.has('ControlLeft') || this.keys.has('ControlRight');
+
+    // Clearly separated vertical flight states:
+    // 1. Ctrl / ArrowDown -> smooth steady descent toward ground/water
+    // 2. Shift alone (without W) / Space / ArrowUp -> smooth steady climb
+    // 3. W + Shift -> forward max power cruise with stabilized level altitude (vy -> 0)
+    const descendHeld = ctrlHeld || this.keys.has('ArrowDown');
+    const climbHeld =
+      !descendHeld && (this.keys.has('Space') || this.keys.has('ArrowUp') || (shiftHeld && !wHeld));
+    const climbIn = (climbHeld ? 1 : 0) - (descendHeld ? 1 : 0);
 
     const hasFuel = this.fuel > 0.05;
-    const effectiveClimb = hasFuel ? climbIn : -0.6;
-    const effectivePitch = hasFuel ? pitchIn : 0;
-    const effectiveStrafe = hasFuel ? strafeIn : 0;
-    const effectiveYaw = hasFuel ? yawIn : 0;
+    if (!hasFuel && (this.engineStatus === 'RUNNING' || this.engineStatus === 'STARTING')) {
+      this.engineStatus = 'STOPPING';
+    }
 
-    const maxPowerRequested = !this.isLanded && hasFuel && effectivePitch > 0 && shiftHeld;
+    // Progressive engine spool-up / running / spool-down state machine
+    if (this.engineStatus === 'OFF') {
+      this.rotorRpm = 0;
+    } else if (this.engineStatus === 'STARTING') {
+      const spoolRate = this.rotorRpm < 0.22 ? 0.16 : this.rotorRpm < 0.62 ? 0.24 : 0.3;
+      this.rotorRpm = Math.min(1.0, this.rotorRpm + spoolRate * dt);
+      if (this.rotorRpm >= 0.92) {
+        this.engineStatus = 'RUNNING';
+        this.audio.playChime('radio');
+        this.pushNotification(
+          'Motores Prontos (100% RPM)',
+          'Rotação nominal atingida. Decolagem liberada com [Shift].',
+          'success'
+        );
+        this.emitTelemetry();
+      }
+    } else if (this.engineStatus === 'STOPPING') {
+      if (this.isLanded) {
+        const stopRate = 0.085 + this.rotorRpm * 0.24;
+        this.rotorRpm = Math.max(0, this.rotorRpm - stopRate * dt);
+        if (this.rotorRpm <= 0.002) {
+          this.rotorRpm = 0;
+          this.engineStatus = 'OFF';
+          this.emitTelemetry();
+        }
+      } else {
+        // Autorotation windmilling descent while airborne
+        this.rotorRpm = THREE.MathUtils.damp(this.rotorRpm, 0.36, 1.35, dt);
+      }
+    }
+
+    const canFly =
+      hasFuel &&
+      (this.engineStatus === 'RUNNING' ||
+        (this.engineStatus === 'STARTING' && this.rotorRpm >= 0.88));
+
+    const maxPowerRequested = !this.isLanded && canFly && wHeld && shiftHeld;
     this.maxPowerActive = maxPowerRequested;
     this.maxPowerBlend = THREE.MathUtils.damp(
       this.maxPowerBlend,
@@ -2799,27 +3260,46 @@ export class HelicopterEngine {
     );
     if (this.maxPowerBlend < 0.002) this.maxPowerBlend = 0;
 
-    this.prevVel.copy(this.vel);
+    if (this.engineStatus === 'RUNNING') {
+      const targetRpm =
+        0.92 +
+        Math.max(0, climbIn) * 0.14 +
+        Math.abs(pitchIn) * 0.05 +
+        this.maxPowerBlend * 0.14;
+      this.rotorRpm = THREE.MathUtils.damp(this.rotorRpm, targetRpm, 3.2, dt);
+    }
 
-    const targetRpm = !hasFuel
-      ? 0.2
-      : this.isLanded && effectiveClimb <= 0
-        ? 0.42
-        : 0.92 +
-          Math.max(0, effectiveClimb) * 0.14 +
-          Math.abs(effectivePitch) * 0.05 +
-          this.maxPowerBlend * 0.14;
-    this.rotorRpm = THREE.MathUtils.damp(this.rotorRpm, targetRpm, 3.2, dt);
+    const effectiveClimb = canFly ? climbIn : -0.58;
+    const effectivePitch = canFly ? pitchIn : pitchIn * 0.35;
+    const effectiveStrafe = canFly ? strafeIn : strafeIn * 0.35;
+    const effectiveYaw = canFly ? yawIn : yawIn * 0.65;
+
+    this.prevVel.copy(this.vel);
 
     if (this.isLanded) {
       this.maxPowerActive = false;
       this.maxPowerBlend = THREE.MathUtils.damp(this.maxPowerBlend, 0, 5, dt);
-      this.cruiseAltHoldLocked = false;
-      if (effectiveClimb > 0 && hasFuel) {
+      if (climbHeld && canFly) {
         this.isLanded = false;
         this.landedPad = null;
-        this.vel.y = 3.2;
+        this.vel.y = 0;
       } else {
+        if ((climbHeld || wHeld) && !canFly && this.engineLockedToastCooldown <= 0) {
+          this.engineLockedToastCooldown = 3.2;
+          if (this.engineStatus === 'STARTING') {
+            this.pushNotification(
+              `Aguarde os Rotores (${Math.round(this.rotorRpm * 100)}%)`,
+              'Motores acelerando. A decolagem será liberada aos 88% RPM.',
+              'info'
+            );
+          } else {
+            this.pushNotification(
+              'Motor Desligado',
+              'Pressione [E] ou clique no botão MOTOR para iniciar os rotores.',
+              'warning'
+            );
+          }
+        }
         this.vel.x = THREE.MathUtils.damp(this.vel.x, 0, 8, dt);
         this.vel.z = THREE.MathUtils.damp(this.vel.z, 0, 8, dt);
         this.vel.y = 0;
@@ -2864,11 +3344,23 @@ export class HelicopterEngine {
     const effForwardAccel = phys.forwardAccel * turbineMult * heavyAccelMult;
     const effStrafeAccel = phys.strafeAccel * turbineMult * heavyAccelMult;
     const effClimbSpeed = phys.climbSpeed * turbineMult * heavyClimbMult;
-    const effYawRate = phys.yawRate * heavyYawMult;
+    const tuning = this.flightTuning.player;
+    const rollSens = tuning.rollSensitivity;
+    const yawSens = tuning.yawSensitivity;
+    const dampMult = tuning.damping;
+    const flightAssist = tuning.flightAssist;
+
+    const effYawRate = phys.yawRate * heavyYawMult * yawSens;
 
     if (!this.isLanded) {
+      // Smooth 360° yaw rotation with customizable sensitivity & smoothing
       const targetYawRate = effectiveYaw * effYawRate;
-      this.yawRate = THREE.MathUtils.damp(this.yawRate, targetYawRate, carryingHeavy ? 4.2 : 5.5, dt);
+      const yawDampLambda =
+        effectiveYaw !== 0
+          ? (carryingHeavy ? 4.4 : 5.8) * dampMult
+          : (flightAssist ? (carryingHeavy ? 4.8 : 6.2) : carryingHeavy ? 2.6 : 3.4) *
+            dampMult;
+      this.yawRate = THREE.MathUtils.damp(this.yawRate, targetYawRate, yawDampLambda, dt);
       this.yaw += this.yawRate * dt;
 
       const sinY = Math.sin(this.yaw);
@@ -2894,35 +3386,64 @@ export class HelicopterEngine {
         windRollJitter = Math.sin(this.elapsedSec * 2.9) * 0.028 * stormWindMult;
       }
 
-      // Deeper, realistic high-speed nose-down aerodynamic pitch when holding Shift + W
+      // Deeper nose-down pitch under W+Shift; smooth continuous Roll/Bank curves & Flight Assist ON/OFF glide
       const forwardPitchMag = THREE.MathUtils.lerp(0.34, 0.46, this.maxPowerBlend);
-      const targetPitch =
-        effectivePitch > 0 ? -effectivePitch * forwardPitchMag : -effectivePitch * 0.34;
+      const maxRollAngle = THREE.MathUtils.clamp(0.48 * rollSens, 0.26, 0.78);
       const turnBank =
         effectiveYaw *
-        THREE.MathUtils.clamp(0.18 + Math.abs(forwardSpeed) * 0.0055, 0.16, 0.42);
-      const strafeBank = -effectiveStrafe * 0.3;
-      const targetRoll = THREE.MathUtils.clamp(
-        turnBank + strafeBank + windRollJitter,
-        -0.48,
-        0.48
-      );
+        THREE.MathUtils.clamp((0.2 + Math.abs(forwardSpeed) * 0.0058) * rollSens, 0.14, 0.56);
+      const strafeBank = -effectiveStrafe * 0.34 * rollSens;
 
-      this.pitch = THREE.MathUtils.damp(
-        this.pitch,
-        targetPitch,
-        effectivePitch !== 0 ? 4.8 : 3.4,
-        dt
-      );
-      this.roll = THREE.MathUtils.damp(
-        this.roll,
-        targetRoll,
-        effectiveStrafe !== 0 || effectiveYaw !== 0 ? 5.4 : 3.8,
-        dt
-      );
+      if (flightAssist) {
+        const targetPitch =
+          effectivePitch > 0 ? -effectivePitch * forwardPitchMag : -effectivePitch * 0.34;
+        const targetRoll = THREE.MathUtils.clamp(
+          turnBank + strafeBank + windRollJitter,
+          -maxRollAngle,
+          maxRollAngle
+        );
 
-      // Calibrated thrust-to-drag curve so normal W smoothly reaches 75-90 KTS and Shift+W reaches true model KTS
-      const dragCoeff = 1.18;
+        this.pitch = THREE.MathUtils.damp(
+          this.pitch,
+          targetPitch,
+          (effectivePitch !== 0 ? 5.0 : 3.6) * dampMult,
+          dt
+        );
+        this.roll = THREE.MathUtils.damp(
+          this.roll,
+          targetRoll,
+          (effectiveStrafe !== 0 || effectiveYaw !== 0 ? 5.6 : 4.0) * dampMult,
+          dt
+        );
+      } else {
+        // Flight Assist OFF: preserves bank & pitch glide inertia when keys are released until pilot counter-steers
+        if (effectivePitch !== 0) {
+          const targetPitch =
+            effectivePitch > 0 ? -effectivePitch * forwardPitchMag : -effectivePitch * 0.34;
+          this.pitch = THREE.MathUtils.damp(this.pitch, targetPitch, 4.4 * dampMult, dt);
+        } else {
+          this.pitch = THREE.MathUtils.damp(this.pitch, 0, 0.18 * dampMult, dt);
+        }
+
+        if (effectiveStrafe !== 0 || effectiveYaw !== 0) {
+          const targetRoll = THREE.MathUtils.clamp(
+            turnBank + strafeBank + windRollJitter,
+            -maxRollAngle,
+            maxRollAngle
+          );
+          this.roll = THREE.MathUtils.damp(this.roll, targetRoll, 4.9 * dampMult, dt);
+        } else {
+          this.roll = THREE.MathUtils.damp(
+            this.roll,
+            windRollJitter * 0.65,
+            0.22 * dampMult,
+            dt
+          );
+        }
+      }
+
+      // Calibrated thrust-to-drag curve: Flight Assist OFF lowers horizontal drag for fluid aerodynamic gliding
+      const dragCoeff = flightAssist ? 1.18 : 0.44;
       let forwardAccel = 0;
       if (this.pitch < 0) {
         const pitchRatio = Math.min(1.05, -this.pitch / Math.max(0.34, forwardPitchMag));
@@ -2933,7 +3454,10 @@ export class HelicopterEngine {
         forwardAccel = -this.pitch * effForwardAccel * 0.95;
       }
 
-      const strafeAccel = effectiveStrafe * effStrafeAccel;
+      // Rotor disc lateral lift from fuselage roll (carves smooth arcs & continuous glide curves) + direct cyclic strafe
+      const bankCarveAccel =
+        -Math.sin(this.roll) * effStrafeAccel * 0.92 * Math.min(1.4, 0.65 + 0.35 * rollSens);
+      const strafeAccel = effectiveStrafe * effStrafeAccel * 0.62 + bankCarveAccel;
       this.vel.x += (_vecForward.x * forwardAccel + _vecRight.x * strafeAccel) * dt;
       this.vel.z += (_vecForward.z * forwardAccel + _vecRight.z * strafeAccel) * dt;
 
@@ -2944,114 +3468,136 @@ export class HelicopterEngine {
       // Soft overspeed glide-down when releasing Shift (gradual deceleration back to normal range with zero jerk)
       const hSpeed = Math.hypot(this.vel.x, this.vel.z);
       if (hSpeed > targetSpeedCap) {
-        const dampedSpeed = THREE.MathUtils.damp(hSpeed, targetSpeedCap, 2.8, dt);
+        const dampedSpeed = THREE.MathUtils.damp(
+          hSpeed,
+          targetSpeedCap,
+          flightAssist ? 2.8 : 1.65,
+          dt
+        );
         const s = dampedSpeed / hSpeed;
         this.vel.x *= s;
         this.vel.z *= s;
       }
 
-      // Automatic altitude stabilization while cruising in Max Power (no nose-dive sink during Shift+W!)
-      let targetVy: number;
-      let vyDampLambda = effectiveClimb !== 0 ? 4.0 : 3.4;
-      if (!hasFuel) {
-        this.cruiseAltHoldLocked = false;
-        targetVy = -7.5;
-      } else if (effectiveClimb > 0) {
-        this.cruiseAltHoldLocked = false;
-        targetVy = effClimbSpeed;
-      } else if (effectiveClimb < 0) {
-        this.cruiseAltHoldLocked = false;
+      // Single-source vertical velocity calculation per frame (no conflicting cruise spring or lag)
+      let targetVy = 0;
+      let vyDampLambda = 5.0;
+      if (!canFly) {
+        // Gentle controlled autorotation sink rate if fuel runs dry or engine shut down airborne
+        targetVy = -4.6;
+        vyDampLambda = 2.8;
+      } else if (descendHeld) {
         targetVy = carryingHeavy ? -9.4 : -8.2;
-      } else if (maxPowerRequested || this.maxPowerBlend > 0.12) {
-        if (!this.cruiseAltHoldLocked) {
-          this.cruiseHoldAltitudeY = this.pos.y;
-          this.cruiseAltHoldLocked = true;
-        }
-        const altErr = this.cruiseHoldAltitudeY - this.pos.y;
-        targetVy = THREE.MathUtils.clamp(altErr * 1.85, -4.5, 4.5);
-        vyDampLambda = 6.5;
-      } else {
-        this.cruiseAltHoldLocked = false;
+        vyDampLambda = 5.5;
+      } else if (climbHeld) {
+        targetVy = effClimbSpeed;
+        vyDampLambda = 5.5;
+      } else if (maxPowerRequested) {
+        // W + Shift stabilizes altitude smoothly at 0 vertical velocity
         targetVy = 0;
+        vyDampLambda = 7.5;
+      } else {
+        targetVy = 0;
+        vyDampLambda = 5.0;
       }
       this.vel.y = THREE.MathUtils.damp(this.vel.y, targetVy, vyDampLambda, dt);
+      if (targetVy === 0 && Math.abs(this.vel.y) < 0.015) {
+        this.vel.y = 0;
+      }
 
       const prevX = this.pos.x;
       const prevZ = this.pos.z;
       this.pos.x += this.vel.x * dt;
-      this.pos.y += this.vel.y * dt;
       this.pos.z += this.vel.z * dt;
+      let nextY = this.pos.y + this.vel.y * dt;
 
-      // Unlimited open-world horizontal flight (no invisible walls) + high altitude ceiling clearing the 342m Cordillera
       if (this.boundaryToastCooldown > 0) {
         this.boundaryToastCooldown = Math.max(0, this.boundaryToastCooldown - dt);
       }
 
-      if (this.pos.y > 950) {
-        this.pos.y = 950;
+      if (nextY > 950) {
+        nextY = 950;
         if (this.vel.y > 0) this.vel.y = 0;
       }
 
       const heliRadius = 2.6;
       const heliHeight = 3.6;
-      for (let i = 0; i < this.colliders.length; i++) {
-        const c = this.colliders[i];
-        if (this.pos.y >= c.topY - 0.35) continue;
-        if (this.pos.y + heliHeight <= c.baseY) continue;
+      if (
+        this.colliders.length > 0 &&
+        this.pos.x > this.collidersMinX - heliRadius &&
+        this.pos.x < this.collidersMaxX + heliRadius &&
+        this.pos.z > this.collidersMinZ - heliRadius &&
+        this.pos.z < this.collidersMaxZ + heliRadius
+      ) {
+        for (let i = 0; i < this.colliders.length; i++) {
+          const c = this.colliders[i];
+          if (nextY >= c.topY - 0.35) continue;
+          if (nextY + heliHeight <= c.baseY) continue;
 
-        const minX = c.minX - heliRadius;
-        const maxX = c.maxX + heliRadius;
-        const minZ = c.minZ - heliRadius;
-        const maxZ = c.maxZ + heliRadius;
+          const minX = c.minX - heliRadius;
+          const maxX = c.maxX + heliRadius;
+          const minZ = c.minZ - heliRadius;
+          const maxZ = c.maxZ + heliRadius;
 
-        if (this.pos.x > minX && this.pos.x < maxX && this.pos.z > minZ && this.pos.z < maxZ) {
-          const penLeft = Math.abs(this.pos.x - minX);
-          const penRight = Math.abs(maxX - this.pos.x);
-          const penFront = Math.abs(this.pos.z - minZ);
-          const penBack = Math.abs(maxZ - this.pos.z);
-          const minPen = Math.min(penLeft, penRight, penFront, penBack);
+          if (this.pos.x > minX && this.pos.x < maxX && this.pos.z > minZ && this.pos.z < maxZ) {
+            const penLeft = Math.abs(this.pos.x - minX);
+            const penRight = Math.abs(maxX - this.pos.x);
+            const penFront = Math.abs(this.pos.z - minZ);
+            const penBack = Math.abs(maxZ - this.pos.z);
+            const minPen = Math.min(penLeft, penRight, penFront, penBack);
 
-          const impactSpeed = Math.hypot(this.vel.x, this.vel.z);
+            const impactSpeed = Math.hypot(this.vel.x, this.vel.z);
 
-          if (minPen === penLeft) {
-            this.pos.x = minX;
-            this.vel.x = -Math.abs(this.vel.x) * 0.45 - 2.5;
-          } else if (minPen === penRight) {
-            this.pos.x = maxX;
-            this.vel.x = Math.abs(this.vel.x) * 0.45 + 2.5;
-          } else if (minPen === penFront) {
-            this.pos.z = minZ;
-            this.vel.z = -Math.abs(this.vel.z) * 0.45 - 2.5;
-          } else {
-            this.pos.z = maxZ;
-            this.vel.z = Math.abs(this.vel.z) * 0.45 + 2.5;
-          }
+            if (minPen === penLeft) {
+              this.pos.x = minX;
+              this.vel.x = -Math.abs(this.vel.x) * 0.45 - 2.5;
+            } else if (minPen === penRight) {
+              this.pos.x = maxX;
+              this.vel.x = Math.abs(this.vel.x) * 0.45 + 2.5;
+            } else if (minPen === penFront) {
+              this.pos.z = minZ;
+              this.vel.z = -Math.abs(this.vel.z) * 0.45 - 2.5;
+            } else {
+              this.pos.z = maxZ;
+              this.vel.z = Math.abs(this.vel.z) * 0.45 + 2.5;
+            }
 
-          if (impactSpeed > 5.2 && this.impactCooldown <= 0) {
-            this.registerImpact(impactSpeed * 0.72, 'Colisão Estrutural');
-          } else {
-            this.pos.x = THREE.MathUtils.lerp(this.pos.x, prevX, 0.15);
-            this.pos.z = THREE.MathUtils.lerp(this.pos.z, prevZ, 0.15);
+            if (impactSpeed > 5.2 && this.impactCooldown <= 0) {
+              this.registerImpact(impactSpeed * 0.72, 'Colisão Estrutural');
+            } else {
+              this.pos.x = THREE.MathUtils.lerp(this.pos.x, prevX, 0.15);
+              this.pos.z = THREE.MathUtils.lerp(this.pos.z, prevZ, 0.15);
+            }
           }
         }
       }
 
-      const surface = this.sampleSupportSurface(this.pos.x, this.pos.z, this.pos.y);
+      const surface = this.sampleSupportSurfaceInto(this.pos.x, this.pos.z, nextY, this._surfHeli);
 
-      if (this.pos.y <= surface.height) {
+      if (nextY <= surface.height) {
         const overWaterNow =
           !surface.onRoof && !surface.helipad && isOverWater(this.pos.x, this.pos.z);
-        const descentSpeed = Math.abs(this.vel.y);
+        const descentSpeed = Math.max(0, -this.vel.y);
 
         if (overWaterNow) {
-          this.pos.y = surface.height + 0.65;
-          this.vel.y = Math.max(4.5, descentSpeed * 0.55);
-          this.spawnBurst(this.pos, 12, 8.5, 'spray');
-          if (this.impactCooldown <= 0) {
-            this.registerImpact(Math.max(6, descentSpeed * 1.1), 'Contato com a Água');
+          if (climbHeld && canFly) {
+            nextY = surface.height + 0.04;
+            this.vel.y = Math.max(0, this.vel.y);
+          } else {
+            // Clamp cleanly at water surface with zero rebound bounce
+            nextY = surface.height + 0.12;
+            this.vel.y = 0;
+            if (descentSpeed > 2.0 && this.touchdownFxCooldown <= 0) {
+              this.touchdownFxCooldown = 0.45;
+              _vecCamLookAt.set(this.pos.x, nextY, this.pos.z);
+              this.spawnBurst(_vecCamLookAt, 10, 7.5, 'spray');
+              if (descentSpeed > 3.5 && this.impactCooldown <= 0) {
+                this.registerImpact(Math.max(5, descentSpeed * 1.05), 'Contato com a Água');
+              }
+            }
           }
         } else {
-          this.pos.y = surface.height;
+          nextY = surface.height;
           const horizSpeed = Math.hypot(this.vel.x, this.vel.z);
 
           let hadHardLanding = false;
@@ -3064,7 +3610,8 @@ export class HelicopterEngine {
             this.vel.y = 0;
             this.vel.x *= 0.45;
             this.vel.z *= 0.45;
-          } else {
+          } else if (this.touchdownFxCooldown <= 0 && descentSpeed > 1.25) {
+            this.touchdownFxCooldown = 0.4;
             this.audio.playTouchdown(descentSpeed < 6.8);
             const snowTouch = this.isSnowGroundAt(this.pos.x, this.pos.z, surface);
             if (snowTouch) {
@@ -3072,11 +3619,12 @@ export class HelicopterEngine {
                 this.spawnSnowDownwashPuff(this.pos.x, surface.height, this.pos.z, 1.0, true);
               }
             } else {
-              this.spawnBurst(this.pos, 7, 4.8, 'dust');
+              _vecCamLookAt.set(this.pos.x, nextY, this.pos.z);
+              this.spawnBurst(_vecCamLookAt, 7, 4.8, 'dust');
             }
           }
 
-          if (effectiveClimb <= 0 && horizSpeed < 17) {
+          if ((!climbHeld || !canFly) && horizSpeed < 17) {
             this.isLanded = true;
             this.vel.set(0, 0, 0);
             this.landedPad = surface.helipad;
@@ -3097,11 +3645,17 @@ export class HelicopterEngine {
             if (surface.helipad) {
               this.handleHelipadTouchdown(surface.helipad);
             }
+          } else if (!climbHeld) {
+            // Ground/runway skim or Ctrl descent: lock cleanly to surface without upward bounce
+            this.vel.y = 0;
           } else {
             this.vel.y = Math.max(0, this.vel.y);
           }
         }
       }
+
+      // Single vertical position write per frame
+      this.pos.y = nextY;
 
       // Accumulate career flight time & horizontal distance while airborne
       if (!this.isLanded) {
@@ -3119,22 +3673,26 @@ export class HelicopterEngine {
         }
       }
 
-      // Extended fuel autonomy + realistic +30% fuel consumption while holding Shift Max Power
-      const maxPowerFuelMult = 1 + this.maxPowerBlend * 0.3;
-      const fuelBurn =
-        (0.048 + Math.max(0, effectiveClimb) * 0.028 + Math.abs(effectivePitch) * 0.018) *
-        phys.fuelBurnMult *
-        fuelUpgradeMult *
-        (carryingHeavy ? 1.15 : 1.0) *
-        maxPowerFuelMult *
-        dt;
-      this.fuel = Math.max(0, this.fuel - fuelBurn);
+      // Extended fuel autonomy + realistic +30% fuel consumption while holding Shift Max Power (0 burn when engine OFF)
+      if (this.engineStatus === 'RUNNING' || this.engineStatus === 'STARTING') {
+        const maxPowerFuelMult = 1 + this.maxPowerBlend * 0.3;
+        const fuelBurn =
+          (0.048 + Math.max(0, effectiveClimb) * 0.028 + Math.abs(effectivePitch) * 0.018) *
+          phys.fuelBurnMult *
+          fuelUpgradeMult *
+          (carryingHeavy ? 1.15 : 1.0) *
+          maxPowerFuelMult *
+          dt;
+        this.fuel = Math.max(0, this.fuel - fuelBurn);
+      }
+    } else {
+      this.sampleSupportSurfaceInto(this.pos.x, this.pos.z, this.pos.y, this._surfHeli);
     }
 
     this.stepBambiBucket(dt);
 
     // Phase 5 + Phase 3 Alpine Realism: Surface-aware rotor downwash (ocean/lake/forest rivers spray + ripples / swirling snow / dust)
-    const surfNow = this.sampleSupportSurface(this.pos.x, this.pos.z, this.pos.y);
+    const surfNow = this._surfHeli;
     const agl = Math.max(0, this.pos.y - surfNow.height);
     const waterLevelNow = getWaterLevelAt(this.pos.x, this.pos.z);
     const waterBelowNow = !surfNow.onRoof && !surfNow.helipad && waterLevelNow !== null;
@@ -3183,12 +3741,15 @@ export class HelicopterEngine {
       }
     }
 
-    const load = Math.min(
-      1,
-      Math.max(0, effectiveClimb) * 0.65 +
-        Math.abs(effectivePitch) * 0.35 +
-        this.maxPowerBlend * 0.28
-    );
+    const load =
+      this.engineStatus === 'OFF'
+        ? 0
+        : Math.min(
+            1,
+            Math.max(0, effectiveClimb) * 0.65 +
+              Math.abs(effectivePitch) * 0.35 +
+              this.maxPowerBlend * 0.28
+          );
     this.audio.updateFlightSound(this.rotorRpm, load, true, this.maxPowerBlend);
   }
 
@@ -3315,7 +3876,7 @@ export class HelicopterEngine {
       0.58
     );
 
-    const surf = this.sampleSupportSurface(this.pos.x, this.pos.z, this.pos.y);
+    const surf = this._surfHeli;
     const clearance = Math.max(0.5, this.pos.y + 0.8 - surf.height);
     const maxScaleForClearance = THREE.MathUtils.clamp(
       clearance / (BAMBI_CABLE_LENGTH + 1.1),
@@ -3502,8 +4063,8 @@ export class HelicopterEngine {
     this.heli.root.rotation.order = 'YXZ';
     this.heli.root.rotation.set(this.pitch, this.yaw, this.roll);
 
-    const mainOmega = 4.5 + this.rotorRpm * 24;
-    const tailOmega = 10 + this.rotorRpm * 46;
+    const mainOmega = this.rotorRpm <= 0.002 ? 0 : this.rotorRpm * 28.5;
+    const tailOmega = this.rotorRpm <= 0.002 ? 0 : this.rotorRpm * 56.0;
     this.heli.mainRotorGroup.rotation.y += mainOmega * dt;
     this.heli.tailRotorGroup.rotation.x += tailOmega * dt;
 
@@ -3512,38 +4073,26 @@ export class HelicopterEngine {
     const tailBlurMat = this.heli.tailRotorBlur.material as THREE.MeshBasicMaterial;
     tailBlurMat.opacity = THREE.MathUtils.clamp((this.rotorRpm - 0.42) * 1.08, 0, 0.56);
 
-    // Crisp white blinking tail strobe & prominent red/green nav lights vivid at Dusk, Night & Daytime Storm
+    // Realistic 3-group aviation lights: steady navs, ~1 Hz pulsing red beacon, double-flash white strobes
     const weatherNavBoost = Math.max(this.stormFactor, this.blizzardFactor * 0.75);
     const twilightBoost = Math.max(nightFactor, duskFactor * 0.88, weatherNavBoost * 0.95);
-    const strobeFlash = Math.sin(this.elapsedSec * 7.8) > 0.72;
-    this.heli.beaconMat.emissiveIntensity = strobeFlash ? 3.8 + twilightBoost * 3.0 : 0.25;
-    this.heli.beaconGlow.visible = strobeFlash;
-    if (strobeFlash) {
-      const bScale = 1.8 + twilightBoost * 2.2;
-      this.heli.beaconGlow.scale.set(bScale, bScale, 1);
-      (this.heli.beaconGlow.material as THREE.SpriteMaterial).opacity = 0.48 + twilightBoost * 0.48;
-    }
-
-    const navIntensity = 1.6 + Math.max(duskFactor * 2.2 + nightFactor * 2.8, weatherNavBoost * 3.2);
-    this.heli.navRedMat.emissiveIntensity = navIntensity;
-    this.heli.navGreenMat.emissiveIntensity = navIntensity;
-
-    const navGlowOpacity = THREE.MathUtils.clamp(
-      0.18 + Math.max(duskFactor * 0.58 + nightFactor * 0.72, weatherNavBoost * 0.76),
-      0.16,
-      0.96
+    animateAviationLights(
+      this.heli,
+      this.elapsedSec,
+      0.0,
+      twilightBoost,
+      this.phase !== 'damaged',
+      1.0
     );
-    const navGlowScale = 1.35 + twilightBoost * 1.5;
-    (this.heli.navRedGlow.material as THREE.SpriteMaterial).opacity = navGlowOpacity;
-    (this.heli.navGreenGlow.material as THREE.SpriteMaterial).opacity = navGlowOpacity;
-    this.heli.navRedGlow.scale.set(navGlowScale, navGlowScale, 1);
-    this.heli.navGreenGlow.scale.set(navGlowScale, navGlowScale, 1);
 
     // Keep helicopter world matrix synced for gimbal searchlight & attachments
     this.heli.root.updateMatrixWorld(true);
 
     // Ground/rooftop landing shadow & guide ring
-    const surf = this.sampleSupportSurface(this.pos.x, this.pos.z, this.pos.y);
+    const surf =
+      this.phase === 'playing'
+        ? this._surfHeli
+        : this.sampleSupportSurfaceInto(this.pos.x, this.pos.z, this.pos.y, this._surfHeli);
     const agl = Math.max(0, this.pos.y - surf.height);
 
     // Automatic retractable tricycle landing gear (AS365 N3 Dauphin):
@@ -3581,7 +4130,9 @@ export class HelicopterEngine {
   private computeChaseCamGoal(outPos: THREE.Vector3, outLook: THREE.Vector3): void {
     const sinY = Math.sin(this.yaw);
     const cosY = Math.cos(this.yaw);
-    const backDist = 19.6;
+    const speed = Math.hypot(this.vel.x, this.vel.z);
+    const speedNorm = THREE.MathUtils.clamp(speed / 65, 0, 1);
+    const backDist = 19.6 + speedNorm * 6.4;
     const heightOffset = 7.8;
 
     outPos.set(
@@ -3613,6 +4164,15 @@ export class HelicopterEngine {
   }
 
   private isPointInsideBuilding(x: number, y: number, z: number, pad = 1.8): boolean {
+    if (
+      this.colliders.length === 0 ||
+      x < this.collidersMinX - pad ||
+      x > this.collidersMaxX + pad ||
+      z < this.collidersMinZ - pad ||
+      z > this.collidersMaxZ + pad
+    ) {
+      return false;
+    }
     for (let i = 0; i < this.colliders.length; i++) {
       const c = this.colliders[i];
       if (
@@ -3835,7 +4395,9 @@ export class HelicopterEngine {
     this.flybyCutPending = true;
   }
 
-  private updateCamera(dt: number): void {
+  private updateCamera(rawDt: number): void {
+    const dt = Math.min(Math.max(rawDt, 0.001), 0.05);
+
     if (this.phase === 'title') {
       this.titleOrbitAngle += dt * 0.075;
       this.camera.up.copy(_vecUp);
@@ -3873,60 +4435,93 @@ export class HelicopterEngine {
     if (this.cameraMode === 'chase') {
       this.computeChaseCamGoal(_vecCamTargetPos, _vecCamLookAt);
 
-      this.camPosCurrent.x = THREE.MathUtils.damp(this.camPosCurrent.x, _vecCamTargetPos.x, 5.4, dt);
-      this.camPosCurrent.y = THREE.MathUtils.damp(this.camPosCurrent.y, _vecCamTargetPos.y, 5.0, dt);
-      this.camPosCurrent.z = THREE.MathUtils.damp(this.camPosCurrent.z, _vecCamTargetPos.z, 5.4, dt);
+      // Smooth ground/water clearance for the camera goal so uneven terrain never snaps camera Y
+      const rawGoalFloorY = Math.max(
+        OCEAN_LEVEL + 2.4,
+        getSurfaceHeightAt(_vecCamTargetPos.x, _vecCamTargetPos.z) + 2.6,
+        this.pos.y + 4.0
+      );
+      this.camGroundFloorY = THREE.MathUtils.damp(this.camGroundFloorY, rawGoalFloorY, 7.5, dt);
+      _vecCamTargetPos.y = Math.max(_vecCamTargetPos.y, this.camGroundFloorY);
 
-      // Safe minimum chase distance from spinning rotors
-      const minHorizDist = 16.0;
+      const speed = Math.hypot(this.vel.x, this.vel.z);
+      const speedNorm = THREE.MathUtils.clamp(speed / 65, 0, 1);
+      const posLambdaXZ = 7.8 + speedNorm * 2.4;
+      const posLambdaY = 6.8 + THREE.MathUtils.clamp(Math.abs(this.vel.y) / 10, 0, 1) * 2.2;
+
+      this.camPosCurrent.x = THREE.MathUtils.damp(
+        this.camPosCurrent.x,
+        _vecCamTargetPos.x,
+        posLambdaXZ,
+        dt
+      );
+      this.camPosCurrent.y = THREE.MathUtils.damp(
+        this.camPosCurrent.y,
+        _vecCamTargetPos.y,
+        posLambdaY,
+        dt
+      );
+      this.camPosCurrent.z = THREE.MathUtils.damp(
+        this.camPosCurrent.z,
+        _vecCamTargetPos.z,
+        posLambdaXZ,
+        dt
+      );
+
+      // Gentle horizontal rotor clearance guard (never modifies Y so vertical motion stays pure)
+      const minHorizDist = 13.5;
       const dx = this.camPosCurrent.x - this.pos.x;
       const dz = this.camPosCurrent.z - this.pos.z;
       const horizDist = Math.hypot(dx, dz);
       if (horizDist < minHorizDist) {
+        const pushFactor = 1 - Math.exp(-12 * dt);
         if (horizDist > 0.001) {
           const push = minHorizDist / horizDist;
-          this.camPosCurrent.x = this.pos.x + dx * push;
-          this.camPosCurrent.z = this.pos.z + dz * push;
+          this.camPosCurrent.x = THREE.MathUtils.lerp(
+            this.camPosCurrent.x,
+            this.pos.x + dx * push,
+            pushFactor
+          );
+          this.camPosCurrent.z = THREE.MathUtils.lerp(
+            this.camPosCurrent.z,
+            this.pos.z + dz * push,
+            pushFactor
+          );
         } else {
           this.camPosCurrent.x = this.pos.x + Math.sin(this.yaw) * minHorizDist;
           this.camPosCurrent.z = this.pos.z + Math.cos(this.yaw) * minHorizDist;
         }
       }
 
-      _vecCamOffset.subVectors(this.camPosCurrent, this.pos);
-      const dist3d = _vecCamOffset.length();
-      if (dist3d < 17.2 && dist3d > 0.001) {
-        _vecCamOffset.multiplyScalar(17.2 / dist3d);
-        this.camPosCurrent.copy(this.pos).add(_vecCamOffset);
-      }
-      const minSafeY = Math.max(OCEAN_LEVEL + 2.2, this.pos.y + 4.4);
-      if (this.camPosCurrent.y < minSafeY) {
-        this.camPosCurrent.y = minSafeY;
-      }
-
-      this.camLookCurrent.x = THREE.MathUtils.damp(this.camLookCurrent.x, _vecCamLookAt.x, 7.5, dt);
-      this.camLookCurrent.y = THREE.MathUtils.damp(this.camLookCurrent.y, _vecCamLookAt.y, 7.5, dt);
-      this.camLookCurrent.z = THREE.MathUtils.damp(this.camLookCurrent.z, _vecCamLookAt.z, 7.5, dt);
+      const lookLambda = 11.0 + speedNorm * 2.5;
+      this.camLookCurrent.x = THREE.MathUtils.damp(
+        this.camLookCurrent.x,
+        _vecCamLookAt.x,
+        lookLambda,
+        dt
+      );
+      this.camLookCurrent.y = THREE.MathUtils.damp(
+        this.camLookCurrent.y,
+        _vecCamLookAt.y,
+        lookLambda,
+        dt
+      );
+      this.camLookCurrent.z = THREE.MathUtils.damp(
+        this.camLookCurrent.z,
+        _vecCamLookAt.z,
+        lookLambda,
+        dt
+      );
 
       this.camera.up.copy(_vecUp);
       this.camera.position.copy(this.camPosCurrent);
 
-      const speed = Math.hypot(this.vel.x, this.vel.z);
       const speedKnots = speed * 1.94384;
       const normalFovBoost = THREE.MathUtils.clamp((speedKnots / 90) * 3.2, 0, 3.2);
       const cruiseFovBoost = THREE.MathUtils.clamp(((speedKnots - 85) / 80) * 8.2, 0, 8.2);
       const targetFov = 58 + normalFovBoost + cruiseFovBoost;
-      this.camera.fov = THREE.MathUtils.damp(this.camera.fov, targetFov, 3.4, dt);
+      this.camera.fov = THREE.MathUtils.damp(this.camera.fov, targetFov, 3.6, dt);
       this.camera.updateProjectionMatrix();
-
-      // Subtle aerodynamic micro-vibration above 130 KTS for real high-speed sensation
-      if (speedKnots > 130 && !this.isLanded) {
-        const highSpeedRatio = THREE.MathUtils.clamp((speedKnots - 130) / 35, 0, 1);
-        const vibAmp = highSpeedRatio * 0.052;
-        const t = this.elapsedSec;
-        this.camera.position.x += (Math.sin(t * 47.3) * 0.65 + Math.cos(t * 73.1) * 0.35) * vibAmp;
-        this.camera.position.y += (Math.cos(t * 53.7) * 0.65 + Math.sin(t * 81.9) * 0.35) * vibAmp;
-      }
 
       if (this.cameraShake > 0.005) {
         this.camera.position.x += (Math.random() - 0.5) * this.cameraShake * 1.4;
@@ -3957,16 +4552,8 @@ export class HelicopterEngine {
       const normalFovBoost = THREE.MathUtils.clamp((speedKnots / 90) * 2.4, 0, 2.4);
       const cruiseFovBoost = THREE.MathUtils.clamp(((speedKnots - 85) / 80) * 7.0, 0, 7.0);
       const targetFov = 64 + normalFovBoost + cruiseFovBoost;
-      this.camera.fov = THREE.MathUtils.damp(this.camera.fov, targetFov, 4.0, dt);
+      this.camera.fov = THREE.MathUtils.damp(this.camera.fov, targetFov, 4.5, dt);
       this.camera.updateProjectionMatrix();
-
-      if (speedKnots > 130 && !this.isLanded) {
-        const highSpeedRatio = THREE.MathUtils.clamp((speedKnots - 130) / 35, 0, 1);
-        const vibAmp = highSpeedRatio * 0.015;
-        const t = this.elapsedSec;
-        this.camera.position.x += (Math.sin(t * 49.1) * 0.65 + Math.cos(t * 77.3) * 0.35) * vibAmp;
-        this.camera.position.y += (Math.cos(t * 55.9) * 0.65 + Math.sin(t * 83.7) * 0.35) * vibAmp;
-      }
 
       if (this.cameraShake > 0.005) {
         this.camera.position.x += (Math.random() - 0.5) * this.cameraShake * 0.45;
@@ -4002,7 +4589,7 @@ export class HelicopterEngine {
         getSurfaceHeightAt(this.camPosCurrent.x, this.camPosCurrent.z) + 1.1
       );
       if (this.camPosCurrent.y < currentFloorY) {
-        this.camPosCurrent.y = currentFloorY;
+        this.camPosCurrent.y = THREE.MathUtils.damp(this.camPosCurrent.y, currentFloorY, 18, dt);
       }
 
       _vecCamLookAt.set(this.pos.x, pivotY, this.pos.z);
@@ -4101,7 +4688,7 @@ export class HelicopterEngine {
       this.camera.updateProjectionMatrix();
       this.camera.lookAt(this.camLookCurrent);
     } else {
-      const surf = this.sampleSupportSurface(this.pos.x, this.pos.z, this.pos.y);
+      const surf = this._surfHeli;
       const agl = Math.max(0, this.pos.y - surf.height);
       const camLift = THREE.MathUtils.clamp(24 + agl * 0.42, 24, 62);
 
@@ -4128,7 +4715,7 @@ export class HelicopterEngine {
   private updateSearchlightGimbal(dt: number, nightFactor: number): void {
     this.heli.searchlightGimbal.getWorldPosition(_vecBeamOriginWorld);
 
-    const surfBelow = this.sampleSupportSurface(this.pos.x, this.pos.z, this.pos.y);
+    const surfBelow = this._surfHeli;
     const agl = Math.max(0, this.pos.y - surfBelow.height);
 
     if (this.searchlightMode === 'VERTICAL') {
@@ -4147,8 +4734,13 @@ export class HelicopterEngine {
       let bestDist = Infinity;
       let hasHit = false;
 
-      // 1. Check low-poly buildings, rooftops, dam, and airbase structures
-      const buildingHits = this.raycaster.intersectObjects(this.world.raycastTargets, false);
+      // 1. Check visible low-poly buildings, rooftops, dam, and airbase structures
+      _visibleRaycastTargets.length = 0;
+      const allTargets = this.world.raycastTargets;
+      for (let i = 0; i < allTargets.length; i++) {
+        if (allTargets[i].visible) _visibleRaycastTargets.push(allTargets[i]);
+      }
+      const buildingHits = this.raycaster.intersectObjects(_visibleRaycastTargets, false);
       if (buildingHits.length > 0) {
         bestDist = buildingHits[0].distance;
         _vecRayHit.copy(buildingHits[0].point);
@@ -4212,7 +4804,7 @@ export class HelicopterEngine {
       const aheadDist = THREE.MathUtils.clamp(24 + agl * 0.72 - this.pitch * 22, 16, 78);
       const tx = _vecBeamOriginWorld.x - sinY * aheadDist;
       const tz = _vecBeamOriginWorld.z - cosY * aheadDist;
-      const surfAhead = this.sampleSupportSurface(tx, tz, this.pos.y + 40).height;
+      const surfAhead = this.sampleSupportSurfaceInto(tx, tz, this.pos.y + 40, this._surfGimbAhead).height;
       const ty = Math.min(_vecBeamOriginWorld.y - 2.4, surfAhead);
       _vecGimbalDesiredRel.set(
         tx - _vecBeamOriginWorld.x,
@@ -4287,11 +4879,16 @@ export class HelicopterEngine {
     let bestHitDist = maxBeamDist;
     let foundHit = false;
 
-    // 2A. Raycast against buildings, rooftops, helipads, oil rigs, dam & static landmarks
+    // 2A. Raycast against visible buildings, rooftops, helipads, oil rigs, dam & static landmarks
     this.beamRaycaster.near = 1.5;
     this.beamRaycaster.far = maxBeamDist;
     this.beamRaycaster.set(_vecBeamLensWorld, _vecBeamDir);
-    const structHits = this.beamRaycaster.intersectObjects(this.world.raycastTargets, false);
+    _visibleRaycastTargets.length = 0;
+    const allBeamTargets = this.world.raycastTargets;
+    for (let i = 0; i < allBeamTargets.length; i++) {
+      if (allBeamTargets[i].visible) _visibleRaycastTargets.push(allBeamTargets[i]);
+    }
+    const structHits = this.beamRaycaster.intersectObjects(_visibleRaycastTargets, false);
     if (structHits.length > 0 && structHits[0].distance < bestHitDist) {
       bestHitDist = structHits[0].distance;
       _vecHitPoint.copy(structHits[0].point);
@@ -4410,7 +5007,7 @@ export class HelicopterEngine {
   }
 
   private emitTelemetry(): void {
-    const surf = this.sampleSupportSurface(this.pos.x, this.pos.z, this.pos.y);
+    const surf = this._surfHeli;
     const aglMeters = Math.max(0, this.pos.y - surf.height);
     const horizSpeedMs = Math.hypot(this.vel.x, this.vel.z);
 
@@ -4455,6 +5052,7 @@ export class HelicopterEngine {
       fuelPercent: Math.round(this.fuel),
       hullPercent: Math.round(this.hull),
       rotorRpmPercent: Math.round(Math.min(100, this.rotorRpm * 100)),
+      engineStatus: this.engineStatus,
       isLanded: this.isLanded,
       landedPadId: this.landedPad?.id ?? null,
       landedPadName: this.landedPad?.name ?? (surf.helipad ? surf.helipad.name : null),
@@ -4467,6 +5065,7 @@ export class HelicopterEngine {
       weather: this.weather,
       searchlightOn: this.searchlightOn,
       searchlightMode: this.searchlightMode,
+      wingmenSpotlightOn: this.wingmenSpotlightOn,
       radioStation: this.radioStation,
       x: this.pos.x,
       y: this.pos.y,
@@ -4497,14 +5096,23 @@ export class HelicopterEngine {
       activeSlingCargo,
       winchStatus: this.specialMissions.getWinchStatus(),
       aiHelicopters: this.aiHelicopters.getTelemetrySnapshots(),
+      partnerHelicopters: this.partnerHelicopters.getTelemetrySnapshots(),
       careerStats: { ...this.careerStats },
       unlockedAchievements: [...this.unlockedAchievements],
       hasSavedCareer: this.hasSavedCareer,
       masterVolume: this.audio.getMasterVolume(),
       radioVolume: this.audio.getRadioVolume(),
       graphicsQuality: this.graphicsQuality,
+      flightTuning: {
+        player: { ...this.flightTuning.player },
+        partnersSync: this.flightTuning.partnersSync,
+        eli1: { ...this.flightTuning.eli1 },
+        eli2: { ...this.flightTuning.eli2 },
+      },
       fps: this.currentFps,
       drawCalls: this.currentDrawCalls,
+      triangles: this.currentTriangles,
+      frameTimeMs: this.currentFrameTimeMs,
     });
   }
 
@@ -4575,12 +5183,8 @@ export class HelicopterEngine {
       } else if (this.phase === 'playing') {
         this.stepFlightPhysics(dt);
       } else {
-        this.rotorRpm = THREE.MathUtils.damp(
-          this.rotorRpm,
-          this.phase === 'title' ? 0.55 : 0.12,
-          2.5,
-          dt
-        );
+        this.rotorRpm =
+          this.phase === 'title' ? 0 : Math.max(0, this.rotorRpm - dt * 0.35);
         this.audio.updateFlightSound(this.rotorRpm, 0, false);
         this.audio.updateWaterSound('none');
       }
@@ -4652,6 +5256,34 @@ export class HelicopterEngine {
         this.weather,
         this.camera.position,
         this.cameraFrustum
+      );
+      this.partnerHelicopters.update({
+        elapsedSec: this.elapsedSec,
+        dt,
+        nightFactor,
+        duskFactor,
+        weather: this.weather,
+        wingmenSpotlightOn: this.wingmenSpotlightOn,
+        playerPos: this.pos,
+        playerVel: this.vel,
+        playerYaw: this.yaw,
+        playerIsLanded: this.isLanded,
+        phase: this.phase,
+        cameraPos: this.camera.position,
+        cameraFrustum: this.cameraFrustum,
+        onPlayerImpact: this.onPartnerPlayerImpactBound,
+        onPartnerImpact: this.onPartnerStructureImpactBound,
+      });
+
+      const camMat = this.camera.matrixWorld.elements;
+      this.audio.updatePartnerFlightSounds(
+        this.partnerHelicopters.getAudioSnapshots(),
+        this.camera.position.x,
+        this.camera.position.y,
+        this.camera.position.z,
+        camMat[0],
+        camMat[2],
+        this.phase === 'playing'
       );
 
       // Sync translucent AdditiveBlending Sun Glow / rays sprite along uSunDirection (blooms naturally when facing the sun)
@@ -4756,7 +5388,7 @@ export class HelicopterEngine {
         heliVel: this.vel,
         heliAccel: _vecHeliAccel,
         isLanded: this.isLanded,
-        sampleSurfaceY: (x, z, refY) => this.sampleSupportSurface(x, z, refY).height,
+        sampleSurfaceY: this.sampleSurfaceYBound,
       });
 
       if (slingEvents.delivered) {
@@ -4773,7 +5405,7 @@ export class HelicopterEngine {
       }
 
       this.telemetryAccum += dt;
-      if (this.telemetryAccum >= 0.05) {
+      if (this.telemetryAccum >= 0.14) {
         this.telemetryAccum = 0;
         this.emitTelemetry();
       }
@@ -4782,15 +5414,32 @@ export class HelicopterEngine {
     }
 
     this.renderer.render(this.scene, this.camera);
+    const cpuMs = performance.now() - now;
+    const frameDeltaMs = rawDt * 1000;
     this.currentDrawCalls = this.renderer.info.render.calls;
+    this.currentTriangles = this.renderer.info.render.triangles;
     this.fpsFrameCount++;
+    this.frameTimeAccumMs += frameDeltaMs;
+    this.cpuTimeAccumMs += cpuMs;
     if (this.fpsSampleStartMs === 0) {
       this.fpsSampleStartMs = now;
     } else {
       const fpsElapsed = now - this.fpsSampleStartMs;
       if (fpsElapsed >= 350) {
         this.currentFps = Math.round((this.fpsFrameCount * 1000) / Math.max(1, fpsElapsed));
+        this.currentFrameTimeMs =
+          Math.round((this.frameTimeAccumMs / Math.max(1, this.fpsFrameCount)) * 10) / 10;
+        const avgCpuMs = Math.round((this.cpuTimeAccumMs / Math.max(1, this.fpsFrameCount)) * 10) / 10;
+        this.perfLogAccumMs += fpsElapsed;
+        if (this.perfLogAccumMs >= 2000) {
+          this.perfLogAccumMs = 0;
+          console.log(
+            `[PERF] FPS: ${this.currentFps} | Frame: ${this.currentFrameTimeMs}ms | CPU: ${avgCpuMs}ms | Calls: ${this.currentDrawCalls} | Tris: ${this.currentTriangles}`
+          );
+        }
         this.fpsFrameCount = 0;
+        this.frameTimeAccumMs = 0;
+        this.cpuTimeAccumMs = 0;
         this.fpsSampleStartMs = now;
       }
     }
@@ -4824,6 +5473,7 @@ export class HelicopterEngine {
     this.slingLoad.dispose();
     this.livingWorld.dispose();
     this.aiHelicopters.dispose();
+    this.partnerHelicopters.dispose();
     this.stormLightning.dispose();
     this.particleGeo.dispose();
     this.particleMatDust.dispose();

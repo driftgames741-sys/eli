@@ -37,7 +37,7 @@ interface FlamePart {
 export function buildFireSiteCatalog(): FireSiteSpec[] {
   const sites: FireSiteSpec[] = [];
 
-  // 1. Forest Fires (10x Amazonian Forest hills, Samaúmas, Rivers, Reservoir Ridge, Fazenda Vale Verde, Central Park)
+  // 1. Forest Fires (+90% Continental Amazonian Forest hills, Samaúmas, Rivers, Reservoir Ridge, Fazenda Vale Verde, Central Park)
   const forestCoords: Array<{
     id: string;
     title: string;
@@ -50,49 +50,49 @@ export function buildFireSiteCatalog(): FireSiteSpec[] {
       id: 'fire_forest_ridge',
       title: 'Incêndio Florestal',
       locationLabel: 'Floresta Amazônica · Serra Norte',
-      x: 3180,
-      z: -1180,
-      reward: 1280,
+      x: 6780,
+      z: -2420,
+      reward: 1380,
     },
     {
       id: 'fire_forest_valley',
       title: 'Incêndio Florestal',
       locationLabel: 'Vale da Base Florestal',
-      x: 3220,
-      z: 1120,
-      reward: 1220,
+      x: 7240,
+      z: 2480,
+      reward: 1320,
     },
     {
       id: 'fire_forest_dam',
       title: 'Incêndio Florestal',
       locationLabel: 'Encosta da Represa & Rio',
-      x: 2080,
-      z: -340,
-      reward: 1080,
+      x: 3960,
+      z: -780,
+      reward: 1180,
     },
     {
       id: 'fire_forest_east',
       title: 'Incêndio Florestal',
       locationLabel: 'Mata das Samaúmas Gigantes',
-      x: 3920,
-      z: 420,
-      reward: 1360,
+      x: 8740,
+      z: 890,
+      reward: 1460,
     },
     {
       id: 'fire_forest_farm_edge',
       title: 'Incêndio Rural',
       locationLabel: 'Borda da Fazenda Vale Verde',
-      x: 2340,
-      z: 1520,
-      reward: 1120,
+      x: 5060,
+      z: 3240,
+      reward: 1220,
     },
     {
       id: 'fire_forest_park',
       title: 'Incêndio no Parque',
       locationLabel: 'Parque Central',
-      x: -160,
-      z: -80,
-      reward: 820,
+      x: -380,
+      z: -240,
+      reward: 860,
     },
   ];
 
@@ -121,12 +121,12 @@ export function buildFireSiteCatalog(): FireSiteSpec[] {
   );
 
   const sectorTargets: Array<{ targetX: number; targetZ: number; locationLabel: string; reward: number }> = [
-    { targetX: -1680, targetZ: 480, locationLabel: 'Bairro Oeste', reward: 820 },
-    { targetX: -1820, targetZ: -280, locationLabel: 'Distrito do Porto', reward: 840 },
-    { targetX: -420, targetZ: 1080, locationLabel: 'Avenida Sul', reward: 810 },
-    { targetX: 680, targetZ: 960, locationLabel: 'Bairro Residencial Sudeste', reward: 860 },
-    { targetX: 960, targetZ: -480, locationLabel: 'Zona Leste', reward: 880 },
-    { targetX: -640, targetZ: -1040, locationLabel: 'Distrito Norte', reward: 850 },
+    { targetX: -3420, targetZ: 960, locationLabel: 'Bairro Oeste', reward: 860 },
+    { targetX: -3780, targetZ: -580, locationLabel: 'Distrito do Porto', reward: 880 },
+    { targetX: -920, targetZ: 2240, locationLabel: 'Avenida Sul', reward: 850 },
+    { targetX: 1680, targetZ: 1980, locationLabel: 'Bairro Residencial Sudeste', reward: 900 },
+    { targetX: 2080, targetZ: -1040, locationLabel: 'Zona Leste', reward: 920 },
+    { targetX: -1240, targetZ: -2140, locationLabel: 'Distrito Norte', reward: 890 },
   ];
 
   const usedIds = new Set<string>();
