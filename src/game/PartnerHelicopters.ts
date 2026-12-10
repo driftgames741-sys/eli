@@ -1240,7 +1240,8 @@ export class PartnerHelicopters {
       } else if (u.mode === 'FOLLOW' || u.mode === 'RETURN_TO_PLAYER') {
         const organicWave = Math.sin(elapsedSec * 0.42 + u.cruiseAltSeed) * 3.2;
         const rawFollowAlt = Math.max(minSafeAlt, playerPos.y + u.altitudeBias + organicWave);
-        desiredCruiseAlt = THREE.MathUtils.clamp(rawFollowAlt, minSafeAlt, 420);
+        const dynamicMaxFollowAlt = Math.max(1200, playerPos.y + 120);
+        desiredCruiseAlt = THREE.MathUtils.clamp(rawFollowAlt, minSafeAlt, dynamicMaxFollowAlt);
       } else if (u.mode === 'RETURNING_TO_BASE') {
         if (!isLandingFinal) {
           desiredCruiseAlt = Math.max(minSafeAlt, u.homePadY + 56 + u.altitudeBias * 0.45);
@@ -1283,14 +1284,22 @@ export class PartnerHelicopters {
       u.vel.z = THREE.MathUtils.damp(u.vel.z, desiredVz, horizAccelRate, dt);
 
       const altErr = desiredCruiseAlt - u.pos.y;
-      const vyMaxUp = u.mode === 'TAKING_OFF' ? 11.0 : 16.5;
-      const vyMaxDown = isLandingFinal ? -7.2 : -10.5;
+      const clearanceAboveSafe = Math.max(0, u.pos.y - minSafeAlt);
+      const vyMaxUp =
+        u.mode === 'TAKING_OFF'
+          ? 11.0
+          : u.mode === 'FOLLOW' || u.mode === 'RETURN_TO_PLAYER'
+            ? 26.0
+            : 18.0;
+      const vyMaxDown = isLandingFinal
+        ? -7.2
+        : THREE.MathUtils.lerp(-9.5, -14.5, THREE.MathUtils.clamp((clearanceAboveSafe - 15) / 55, 0, 1));
       const desiredVy = THREE.MathUtils.clamp(
-        altErr * (isLandingFinal ? 1.05 : 0.86),
+        altErr * (isLandingFinal ? 1.05 : 0.9),
         vyMaxDown,
         vyMaxUp
       );
-      u.vel.y = THREE.MathUtils.damp(u.vel.y, desiredVy, 2.35 * agilityResp, dt);
+      u.vel.y = THREE.MathUtils.damp(u.vel.y, desiredVy, 2.45 * agilityResp, dt);
 
       // Sub-stepped integration + solid collision resolution (guarantees zero wall/tower tunneling)
       const prevX = u.pos.x;
