@@ -1,17 +1,47 @@
 import * as THREE from 'three';
 import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js';
 import {
+  AIRBASE_CENTER,
   BEACH_PAD_POS,
+  BEACH_PIERS,
+  BUILDING_SPECS,
+  FARM_REGION,
+  FOREST_HILLS,
+  FOREST_REGION,
+  FOREST_RIVERS,
+  getFarmWeight,
+  getForestWeight,
+  getHighwaySample,
   getIslandCoastRadius,
+  getLakeDistanceFactor,
+  getRiverSample,
   getSafeFallbackAvenuePose,
+  getSnowWeight,
+  getTerrainHeight,
   getUrbanAxisHalfWidth,
   isMainAvenueAxis,
   isPointOnValidPavedRoad,
+  LAKE_CENTER_X,
+  LAKE_CENTER_Z,
+  LAKE_RADIUS_X,
+  LAKE_RADIUS_Z,
+  LAKE_WATER_LEVEL,
+  LIGHTHOUSE_POS,
   OCEAN_LEVEL,
   OIL_RIGS,
+  PARK_POND_POS,
+  PARK_RECT,
   PAVED_HIGHWAYS,
   PAVED_URBAN_GRAPH,
   PORT_QUAY_POS,
+  RADAR_PEAK_POS,
+  RESORT_HOTELS,
+  RUNWAY_SPEC,
+  SKI_BASE_POS,
+  SNOW_PEAK_POS,
+  SNOW_PLAINS_PAD_POS,
+  SNOW_REGION,
+  URBAN_BLOCK_LAYOUT,
   URBAN_INTERSECTION_SURFACE_Y,
   URBAN_ROAD_SURFACE_Y,
   URBAN_ROUNDABOUT_SURFACE_Y,
@@ -142,6 +172,81 @@ interface AmbientGull {
   angularSpeed: number;
   flapSpeed: number;
   flapPhase: number;
+  bodyColorHex: number;
+  wingColorHex: number;
+}
+
+interface LivingPerson {
+  kind: 'beach' | 'wader' | 'boardwalk' | 'sidewalk' | 'plaza' | 'park' | 'snow_village' | 'skier';
+  x: number;
+  y: number;
+  z: number;
+  yaw: number;
+  speed: number;
+  phase: number;
+  scale: number;
+  bodyColorHex: number;
+  headColorHex: number;
+  // Patrol / sidewalk loop bounds
+  anchorX: number;
+  anchorZ: number;
+  dirX: number;
+  dirZ: number;
+  walkT: number;
+  walkSpan: number;
+  // Sidewalk rectangle perimeter walking state
+  swMinX: number;
+  swMaxX: number;
+  swMinZ: number;
+  swMaxZ: number;
+  swEdge: number; // 0: +X along minZ, 1: +Z along maxX, 2: -X along maxZ, 3: -Z along minX
+  swDir: 1 | -1;
+  // Terrain ground sampling toggle
+  useTerrainY: boolean;
+}
+
+interface LivingAnimal {
+  species: 'deer' | 'tapir' | 'cow' | 'horse' | 'caribou' | 'wolf' | 'bear' | 'jaguar';
+  meshKind: 'herb' | 'pred';
+  x: number;
+  y: number;
+  z: number;
+  yaw: number;
+  speed: number;
+  phase: number;
+  scale: number;
+  colorHex: number;
+  anchorX: number;
+  anchorZ: number;
+  wanderR: number;
+  turnTimer: number;
+}
+
+interface UnderwaterFish {
+  waterKind: 'ocean' | 'lake' | 'river' | 'pond';
+  centerX: number;
+  centerZ: number;
+  radiusX: number;
+  radiusZ: number;
+  baseY: number;
+  depthOffset: number;
+  angle: number;
+  angularSpeed: number;
+  phase: number;
+  scale: number;
+  colorHex: number;
+  x: number;
+  y: number;
+  z: number;
+  yaw: number;
+  // River linear shuttle
+  segAx: number;
+  segAz: number;
+  segBx: number;
+  segBz: number;
+  riverT: number;
+  riverDir: 1 | -1;
+  riverSpeedT: number;
 }
 
 // Pre-allocated math helpers (zero GC in render loop)
@@ -217,12 +322,12 @@ export class LivingWorldSystem {
   private textures: THREE.Texture[] = [];
 
   // Instanced city + highway traffic (cars + light box trucks)
-  private readonly cityCarCount = 24;
-  private readonly highwayCarCount = 12;
-  private readonly maxRenderedCars = 20;
-  private readonly maxCarCullDist = 175;
-  private readonly nearIndices = new Int32Array(20);
-  private readonly nearDistSqs = new Float32Array(20);
+  private readonly cityCarCount = 96;
+  private readonly highwayCarCount = 40;
+  private readonly maxRenderedCars = 48;
+  private readonly maxCarCullDist = 265;
+  private readonly nearIndices = new Int32Array(48);
+  private readonly nearDistSqs = new Float32Array(48);
   private prevNearCount = 0;
   private roadCheckTick = 0;
   private cars: AmbientCar[] = [];
@@ -249,11 +354,43 @@ export class LivingWorldSystem {
   private shipNavGreenInst!: THREE.InstancedMesh;
   private shipNavWhiteInst!: THREE.InstancedMesh;
 
-  // Daytime coastal seagulls (2 InstancedMeshes total: body+beak & flapping wings)
+  // Daytime coastal seagulls & Amazon tropical birds (2 InstancedMeshes total: body+beak & flapping wings)
   private gulls: AmbientGull[] = [];
   private gullBodyInst!: THREE.InstancedMesh;
   private gullWingInst!: THREE.InstancedMesh;
   private shipsKinematicsSteppedThisFrame = false;
+
+  // Living Population: Animated People (beaches, boardwalk, city sidewalks, plazas, park, snow chalets/skiers)
+  private readonly maxRenderedPeople = 180;
+  private readonly maxPersonCullDist = 240;
+  private readonly personNearIndices = new Int32Array(180);
+  private readonly personNearDistSqs = new Float32Array(180);
+  private prevPersonCount = 0;
+  private people: LivingPerson[] = [];
+  private personBodyInst!: THREE.InstancedMesh;
+  private personHeadInst!: THREE.InstancedMesh;
+
+  // Biome Fauna: Forest deer/tapir/jaguars, farm cattle/horses, snow caribou/wolves/polar bears
+  private readonly maxRenderedAnimals = 120;
+  private readonly maxAnimalCullDist = 265;
+  private readonly animalHerbNearIndices = new Int32Array(120);
+  private readonly animalHerbNearDistSqs = new Float32Array(120);
+  private readonly animalPredNearIndices = new Int32Array(60);
+  private readonly animalPredNearDistSqs = new Float32Array(60);
+  private prevAnimalHerbCount = 0;
+  private prevAnimalPredCount = 0;
+  private animals: LivingAnimal[] = [];
+  private animalHerbInst!: THREE.InstancedMesh;
+  private animalPredInst!: THREE.InstancedMesh;
+
+  // Underwater Fish Schools (ocean reefs/beaches, oil rigs, lake, Amazon rivers, Central Park pond)
+  private readonly maxRenderedFish = 190;
+  private readonly maxFishCullDist = 185;
+  private readonly fishNearIndices = new Int32Array(190);
+  private readonly fishNearDistSqs = new Float32Array(190);
+  private prevFishCount = 0;
+  private fishList: UnderwaterFish[] = [];
+  private fishInst!: THREE.InstancedMesh;
 
   constructor() {
     this.root.name = 'LivingWorldSystem';
@@ -375,8 +512,17 @@ export class LivingWorldSystem {
     // === 2. MARITIME TRAFFIC (INSTANCED / MERGED SHIPS & BOATS) ===
     this.initAmbientShips();
 
-    // === 3. DAYTIME COASTAL SEAGULLS (2 INSTANCED MESHES) ===
+    // === 3. DAYTIME COASTAL SEAGULLS & AMAZON TROPICAL BIRDS (2 INSTANCED MESHES) ===
     this.initCoastalGulls();
+
+    // === 4. ANIMATED LIVING POPULATION (CITY, PARK, BEACHES, BOARDWALK, SNOW CHALETS & SKIERS) ===
+    this.initPeople();
+
+    // === 5. BIOME ANIMALS (FOREST, FARM PASTURES & SNOW PLAINS) ===
+    this.initAnimals();
+
+    // === 6. UNDERWATER FISH SCHOOLS (OCEAN SHALLOWS, LAKE, RIVERS & PARK POND) ===
+    this.initFish();
   }
 
   private trackGeo<T extends THREE.BufferGeometry>(g: T): T {
@@ -1079,20 +1225,78 @@ export class LivingWorldSystem {
   }
 
   private initCoastalGulls(): void {
-    const gullSpecs = [
-      { cx: BEACH_PAD_POS.x + 80, cz: BEACH_PAD_POS.z + 180, r: 145, alt: 40, speed: 0.28, phase: 0.0 },
-      { cx: PORT_QUAY_POS.x - 160, cz: PORT_QUAY_POS.z, r: 135, alt: 48, speed: -0.26, phase: 2.1 },
-      { cx: 16250, cz: 3040, r: 220, alt: 56, speed: 0.25, phase: 4.3 },
-      { cx: BEACH_PAD_POS.x - 120, cz: BEACH_PAD_POS.z + 240, r: 120, alt: 34, speed: -0.3, phase: 1.2 },
+    const gullSpecs: Array<{
+      cx: number;
+      cz: number;
+      r: number;
+      alt: number;
+      speed: number;
+      phase: number;
+      bodyColor: number;
+      wingColor: number;
+    }> = [
+      { cx: BEACH_PAD_POS.x + 80, cz: BEACH_PAD_POS.z + 180, r: 145, alt: 40, speed: 0.28, phase: 0.0, bodyColor: 0xf8fafc, wingColor: 0xe2e8f0 },
+      { cx: PORT_QUAY_POS.x - 160, cz: PORT_QUAY_POS.z, r: 135, alt: 48, speed: -0.26, phase: 2.1, bodyColor: 0xf8fafc, wingColor: 0xe2e8f0 },
+      { cx: 16250, cz: 3040, r: 220, alt: 56, speed: 0.25, phase: 4.3, bodyColor: 0xf8fafc, wingColor: 0xe2e8f0 },
+      { cx: BEACH_PAD_POS.x - 120, cz: BEACH_PAD_POS.z + 240, r: 120, alt: 34, speed: -0.3, phase: 1.2, bodyColor: 0xf8fafc, wingColor: 0xe2e8f0 },
     ];
 
-    // Merged body + orange beak (1 draw call for all gulls)
+    // Extra Coastal Seagulls along Costa do Sol & Harbor
+    for (let i = 0; i < 10; i++) {
+      const ang = 0.58 + (i / 9) * 0.88;
+      const r = getIslandCoastRadius(ang) + 25;
+      gullSpecs.push({
+        cx: Math.cos(ang) * r,
+        cz: Math.sin(ang) * r,
+        r: 95 + (i % 3) * 35,
+        alt: 26 + (i % 4) * 8,
+        speed: i % 2 === 0 ? 0.26 : -0.24,
+        phase: i * 0.9,
+        bodyColor: 0xf8fafc,
+        wingColor: 0xe2e8f0,
+      });
+    }
+
+    // Amazonian Macaws & Tropical Birds over rivers, Reservoir Lake & hills (0 extra draw calls!)
+    const macawBodyColors = [0xdc2626, 0x0284c7, 0x16a34a, 0xeab308, 0xf97316];
+    const macawWingColors = [0x2563eb, 0xfacc15, 0x15803d, 0x0ea5e9, 0xef4444];
+    for (let i = 0; i < 18; i++) {
+      if (i < 5) {
+        const a = (i / 5) * Math.PI * 2;
+        gullSpecs.push({
+          cx: LAKE_CENTER_X + Math.cos(a) * 320,
+          cz: LAKE_CENTER_Z + Math.sin(a) * 240,
+          r: 130 + i * 18,
+          alt: LAKE_WATER_LEVEL + 24 + (i % 3) * 7,
+          speed: i % 2 === 0 ? 0.30 : -0.28,
+          phase: i * 1.1,
+          bodyColor: macawBodyColors[i % macawBodyColors.length],
+          wingColor: macawWingColors[i % macawWingColors.length],
+        });
+      } else {
+        const rev = FOREST_RIVERS[i % FOREST_RIVERS.length];
+        const pt = rev.points[Math.min(rev.points.length - 2, ((i * 7) % (rev.points.length - 1)))];
+        const groundY = Math.max(pt.waterY, getTerrainHeight(pt.x, pt.z));
+        gullSpecs.push({
+          cx: pt.x + ((i % 3) - 1) * 90,
+          cz: pt.z + ((i % 2) - 0.5) * 90,
+          r: 110 + (i % 4) * 26,
+          alt: groundY + 26 + (i % 4) * 7,
+          speed: i % 2 === 0 ? 0.32 : -0.29,
+          phase: i * 0.75,
+          bodyColor: macawBodyColors[i % macawBodyColors.length],
+          wingColor: macawWingColors[i % macawWingColors.length],
+        });
+      }
+    }
+
+    // Merged body + orange beak (1 draw call for all birds)
     const bodyRaw = new THREE.ConeGeometry(0.24, 1.35, 6);
     bodyRaw.rotateX(Math.PI / 2);
     const beakRaw = new THREE.ConeGeometry(0.08, 0.32, 5);
     beakRaw.rotateX(Math.PI / 2);
     const gullParts = [
-      prepColoredPart(bodyRaw, 0xf8fafc, 0, 0, 0),
+      prepColoredPart(bodyRaw, 0xffffff, 0, 0, 0),
       prepColoredPart(beakRaw, 0xf59e0b, 0, 0, 0.78),
     ];
     const mergedBodyGeo = this.trackGeo(mergeGeometries(gullParts, false)!);
@@ -1108,10 +1312,10 @@ export class LivingWorldSystem {
     this.gullBodyInst.visible = false;
     this.root.add(this.gullBodyInst);
 
-    // Flapping wing InstancedMesh (2 instances per visible gull = 1 draw call total)
+    // Flapping wing InstancedMesh (2 instances per visible bird = 1 draw call total)
     const wingGeo = this.trackGeo(new THREE.BoxGeometry(1.45, 0.06, 0.42));
     wingGeo.translate(0.72, 0, 0);
-    const wingMat = this.trackMat(new THREE.MeshLambertMaterial({ color: 0xe2e8f0 }));
+    const wingMat = this.trackMat(new THREE.MeshLambertMaterial({ color: 0xffffff }));
     this.gullWingInst = new THREE.InstancedMesh(wingGeo, wingMat, gullSpecs.length * 2);
     this.gullWingInst.castShadow = false;
     this.gullWingInst.receiveShadow = false;
@@ -1129,9 +1333,927 @@ export class LivingWorldSystem {
         altitude: sp.alt,
         angle: sp.phase,
         angularSpeed: sp.speed,
-        flapSpeed: 5.4 + i * 0.65,
+        flapSpeed: 5.4 + (i % 5) * 0.65,
         flapPhase: i * 1.9,
+        bodyColorHex: sp.bodyColor,
+        wingColorHex: sp.wingColor,
       });
+    }
+  }
+
+  private initPeople(): void {
+    // Composite standing/walking humanoid mesh (feet grounded strictly at local y = 0)
+    const torsoRaw = new THREE.BoxGeometry(0.46, 0.62, 0.26);
+    const legLRaw = new THREE.BoxGeometry(0.17, 0.68, 0.19);
+    const legRRaw = new THREE.BoxGeometry(0.17, 0.68, 0.19);
+    const armLRaw = new THREE.BoxGeometry(0.14, 0.54, 0.16);
+    const armRRaw = new THREE.BoxGeometry(0.14, 0.54, 0.16);
+    const pBodyParts = [
+      prepColoredPart(torsoRaw, 0xffffff, 0, 0.99, 0),
+      prepColoredPart(legLRaw, 0x94a3b8, -0.11, 0.34, 0),
+      prepColoredPart(legRRaw, 0x94a3b8, 0.11, 0.34, 0),
+      prepColoredPart(armLRaw, 0xe2e8f0, -0.31, 0.96, 0),
+      prepColoredPart(armRRaw, 0xe2e8f0, 0.31, 0.96, 0),
+    ];
+    const pBodyGeo = this.trackGeo(mergeGeometries(pBodyParts, false)!);
+    for (const p of pBodyParts) p.dispose();
+    const pMat = this.trackMat(new THREE.MeshLambertMaterial({ color: 0xffffff, vertexColors: true }));
+    this.personBodyInst = new THREE.InstancedMesh(pBodyGeo, pMat, this.maxRenderedPeople);
+
+    const headRaw = new THREE.SphereGeometry(0.18, 6, 5);
+    const hairRaw = new THREE.SphereGeometry(0.19, 6, 4);
+    const pHeadParts = [
+      prepColoredPart(headRaw, 0xffffff, 0, 1.48, 0),
+      prepColoredPart(hairRaw, 0x334155, 0, 1.54, -0.02, 0, 0, 0, 1.0, 0.68, 1.0),
+    ];
+    const pHeadGeo = this.trackGeo(mergeGeometries(pHeadParts, false)!);
+    for (const p of pHeadParts) p.dispose();
+    const pHeadMat = this.trackMat(new THREE.MeshLambertMaterial({ color: 0xffffff, vertexColors: true }));
+    this.personHeadInst = new THREE.InstancedMesh(pHeadGeo, pHeadMat, this.maxRenderedPeople);
+
+    for (const inst of [this.personBodyInst, this.personHeadInst]) {
+      inst.castShadow = false;
+      inst.receiveShadow = false;
+      inst.frustumCulled = false;
+      inst.count = 0;
+      inst.visible = false;
+      for (let s = 0; s < this.maxRenderedPeople; s++) inst.setMatrixAt(s, _zeroScaleMat);
+      inst.instanceMatrix.needsUpdate = true;
+    }
+    this.root.add(this.personBodyInst, this.personHeadInst);
+
+    let seed = 7919;
+    const rand = () => {
+      seed = (seed * 16807) % 2147483647;
+      return (seed - 1) / 2147483646;
+    };
+
+    const beachOutfitColors = [0xef4444, 0x0ea5e9, 0xfacc15, 0x10b981, 0xf97316, 0xec4899, 0xf8fafc, 0x8b5cf6];
+    const cityOutfitColors = [0x1e293b, 0x334155, 0x2563eb, 0xdc2626, 0x0f766e, 0xd97706, 0xf1f5f9, 0x4f46e5];
+    const winterParkaColors = [0xdc2626, 0x0284c7, 0xf97316, 0x0f172a, 0xeab308, 0x059669, 0xf8fafc];
+    const skinTones = [0xf1c29b, 0xe0ac82, 0xc6865c, 0x8d5534, 0xf6d3b3];
+
+    const isClearBeachActorSpot = (bx: number, bz: number): boolean => {
+      if (Math.hypot(bx - BEACH_PAD_POS.x, bz - BEACH_PAD_POS.z) < 32) return false;
+      if (Math.hypot(bx - LIGHTHOUSE_POS.x, bz - LIGHTHOUSE_POS.z) < 26) return false;
+      if (getHighwaySample(bx, bz).dist < 17) return false;
+      if (getRiverSample(bx, bz).dist < 42) return false;
+      for (const bp of BEACH_PIERS) {
+        if (Math.hypot(bx - bp.x1, bz - bp.z1) < 22) return false;
+      }
+      for (const res of RESORT_HOTELS) {
+        if (Math.hypot(bx - res.x, bz - res.z) < 42) return false;
+      }
+      return true;
+    };
+
+    // A. Costa do Sol Sand Walkers (~175)
+    for (let i = 0; i < 290 && this.people.length < 175; i++) {
+      const ang = 0.58 + rand() * (1.46 - 0.58);
+      const coastR = getIslandCoastRadius(ang);
+      const rr = coastR - (14 + rand() * 108);
+      const px = Math.cos(ang) * rr;
+      const pz = Math.sin(ang) * rr;
+      if (!isClearBeachActorSpot(px, pz)) continue;
+      const py = getTerrainHeight(px, pz);
+      if (py < 0.55 || py > 7.2) continue;
+      const moveAng = ang + Math.PI * 0.5 + (rand() - 0.5) * 0.5;
+      this.people.push({
+        kind: 'beach',
+        x: px,
+        y: py,
+        z: pz,
+        yaw: moveAng,
+        speed: 1.05 + rand() * 0.75,
+        phase: rand() * Math.PI * 2,
+        scale: 0.92 + rand() * 0.16,
+        bodyColorHex: beachOutfitColors[i % beachOutfitColors.length],
+        headColorHex: skinTones[i % skinTones.length],
+        anchorX: px,
+        anchorZ: pz,
+        dirX: Math.sin(moveAng),
+        dirZ: Math.cos(moveAng),
+        walkT: (rand() - 0.5) * 2,
+        walkSpan: 8 + rand() * 14,
+        swMinX: 0,
+        swMaxX: 0,
+        swMinZ: 0,
+        swMaxZ: 0,
+        swEdge: 0,
+        swDir: 1,
+        useTerrainY: true,
+      });
+    }
+
+    // B. Costa do Sol Shallow Shoreline Waders (~120, strictly ankle-to-waist depth outside deep ocean)
+    let waderCount = 0;
+    for (let i = 0; i < 260 && waderCount < 120; i++) {
+      const ang = 0.58 + rand() * (1.46 - 0.58);
+      const coastR = getIslandCoastRadius(ang);
+      const rr = coastR - (1 + rand() * 14);
+      const px = Math.cos(ang) * rr;
+      const pz = Math.sin(ang) * rr;
+      if (!isClearBeachActorSpot(px, pz)) continue;
+      const py = getTerrainHeight(px, pz);
+      if (py < -0.72 || py > 0.48) continue;
+      const yaw = ang + (rand() - 0.5) * 0.8;
+      this.people.push({
+        kind: 'wader',
+        x: px,
+        y: Math.max(py, OCEAN_LEVEL - 0.55),
+        z: pz,
+        yaw,
+        speed: 0.55 + rand() * 0.45,
+        phase: rand() * Math.PI * 2,
+        scale: 0.94 + rand() * 0.14,
+        bodyColorHex: beachOutfitColors[(i + 3) % beachOutfitColors.length],
+        headColorHex: skinTones[(i + 1) % skinTones.length],
+        anchorX: px,
+        anchorZ: pz,
+        dirX: -Math.sin(ang),
+        dirZ: Math.cos(ang),
+        walkT: rand() * Math.PI * 2,
+        walkSpan: 3.5 + rand() * 4.5,
+        swMinX: 0,
+        swMaxX: 0,
+        swMinZ: 0,
+        swMaxZ: 0,
+        swEdge: 0,
+        swDir: 1,
+        useTerrainY: false,
+      });
+      waderCount++;
+    }
+
+    // C. Costa do Sol Boardwalk Strollers & Joggers (~140)
+    let bwCount = 0;
+    for (let i = 0; i < 180 && bwCount < 140; i++) {
+      const ang = i < 150 ? 0.76 + (i / 149) * (1.43 - 0.76) : 0.575 + ((i - 150) / 29) * (0.65 - 0.575);
+      const r = getIslandCoastRadius(ang) - 134 + (rand() - 0.5) * 3.2;
+      const px = Math.cos(ang) * r;
+      const pz = Math.sin(ang) * r;
+      if (getRiverSample(px, pz).dist < 42 || getHighwaySample(px, pz).dist < 14) continue;
+      const py = getTerrainHeight(px, pz);
+      if (py < 1.1 || py > 9.6) continue;
+      const tanX = -Math.sin(ang);
+      const tanZ = Math.cos(ang);
+      const dirSign = i % 2 === 0 ? 1 : -1;
+      this.people.push({
+        kind: 'boardwalk',
+        x: px,
+        y: py + 0.22,
+        z: pz,
+        yaw: Math.atan2(tanX * dirSign, tanZ * dirSign),
+        speed: i % 5 === 0 ? 2.4 + rand() * 0.8 : 1.2 + rand() * 0.55,
+        phase: rand() * Math.PI * 2,
+        scale: 0.94 + rand() * 0.14,
+        bodyColorHex: beachOutfitColors[(i + 2) % beachOutfitColors.length],
+        headColorHex: skinTones[(i + 2) % skinTones.length],
+        anchorX: px,
+        anchorZ: pz,
+        dirX: tanX * dirSign,
+        dirZ: tanZ * dirSign,
+        walkT: (rand() - 0.5) * 2,
+        walkSpan: 12 + rand() * 14,
+        swMinX: 0,
+        swMaxX: 0,
+        swMinZ: 0,
+        swMaxZ: 0,
+        swEdge: 0,
+        swDir: 1,
+        useTerrainY: true,
+      });
+      bwCount++;
+    }
+
+    // D. Urban Sidewalk Pedestrians (~260 walking strictly on raised concrete sidewalks!)
+    const swRects = URBAN_BLOCK_LAYOUT.sidewalkRects;
+    const swInset = 1.65;
+    const sidewalkY = URBAN_ROAD_SURFACE_Y + 0.25;
+    let swAdded = 0;
+    for (let i = 0; i < swRects.length && swAdded < 260; i++) {
+      const sr = swRects[i];
+      if (sr.maxX - sr.minX < 34 || sr.maxZ - sr.minZ < 34) continue;
+      // Skip sidewalks clipped closely by roundabouts
+      let nearRb = false;
+      for (const rb of URBAN_ROUNDABOUTS) {
+        if (
+          sr.minX < rb.x + rb.outerRadius + 2 &&
+          sr.maxX > rb.x - rb.outerRadius - 2 &&
+          sr.minZ < rb.z + rb.outerRadius + 2 &&
+          sr.maxZ > rb.z - rb.outerRadius - 2
+        ) {
+          nearRb = true;
+          break;
+        }
+      }
+      if (nearRb) continue;
+
+      const sMinX = sr.minX + swInset;
+      const sMaxX = sr.maxX - swInset;
+      const sMinZ = sr.minZ + swInset;
+      const sMaxZ = sr.maxZ - swInset;
+      const perBlock = swAdded < 180 ? 2 : 1;
+
+      for (let p = 0; p < perBlock && swAdded < 260; p++) {
+        const edge = (i + p * 2) % 4;
+        const t = 0.15 + rand() * 0.7;
+        let px = sMinX;
+        let pz = sMinZ;
+        if (edge === 0) {
+          px = THREE.MathUtils.lerp(sMinX, sMaxX, t);
+          pz = sMinZ;
+        } else if (edge === 1) {
+          px = sMaxX;
+          pz = THREE.MathUtils.lerp(sMinZ, sMaxZ, t);
+        } else if (edge === 2) {
+          px = THREE.MathUtils.lerp(sMaxX, sMinX, t);
+          pz = sMaxZ;
+        } else {
+          px = sMinX;
+          pz = THREE.MathUtils.lerp(sMaxZ, sMinZ, t);
+        }
+
+        // Verify outside building footprints
+        let blocked = false;
+        for (let b = 0; b < BUILDING_SPECS.length; b++) {
+          const bs = BUILDING_SPECS[b];
+          if (Math.abs(px - bs.x) < bs.width * 0.5 + 1.2 && Math.abs(pz - bs.z) < bs.depth * 0.5 + 1.2) {
+            blocked = true;
+            break;
+          }
+        }
+        if (blocked) continue;
+
+        const swDir: 1 | -1 = p % 2 === 0 ? 1 : -1;
+        this.people.push({
+          kind: 'sidewalk',
+          x: px,
+          y: sidewalkY,
+          z: pz,
+          yaw: 0,
+          speed: 1.25 + rand() * 0.55,
+          phase: rand() * Math.PI * 2,
+          scale: 0.94 + rand() * 0.14,
+          bodyColorHex: cityOutfitColors[(swAdded + i) % cityOutfitColors.length],
+          headColorHex: skinTones[swAdded % skinTones.length],
+          anchorX: px,
+          anchorZ: pz,
+          dirX: 0,
+          dirZ: 1,
+          walkT: 0,
+          walkSpan: 0,
+          swMinX: sMinX,
+          swMaxX: sMaxX,
+          swMinZ: sMinZ,
+          swMaxZ: sMaxZ,
+          swEdge: edge,
+          swDir,
+          useTerrainY: false,
+        });
+        swAdded++;
+      }
+    }
+
+    // E. Urban Pocket Plazas + Grand Central Park + Airbase Apron Crew (~135)
+    const plazas = URBAN_BLOCK_LAYOUT.urbanPlazas;
+    let plazaAdded = 0;
+    for (let i = 0; i < plazas.length && plazaAdded < 65; i++) {
+      const pl = plazas[i];
+      const ang = rand() * Math.PI * 2;
+      const rx = (rand() - 0.5) * Math.max(6, pl.width - 8);
+      const rz = (rand() - 0.5) * Math.max(6, pl.depth - 8);
+      const px = pl.x + rx;
+      const pz = pl.z + rz;
+      if (pl.hasFountain && Math.hypot(rx, rz) < 4.8) continue;
+      this.people.push({
+        kind: 'plaza',
+        x: px,
+        y: sidewalkY,
+        z: pz,
+        yaw: ang,
+        speed: 0.95 + rand() * 0.5,
+        phase: rand() * Math.PI * 2,
+        scale: 0.94 + rand() * 0.14,
+        bodyColorHex: cityOutfitColors[(i + 3) % cityOutfitColors.length],
+        headColorHex: skinTones[(i + 1) % skinTones.length],
+        anchorX: px,
+        anchorZ: pz,
+        dirX: Math.sin(ang),
+        dirZ: Math.cos(ang),
+        walkT: (rand() - 0.5) * 2,
+        walkSpan: 4.5 + rand() * 4.5,
+        swMinX: 0,
+        swMaxX: 0,
+        swMinZ: 0,
+        swMaxZ: 0,
+        swEdge: 0,
+        swDir: 1,
+        useTerrainY: false,
+      });
+      plazaAdded++;
+    }
+
+    // Grand Central Park strollers (~55) & Airbase Apron crew (~18)
+    let parkAdded = 0;
+    for (let i = 0; i < 120 && parkAdded < 55; i++) {
+      const px = THREE.MathUtils.lerp(PARK_RECT.minX + 18, PARK_RECT.maxX - 18, rand());
+      const pz = THREE.MathUtils.lerp(PARK_RECT.minZ + 18, PARK_RECT.maxZ - 18, rand());
+      const pondNorm = Math.hypot(
+        (px - PARK_POND_POS.x) / (PARK_POND_POS.rx + 9),
+        (pz - PARK_POND_POS.z) / (PARK_POND_POS.rz + 9)
+      );
+      if (pondNorm < 1.0) continue;
+      const ang = rand() * Math.PI * 2;
+      this.people.push({
+        kind: 'park',
+        x: px,
+        y: 3.22,
+        z: pz,
+        yaw: ang,
+        speed: 1.05 + rand() * 0.55,
+        phase: rand() * Math.PI * 2,
+        scale: 0.94 + rand() * 0.14,
+        bodyColorHex: cityOutfitColors[(i + 5) % cityOutfitColors.length],
+        headColorHex: skinTones[(i + 2) % skinTones.length],
+        anchorX: px,
+        anchorZ: pz,
+        dirX: Math.sin(ang),
+        dirZ: Math.cos(ang),
+        walkT: (rand() - 0.5) * 2,
+        walkSpan: 8 + rand() * 12,
+        swMinX: 0,
+        swMaxX: 0,
+        swMinZ: 0,
+        swMaxZ: 0,
+        swEdge: 0,
+        swDir: 1,
+        useTerrainY: false,
+      });
+      parkAdded++;
+    }
+    for (let i = 0; i < 18; i++) {
+      const a = (i / 18) * Math.PI * 2;
+      const r = 28 + (i % 3) * 14;
+      const px = AIRBASE_CENTER.x + Math.cos(a) * r;
+      const pz = AIRBASE_CENTER.z + Math.sin(a) * r;
+      if (Math.abs(px - RUNWAY_SPEC.x) < 35) continue;
+      const py = getTerrainHeight(px, pz);
+      this.people.push({
+        kind: 'park',
+        x: px,
+        y: py,
+        z: pz,
+        yaw: a + Math.PI * 0.5,
+        speed: 1.1 + rand() * 0.4,
+        phase: rand() * Math.PI * 2,
+        scale: 0.96,
+        bodyColorHex: i % 2 === 0 ? 0xf59e0b : 0x1e3a8a,
+        headColorHex: 0xf8fafc,
+        anchorX: px,
+        anchorZ: pz,
+        dirX: -Math.sin(a),
+        dirZ: Math.cos(a),
+        walkT: (rand() - 0.5) * 2,
+        walkSpan: 7 + rand() * 7,
+        swMinX: 0,
+        swMaxX: 0,
+        swMinZ: 0,
+        swMaxZ: 0,
+        swEdge: 0,
+        swDir: 1,
+        useTerrainY: true,
+      });
+    }
+
+    // F. Snow Biome Coherent People (~95): Ski Village Plaza, Outposts, Radar Peak & Gliding Skiers
+    const snowAnchors = [
+      { cx: SKI_BASE_POS.x + 8, cz: SKI_BASE_POS.z + 18, rMin: 14, rMax: 52, count: 28 },
+      { cx: SNOW_PLAINS_PAD_POS.x, cz: SNOW_PLAINS_PAD_POS.z, rMin: 18, rMax: 42, count: 14 },
+      { cx: SNOW_PEAK_POS.x, cz: SNOW_PEAK_POS.z, rMin: 18, rMax: 34, count: 7 },
+      { cx: RADAR_PEAK_POS.x, cz: RADAR_PEAK_POS.z, rMin: 14, rMax: 26, count: 6 },
+    ];
+    for (const sa of snowAnchors) {
+      for (let i = 0; i < sa.count; i++) {
+        const a = rand() * Math.PI * 2;
+        const r = sa.rMin + rand() * (sa.rMax - sa.rMin);
+        const px = sa.cx + Math.cos(a) * r;
+        const pz = sa.cz + Math.sin(a) * r;
+        const py = getTerrainHeight(px, pz);
+        if (py < 18) continue;
+        const walkAng = rand() * Math.PI * 2;
+        this.people.push({
+          kind: 'snow_village',
+          x: px,
+          y: py,
+          z: pz,
+          yaw: walkAng,
+          speed: 0.9 + rand() * 0.45,
+          phase: rand() * Math.PI * 2,
+          scale: 0.96 + rand() * 0.12,
+          bodyColorHex: winterParkaColors[i % winterParkaColors.length],
+          headColorHex: skinTones[i % skinTones.length],
+          anchorX: px,
+          anchorZ: pz,
+          dirX: Math.sin(walkAng),
+          dirZ: Math.cos(walkAng),
+          walkT: (rand() - 0.5) * 2,
+          walkSpan: 5 + rand() * 8,
+          swMinX: 0,
+          swMaxX: 0,
+          swMinZ: 0,
+          swMaxZ: 0,
+          swEdge: 0,
+          swDir: 1,
+          useTerrainY: true,
+        });
+      }
+    }
+
+    // Active Alpine Slalom Skiers gliding from SNOW_PEAK_POS down to SKI_BASE_POS (~40)
+    const runDx = SKI_BASE_POS.x - SNOW_PEAK_POS.x;
+    const runDz = SKI_BASE_POS.z - SNOW_PEAK_POS.z;
+    const runLen = Math.hypot(runDx, runDz) || 1;
+    const runNx = -runDz / runLen;
+    const runNz = runDx / runLen;
+    for (let i = 0; i < 40; i++) {
+      const t = 0.08 + (i / 39) * 0.84;
+      const laneOffset = i % 2 === 0 ? 42 : -44;
+      const sway = Math.sin(t * Math.PI * 9 + i) * 14;
+      const sx = THREE.MathUtils.lerp(SNOW_PEAK_POS.x, SKI_BASE_POS.x, t) + runNx * (laneOffset + sway);
+      const sz = THREE.MathUtils.lerp(SNOW_PEAK_POS.z, SKI_BASE_POS.z, t) + runNz * (laneOffset + sway);
+      const sy = getTerrainHeight(sx, sz);
+      this.people.push({
+        kind: 'skier',
+        x: sx,
+        y: sy,
+        z: sz,
+        yaw: Math.atan2(runDx, runDz),
+        speed: 14 + rand() * 7,
+        phase: i * 1.37,
+        scale: 0.98 + rand() * 0.12,
+        bodyColorHex: winterParkaColors[i % winterParkaColors.length],
+        headColorHex: 0x0f172a, // ski goggles/helmet contrast
+        anchorX: laneOffset,
+        anchorZ: 0,
+        dirX: runNx,
+        dirZ: runNz,
+        walkT: t,
+        walkSpan: runLen,
+        swMinX: 0,
+        swMaxX: 0,
+        swMinZ: 0,
+        swMaxZ: 0,
+        swEdge: 0,
+        swDir: 1,
+        useTerrainY: true,
+      });
+    }
+  }
+
+  private initAnimals(): void {
+    // 1. Herbivore / Cervid Composite Silhouette (Deer, Tapir, Farm Cattle/Horses, Snow Caribou) — grounded at y=0
+    const herbParts = [
+      prepColoredPart(new THREE.BoxGeometry(0.62, 0.56, 1.48), 0xffffff, 0, 0.88, 0), // torso
+      prepColoredPart(new THREE.BoxGeometry(0.32, 0.52, 0.34), 0xf8fafc, 0, 1.24, 0.64, 0.34), // neck
+      prepColoredPart(new THREE.BoxGeometry(0.30, 0.28, 0.46), 0xf1f5f9, 0, 1.48, 0.84), // head
+      prepColoredPart(new THREE.BoxGeometry(0.08, 0.22, 0.08), 0xd4c4b0, -0.14, 1.66, 0.72, 0, 0, 0.2), // ear/antler L
+      prepColoredPart(new THREE.BoxGeometry(0.08, 0.22, 0.08), 0xd4c4b0, 0.14, 1.66, 0.72, 0, 0, -0.2), // ear/antler R
+      prepColoredPart(new THREE.BoxGeometry(0.14, 0.62, 0.14), 0xd1d5db, -0.21, 0.31, 0.52), // FL leg
+      prepColoredPart(new THREE.BoxGeometry(0.14, 0.62, 0.14), 0xd1d5db, 0.21, 0.31, 0.52), // FR leg
+      prepColoredPart(new THREE.BoxGeometry(0.15, 0.62, 0.15), 0xd1d5db, -0.21, 0.31, -0.52), // BL leg
+      prepColoredPart(new THREE.BoxGeometry(0.15, 0.62, 0.15), 0xd1d5db, 0.21, 0.31, -0.52), // BR leg
+      prepColoredPart(new THREE.BoxGeometry(0.12, 0.24, 0.14), 0xe2e8f0, 0, 0.94, -0.78, -0.4), // tail
+    ];
+    const herbGeo = this.trackGeo(mergeGeometries(herbParts, false)!);
+    for (const p of herbParts) p.dispose();
+    const animalMat = this.trackMat(new THREE.MeshLambertMaterial({ color: 0xffffff, vertexColors: true }));
+    this.animalHerbInst = new THREE.InstancedMesh(herbGeo, animalMat, this.maxRenderedAnimals);
+
+    // 2. Predator / Stout Quadruped Silhouette (Arctic Wolf, Polar Bear, Forest Jaguar) — grounded at y=0
+    const predParts = [
+      prepColoredPart(new THREE.BoxGeometry(0.68, 0.58, 1.42), 0xffffff, 0, 0.72, 0), // stout torso
+      prepColoredPart(new THREE.BoxGeometry(0.46, 0.42, 0.48), 0xf8fafc, 0, 0.86, 0.80), // head
+      prepColoredPart(new THREE.BoxGeometry(0.26, 0.22, 0.28), 0xe2e8f0, 0, 0.78, 1.06), // muzzle
+      prepColoredPart(new THREE.BoxGeometry(0.10, 0.14, 0.08), 0xe2e8f0, -0.16, 1.11, 0.74), // ear L
+      prepColoredPart(new THREE.BoxGeometry(0.10, 0.14, 0.08), 0xe2e8f0, 0.16, 1.11, 0.74), // ear R
+      prepColoredPart(new THREE.BoxGeometry(0.18, 0.46, 0.18), 0xe5e7eb, -0.22, 0.23, 0.48), // FL
+      prepColoredPart(new THREE.BoxGeometry(0.18, 0.46, 0.18), 0xe5e7eb, 0.22, 0.23, 0.48), // FR
+      prepColoredPart(new THREE.BoxGeometry(0.18, 0.46, 0.18), 0xe5e7eb, -0.22, 0.23, -0.48), // BL
+      prepColoredPart(new THREE.BoxGeometry(0.18, 0.46, 0.18), 0xe5e7eb, 0.22, 0.23, -0.48), // BR
+      prepColoredPart(new THREE.BoxGeometry(0.14, 0.14, 0.36), 0xe5e7eb, 0, 0.76, -0.82, -0.35), // tail
+    ];
+    const predGeo = this.trackGeo(mergeGeometries(predParts, false)!);
+    for (const p of predParts) p.dispose();
+    this.animalPredInst = new THREE.InstancedMesh(predGeo, animalMat, 60);
+
+    for (const inst of [this.animalHerbInst, this.animalPredInst]) {
+      inst.castShadow = false;
+      inst.receiveShadow = false;
+      inst.frustumCulled = false;
+      inst.count = 0;
+      inst.visible = false;
+      const cap = inst.instanceMatrix.count;
+      for (let s = 0; s < cap; s++) inst.setMatrixAt(s, _zeroScaleMat);
+      inst.instanceMatrix.needsUpdate = true;
+    }
+    this.root.add(this.animalHerbInst, this.animalPredInst);
+
+    let seed = 13579;
+    const rand = () => {
+      seed = (seed * 16807) % 2147483647;
+      return (seed - 1) / 2147483646;
+    };
+
+    const isGentleDryGround = (x: number, z: number, minY: number, maxY: number, maxSlope: number): number | null => {
+      const dist = Math.hypot(x, z);
+      if (dist > getIslandCoastRadius(Math.atan2(z, x)) - 85) return null;
+      if (getLakeDistanceFactor(x, z) < 1.15) return null;
+      const rs = getRiverSample(x, z);
+      if (rs.dist < rs.halfWidth + 10) return null;
+      if (getHighwaySample(x, z).dist < 22) return null;
+      const h0 = getTerrainHeight(x, z);
+      if (h0 < minY || h0 > maxY) return null;
+      const hx = Math.abs(getTerrainHeight(x + 4, z) - getTerrainHeight(x - 4, z));
+      const hz = Math.abs(getTerrainHeight(x, z + 4) - getTerrainHeight(x, z - 4));
+      if (hx > maxSlope || hz > maxSlope) return null;
+      return h0;
+    };
+
+    // A. Amazon Forest & Natural Meadow Fauna (~145 herbivores: deer & tapirs + 18 jaguars)
+    const deerColors = [0xb47b44, 0x9b6432, 0xc98f55, 0x7a4b2a];
+    const tapirColors = [0x5c493e, 0x4a3b33, 0x6b5344];
+    let forestAdded = 0;
+    for (let i = 0; i < 650 && forestAdded < 145; i++) {
+      let ax: number;
+      let az: number;
+      if (i < 220) {
+        const hill = FOREST_HILLS[i % FOREST_HILLS.length];
+        const a = rand() * Math.PI * 2;
+        const r = (0.25 + rand() * 0.85) * hill.r;
+        ax = hill.x + Math.cos(a) * r;
+        az = hill.z + Math.sin(a) * r;
+      } else {
+        const a = rand() * Math.PI * 2;
+        const r = Math.sqrt(rand());
+        ax = FOREST_REGION.x + Math.cos(a) * FOREST_REGION.rx * r * 0.96;
+        az = FOREST_REGION.z + Math.sin(a) * FOREST_REGION.rz * r * 0.96;
+      }
+      if (getForestWeight(ax, az) < 0.25 || getFarmWeight(ax, az) > 0.15) continue;
+      const ay = isGentleDryGround(ax, az, 4.5, 165, 3.3);
+      if (ay === null) continue;
+      const isTapir = i % 3 === 0;
+      const yaw = rand() * Math.PI * 2;
+      this.animals.push({
+        species: isTapir ? 'tapir' : 'deer',
+        meshKind: 'herb',
+        x: ax,
+        y: ay,
+        z: az,
+        yaw,
+        speed: isTapir ? 1.45 + rand() * 0.7 : 2.1 + rand() * 1.1,
+        phase: rand() * Math.PI * 2,
+        scale: isTapir ? 0.88 + rand() * 0.16 : 0.92 + rand() * 0.2,
+        colorHex: isTapir ? tapirColors[forestAdded % tapirColors.length] : deerColors[forestAdded % deerColors.length],
+        anchorX: ax,
+        anchorZ: az,
+        wanderR: 18 + rand() * 24,
+        turnTimer: 2 + rand() * 4,
+      });
+      forestAdded++;
+    }
+    let jagAdded = 0;
+    for (let i = 0; i < 140 && jagAdded < 18; i++) {
+      const a = rand() * Math.PI * 2;
+      const r = Math.sqrt(rand());
+      const ax = FOREST_REGION.x + Math.cos(a) * FOREST_REGION.rx * r * 0.9;
+      const az = FOREST_REGION.z + Math.sin(a) * FOREST_REGION.rz * r * 0.9;
+      if (getForestWeight(ax, az) < 0.35) continue;
+      const ay = isGentleDryGround(ax, az, 6, 150, 3.0);
+      if (ay === null) continue;
+      this.animals.push({
+        species: 'jaguar',
+        meshKind: 'pred',
+        x: ax,
+        y: ay,
+        z: az,
+        yaw: rand() * Math.PI * 2,
+        speed: 2.3 + rand() * 0.9,
+        phase: rand() * Math.PI * 2,
+        scale: 0.92 + rand() * 0.16,
+        colorHex: 0xd99b26,
+        anchorX: ax,
+        anchorZ: az,
+        wanderR: 22 + rand() * 24,
+        turnTimer: 2 + rand() * 4,
+      });
+      jagAdded++;
+    }
+
+    // B. Farm Valley Pastures (~56 cattle & horses grazing peacefully around Fazenda Vale Verde)
+    const farmColors = [0xf8fafc, 0x7c4a27, 0xa86c3a, 0x3b2a22, 0xc9a075];
+    let farmAdded = 0;
+    for (let i = 0; i < 220 && farmAdded < 56; i++) {
+      const ang = rand() * Math.PI * 2;
+      const r = 0.2 + rand() * 0.68;
+      const fx = FARM_REGION.x + Math.cos(ang) * FARM_REGION.rx * r;
+      const fz = FARM_REGION.z + Math.sin(ang) * FARM_REGION.rz * r;
+      // Avoid central barn/pad structures immediately around (FARM_REGION.x, FARM_REGION.z)
+      if (Math.hypot(fx - FARM_REGION.x, fz - FARM_REGION.z) < 85) continue;
+      const fy = isGentleDryGround(fx, fz, 8, 22, 2.2);
+      if (fy === null) continue;
+      const isHorse = i % 4 === 0;
+      this.animals.push({
+        species: isHorse ? 'horse' : 'cow',
+        meshKind: 'herb',
+        x: fx,
+        y: fy,
+        z: fz,
+        yaw: rand() * Math.PI * 2,
+        speed: isHorse ? 1.8 + rand() * 0.9 : 0.75 + rand() * 0.45,
+        phase: rand() * Math.PI * 2,
+        scale: isHorse ? 1.18 + rand() * 0.14 : 1.05 + rand() * 0.16,
+        colorHex: farmColors[farmAdded % farmColors.length],
+        anchorX: fx,
+        anchorZ: fz,
+        wanderR: 16 + rand() * 22,
+        turnTimer: 3 + rand() * 5,
+      });
+      farmAdded++;
+    }
+
+    // C. Snow Biome Fauna (~65 Caribou/Reindeer + 24 Arctic Wolves + 18 Polar Bears on gentle snow plains)
+    const caribouColors = [0xc2b29f, 0xa99987, 0xd4c7b4, 0x8c7d6e];
+    let snowHerbAdded = 0;
+    for (let i = 0; i < 480 && snowHerbAdded < 65; i++) {
+      const sx = SNOW_REGION.x + (rand() - 0.5) * SNOW_REGION.rx * 1.48;
+      const sz = SNOW_REGION.z + 2550 + (rand() - 0.5) * 3200;
+      if (getSnowWeight(sx, sz) < 0.34) continue;
+      if (Math.hypot(sx - SKI_BASE_POS.x, sz - SKI_BASE_POS.z) < 98) continue;
+      if (Math.hypot(sx - SNOW_PLAINS_PAD_POS.x, sz - SNOW_PLAINS_PAD_POS.z) < 62) continue;
+      const sy = isGentleDryGround(sx, sz, 18, 120, 2.8);
+      if (sy === null) continue;
+      this.animals.push({
+        species: 'caribou',
+        meshKind: 'herb',
+        x: sx,
+        y: sy,
+        z: sz,
+        yaw: rand() * Math.PI * 2,
+        speed: 1.65 + rand() * 0.85,
+        phase: rand() * Math.PI * 2,
+        scale: 1.02 + rand() * 0.18,
+        colorHex: caribouColors[snowHerbAdded % caribouColors.length],
+        anchorX: sx,
+        anchorZ: sz,
+        wanderR: 20 + rand() * 26,
+        turnTimer: 2.5 + rand() * 4.5,
+      });
+      snowHerbAdded++;
+    }
+
+    let snowPredAdded = 0;
+    for (let i = 0; i < 320 && snowPredAdded < 42; i++) {
+      const sx = SNOW_REGION.x + (rand() - 0.5) * SNOW_REGION.rx * 1.44;
+      const sz = SNOW_REGION.z + 2450 + (rand() - 0.5) * 3400;
+      if (getSnowWeight(sx, sz) < 0.35) continue;
+      if (Math.hypot(sx - SKI_BASE_POS.x, sz - SKI_BASE_POS.z) < 110) continue;
+      if (Math.hypot(sx - SNOW_PLAINS_PAD_POS.x, sz - SNOW_PLAINS_PAD_POS.z) < 70) continue;
+      const sy = isGentleDryGround(sx, sz, 18, 108, 2.7);
+      if (sy === null) continue;
+      const isBear = snowPredAdded < 18;
+      this.animals.push({
+        species: isBear ? 'bear' : 'wolf',
+        meshKind: 'pred',
+        x: sx,
+        y: sy,
+        z: sz,
+        yaw: rand() * Math.PI * 2,
+        speed: isBear ? 1.35 + rand() * 0.55 : 2.25 + rand() * 0.9,
+        phase: rand() * Math.PI * 2,
+        scale: isBear ? 1.34 + rand() * 0.22 : 0.88 + rand() * 0.14,
+        colorHex: isBear ? 0xf8fafc : i % 2 === 0 ? 0x94a3b8 : 0xcbd5e1,
+        anchorX: sx,
+        anchorZ: sz,
+        wanderR: 20 + rand() * 26,
+        turnTimer: 2 + rand() * 4,
+      });
+      snowPredAdded++;
+    }
+  }
+
+  private initFish(): void {
+    // Streamlined fusiform fish + tail fin + dorsal fin (+Z forward)
+    const fishParts = [
+      prepColoredPart(new THREE.ConeGeometry(0.18, 0.72, 6), 0xffffff, 0, 0, 0.16, Math.PI * 0.5),
+      prepColoredPart(new THREE.ConeGeometry(0.18, 0.42, 6), 0xf1f5f9, 0, 0, -0.34, -Math.PI * 0.5),
+      prepColoredPart(new THREE.BoxGeometry(0.05, 0.34, 0.28), 0xe2e8f0, 0, 0, -0.62, 0, 0, 0),
+      prepColoredPart(new THREE.BoxGeometry(0.04, 0.18, 0.26), 0xe2e8f0, 0, 0.16, -0.05),
+    ];
+    const fishGeo = this.trackGeo(mergeGeometries(fishParts, false)!);
+    for (const p of fishParts) p.dispose();
+    const fishMat = this.trackMat(new THREE.MeshLambertMaterial({ color: 0xffffff, vertexColors: true }));
+    this.fishInst = new THREE.InstancedMesh(fishGeo, fishMat, this.maxRenderedFish);
+    this.fishInst.castShadow = false;
+    this.fishInst.receiveShadow = false;
+    this.fishInst.frustumCulled = false;
+    this.fishInst.count = 0;
+    this.fishInst.visible = false;
+    for (let s = 0; s < this.maxRenderedFish; s++) this.fishInst.setMatrixAt(s, _zeroScaleMat);
+    this.fishInst.instanceMatrix.needsUpdate = true;
+    this.root.add(this.fishInst);
+
+    let seed = 99371;
+    const rand = () => {
+      seed = (seed * 16807) % 2147483647;
+      return (seed - 1) / 2147483646;
+    };
+
+    const reefPalette = [0x38bdf8, 0xfacc15, 0xf97316, 0x2dd4bf, 0xe2e8f0, 0xfb7185];
+    const riverPalette = [0x94a3b8, 0xcbd5e1, 0x34d399, 0x60a5fa, 0xfde047];
+    const koiPalette = [0xf97316, 0xef4444, 0xfacc15, 0xf8fafc, 0xfb923c];
+
+    // 1. Ocean Coastal Reefs, Piers & Oil Rigs (~220 in schools where bed < -1.1m)
+    const addOceanSchool = (cx: number, cz: number, count: number, rx: number, rz: number, depthMin: number, depthMax: number, scaleMin: number, scaleMax: number) => {
+      for (let k = 0; k < count; k++) {
+        const a = rand() * Math.PI * 2;
+        const bed = getTerrainHeight(cx, cz);
+        const depth = Math.min(Math.max(0.45, -(bed + 0.35)), depthMin + rand() * (depthMax - depthMin));
+        this.fishList.push({
+          waterKind: 'ocean',
+          centerX: cx,
+          centerZ: cz,
+          radiusX: rx * (0.45 + rand() * 0.55),
+          radiusZ: rz * (0.45 + rand() * 0.55),
+          baseY: OCEAN_LEVEL,
+          depthOffset: depth,
+          angle: a,
+          angularSpeed: (k % 2 === 0 ? 1 : -1) * (0.38 + rand() * 0.32),
+          phase: rand() * Math.PI * 2,
+          scale: scaleMin + rand() * (scaleMax - scaleMin),
+          colorHex: reefPalette[(this.fishList.length + k) % reefPalette.length],
+          x: cx + Math.cos(a) * rx * 0.5,
+          y: OCEAN_LEVEL - depth,
+          z: cz + Math.sin(a) * rz * 0.5,
+          yaw: 0,
+          segAx: 0,
+          segAz: 0,
+          segBx: 0,
+          segBz: 0,
+          riverT: 0,
+          riverDir: 1,
+          riverSpeedT: 0,
+        });
+      }
+    };
+
+    // Costa do Sol shallow reef schools (just offshore where water is 1.2m..5.5m deep)
+    for (let s = 0; s < 16; s++) {
+      const ang = 0.57 + (s / 15) * (1.46 - 0.57);
+      const coastR = getIslandCoastRadius(ang);
+      for (let offset = 16; offset <= 110; offset += 16) {
+        const sx = Math.cos(ang) * (coastR + offset);
+        const sz = Math.sin(ang) * (coastR + offset);
+        const bed = getTerrainHeight(sx, sz);
+        if (bed < -1.15 && bed > -7.5) {
+          addOceanSchool(sx, sz, 8, 9, 9, 0.32, 0.95, 0.85, 1.35);
+          break;
+        }
+      }
+    }
+    // Beach piers & West Harbor Quay schools
+    for (const bp of BEACH_PIERS) {
+      addOceanSchool(bp.x2, bp.z2, 14, 14, 14, 0.35, 1.2, 0.95, 1.45);
+    }
+    addOceanSchool(PORT_QUAY_POS.x - 52, PORT_QUAY_POS.z - 80, 12, 16, 16, 0.4, 1.4, 0.95, 1.4);
+    addOceanSchool(PORT_QUAY_POS.x - 58, PORT_QUAY_POS.z + 95, 12, 16, 16, 0.4, 1.4, 0.95, 1.4);
+    // Oil Rig Reef Schools
+    for (const rig of OIL_RIGS) {
+      addOceanSchool(rig.x + 26, rig.z + 18, 12, 16, 16, 0.45, 1.6, 1.1, 1.65);
+    }
+
+    // 2. Reservoir Lake Schools (~96)
+    for (let s = 0; s < 12; s++) {
+      const a = (s / 12) * Math.PI * 2 + 0.25;
+      const distFrac = 0.28 + (s % 3) * 0.22;
+      const lx = LAKE_CENTER_X + Math.cos(a) * LAKE_RADIUS_X * distFrac;
+      const lz = LAKE_CENTER_Z + Math.sin(a) * LAKE_RADIUS_Z * distFrac;
+      if (getLakeDistanceFactor(lx, lz) > 0.82) continue;
+      for (let k = 0; k < 8; k++) {
+        const fa = rand() * Math.PI * 2;
+        const depth = 0.32 + rand() * 0.95;
+        this.fishList.push({
+          waterKind: 'lake',
+          centerX: lx,
+          centerZ: lz,
+          radiusX: 10 + rand() * 12,
+          radiusZ: 10 + rand() * 12,
+          baseY: LAKE_WATER_LEVEL,
+          depthOffset: depth,
+          angle: fa,
+          angularSpeed: (s % 2 === 0 ? 1 : -1) * (0.35 + rand() * 0.3),
+          phase: rand() * Math.PI * 2,
+          scale: 0.9 + rand() * 0.45,
+          colorHex: riverPalette[(s + k) % riverPalette.length],
+          x: lx,
+          y: LAKE_WATER_LEVEL - depth,
+          z: lz,
+          yaw: 0,
+          segAx: 0,
+          segAz: 0,
+          segBx: 0,
+          segBz: 0,
+          riverT: 0,
+          riverDir: 1,
+          riverSpeedT: 0,
+        });
+      }
+    }
+
+    // 3. Amazon River Fish Schools (~110 swimming cleanly inside carved river channels!)
+    for (const rev of FOREST_RIVERS) {
+      const pts = rev.points;
+      const step = Math.max(2, Math.floor((pts.length - 3) / 10));
+      for (let idx = 2; idx < pts.length - 3; idx += step) {
+        const pA = pts[idx];
+        const pB = pts[idx + 2];
+        const dx = pB.x - pA.x;
+        const dz = pB.z - pA.z;
+        const segLen = Math.hypot(dx, dz) || 1;
+        const nx = -dz / segLen;
+        const nz = dx / segLen;
+        const waterY = Math.max(OCEAN_LEVEL, (pA.waterY + pB.waterY) * 0.5);
+        for (let k = 0; k < 6; k++) {
+          const lat = (rand() - 0.5) * rev.width * 0.42;
+          const depth = 0.28 + rand() * 0.85;
+          const t0 = rand();
+          const ax = pA.x + nx * lat;
+          const az = pA.z + nz * lat;
+          const bx = pB.x + nx * lat;
+          const bz = pB.z + nz * lat;
+          this.fishList.push({
+            waterKind: 'river',
+            centerX: ax,
+            centerZ: az,
+            radiusX: 0,
+            radiusZ: 0,
+            baseY: waterY,
+            depthOffset: depth,
+            angle: 0,
+            angularSpeed: 0,
+            phase: rand() * Math.PI * 2,
+            scale: 0.85 + rand() * 0.42,
+            colorHex: riverPalette[(idx + k) % riverPalette.length],
+            x: THREE.MathUtils.lerp(ax, bx, t0),
+            y: waterY - depth,
+            z: THREE.MathUtils.lerp(az, bz, t0),
+            yaw: Math.atan2(bx - ax, bz - az),
+            segAx: ax,
+            segAz: az,
+            segBx: bx,
+            segBz: bz,
+            riverT: t0,
+            riverDir: k % 2 === 0 ? 1 : -1,
+            riverSpeedT: (2.2 + rand() * 1.6) / segLen,
+          });
+        }
+      }
+    }
+
+    // 4. Grand Central Park Pond Koi Fish (~36 swimming just below pondWater surface at 3.52m)
+    for (let s = 0; s < 6; s++) {
+      const a = (s / 6) * Math.PI * 2 + 0.4;
+      const cx = PARK_POND_POS.x + Math.cos(a) * PARK_POND_POS.rx * 0.45;
+      const cz = PARK_POND_POS.z + Math.sin(a) * PARK_POND_POS.rz * 0.45;
+      for (let k = 0; k < 6; k++) {
+        const fa = rand() * Math.PI * 2;
+        const depth = 0.16 + rand() * 0.22;
+        this.fishList.push({
+          waterKind: 'pond',
+          centerX: cx,
+          centerZ: cz,
+          radiusX: 8 + rand() * 8,
+          radiusZ: 8 + rand() * 8,
+          baseY: 3.50,
+          depthOffset: depth,
+          angle: fa,
+          angularSpeed: (s % 2 === 0 ? 1 : -1) * (0.42 + rand() * 0.35),
+          phase: rand() * Math.PI * 2,
+          scale: 0.78 + rand() * 0.32,
+          colorHex: koiPalette[(s + k) % koiPalette.length],
+          x: cx,
+          y: 3.50 - depth,
+          z: cz,
+          yaw: 0,
+          segAx: 0,
+          segAz: 0,
+          segBx: 0,
+          segBz: 0,
+          riverT: 0,
+          riverDir: 1,
+          riverSpeedT: 0,
+        });
+      }
     }
   }
 
@@ -1372,13 +2494,14 @@ export class LivingWorldSystem {
 
   public update(
     elapsed: number,
-    dt: number,
+    rawDt: number,
     nightFactor: number,
     duskFactor: number,
     weather: WeatherMode,
     cameraPos?: THREE.Vector3,
     cameraFrustum?: THREE.Frustum
   ): void {
+    const dt = Math.min(Math.max(rawDt, 0.001), 0.05);
     const lightsFactor = THREE.MathUtils.clamp(
       Math.max(
         nightFactor,
@@ -1801,6 +2924,8 @@ export class LivingWorldSystem {
         _dummy.updateMatrix();
         _gullMat.copy(_dummy.matrix);
         this.gullBodyInst.setMatrixAt(gullVisIdx, _gullMat);
+        _tmpColor.setHex(g.bodyColorHex);
+        this.gullBodyInst.setColorAt(gullVisIdx, _tmpColor);
 
         const glideCycle = Math.sin(elapsed * 0.7 + g.flapPhase);
         const flapAmp = glideCycle > -0.15 ? 0.52 : 0.08;
@@ -1813,6 +2938,8 @@ export class LivingWorldSystem {
         _childDummy.updateMatrix();
         _wingMat.multiplyMatrices(_gullMat, _childDummy.matrix);
         this.gullWingInst.setMatrixAt(gullVisIdx * 2, _wingMat);
+        _tmpColor.setHex(g.wingColorHex);
+        this.gullWingInst.setColorAt(gullVisIdx * 2, _tmpColor);
 
         // Right wing (-X, mirrored via rotation.y = PI so +X geometry extends along -X)
         _childDummy.position.set(-0.14, 0.06, 0.05);
@@ -1821,6 +2948,7 @@ export class LivingWorldSystem {
         _childDummy.updateMatrix();
         _wingMat.multiplyMatrices(_gullMat, _childDummy.matrix);
         this.gullWingInst.setMatrixAt(gullVisIdx * 2 + 1, _wingMat);
+        this.gullWingInst.setColorAt(gullVisIdx * 2 + 1, _tmpColor);
 
         gullVisIdx++;
       }
@@ -1833,8 +2961,422 @@ export class LivingWorldSystem {
     this.gullWingInst.visible = hasGulls;
     if (hasGulls) {
       this.gullBodyInst.instanceMatrix.needsUpdate = true;
+      if (this.gullBodyInst.instanceColor) this.gullBodyInst.instanceColor.needsUpdate = true;
       this.gullWingInst.instanceMatrix.needsUpdate = true;
+      if (this.gullWingInst.instanceColor) this.gullWingInst.instanceColor.needsUpdate = true;
     }
+
+    // 5. Update & Distance-Cull People, Animals & Underwater Fish (Zero GC)
+    this.updatePeople(elapsed, dt, cameraPos, cameraFrustum);
+    this.updateAnimals(elapsed, dt, cameraPos, cameraFrustum);
+    this.updateFish(elapsed, dt, cameraPos, cameraFrustum);
+  }
+
+  private updatePeople(
+    elapsed: number,
+    dt: number,
+    cameraPos?: THREE.Vector3,
+    cameraFrustum?: THREE.Frustum
+  ): void {
+    const cullDistSqMax = this.maxPersonCullDist * this.maxPersonCullDist;
+    const terrainSampleSqMax = 290 * 290;
+    const maxSlots = this.maxRenderedPeople;
+    let nearCount = 0;
+
+    for (let i = 0; i < this.people.length; i++) {
+      const p = this.people[i];
+
+      if (p.kind === 'sidewalk') {
+        const edgeDx = p.swEdge === 0 ? 1 : p.swEdge === 2 ? -1 : 0;
+        const edgeDz = p.swEdge === 1 ? 1 : p.swEdge === 3 ? -1 : 0;
+        p.x += edgeDx * p.swDir * p.speed * dt;
+        p.z += edgeDz * p.swDir * p.speed * dt;
+        p.yaw = Math.atan2(edgeDx * p.swDir, edgeDz * p.swDir);
+
+        // Turn cleanly onto next sidewalk edge at corners
+        if (p.swEdge === 0 && ((p.swDir === 1 && p.x >= p.swMaxX) || (p.swDir === -1 && p.x <= p.swMinX))) {
+          p.x = p.swDir === 1 ? p.swMaxX : p.swMinX;
+          p.swEdge = p.swDir === 1 ? 1 : 3;
+        } else if (p.swEdge === 1 && ((p.swDir === 1 && p.z >= p.swMaxZ) || (p.swDir === -1 && p.z <= p.swMinZ))) {
+          p.z = p.swDir === 1 ? p.swMaxZ : p.swMinZ;
+          p.swEdge = p.swDir === 1 ? 2 : 0;
+        } else if (p.swEdge === 2 && ((p.swDir === 1 && p.x <= p.swMinX) || (p.swDir === -1 && p.x >= p.swMaxX))) {
+          p.x = p.swDir === 1 ? p.swMinX : p.swMaxX;
+          p.swEdge = p.swDir === 1 ? 3 : 1;
+        } else if (p.swEdge === 3 && ((p.swDir === 1 && p.z <= p.swMinZ) || (p.swDir === -1 && p.z >= p.swMaxZ))) {
+          p.z = p.swDir === 1 ? p.swMinZ : p.swMaxZ;
+          p.swEdge = p.swDir === 1 ? 0 : 2;
+        }
+      } else if (p.kind === 'skier') {
+        p.walkT += (p.speed * dt) / p.walkSpan;
+        if (p.walkT > 0.93) p.walkT = 0.08;
+        const sway = Math.sin(p.walkT * Math.PI * 9 + p.phase) * 14;
+        p.x = THREE.MathUtils.lerp(SNOW_PEAK_POS.x, SKI_BASE_POS.x, p.walkT) + p.dirX * (p.anchorX + sway);
+        p.z = THREE.MathUtils.lerp(SNOW_PEAK_POS.z, SKI_BASE_POS.z, p.walkT) + p.dirZ * (p.anchorX + sway);
+        const swaySlope = Math.cos(p.walkT * Math.PI * 9 + p.phase) * 0.32;
+        p.yaw = Math.atan2(SKI_BASE_POS.x - SNOW_PEAK_POS.x, SKI_BASE_POS.z - SNOW_PEAK_POS.z) + swaySlope;
+      } else if (p.kind === 'wader') {
+        p.walkT += p.speed * 0.35 * dt;
+        const off = Math.sin(p.walkT) * p.walkSpan;
+        p.x = p.anchorX + p.dirX * off;
+        p.z = p.anchorZ + p.dirZ * off;
+      } else {
+        p.walkT += p.speed * 0.14 * dt;
+        const s = Math.sin(p.walkT);
+        const dirSign = Math.cos(p.walkT) >= 0 ? 1 : -1;
+        p.x = p.anchorX + p.dirX * s * p.walkSpan;
+        p.z = p.anchorZ + p.dirZ * s * p.walkSpan;
+        p.yaw = Math.atan2(p.dirX * dirSign, p.dirZ * dirSign);
+      }
+
+      let distSq = 0;
+      if (cameraPos) {
+        const dx = p.x - cameraPos.x;
+        const dy = p.y - cameraPos.y;
+        const dz = p.z - cameraPos.z;
+        distSq = dx * dx + dy * dy + dz * dz;
+        if (p.useTerrainY && distSq < terrainSampleSqMax) {
+          p.y = getTerrainHeight(p.x, p.z) + (p.kind === 'boardwalk' ? 0.22 : 0);
+        }
+        if (distSq > cullDistSqMax) continue;
+      } else if (p.useTerrainY) {
+        p.y = getTerrainHeight(p.x, p.z) + (p.kind === 'boardwalk' ? 0.22 : 0);
+      }
+
+      if (cameraFrustum) {
+        _cullSphere.center.set(p.x, p.y + 0.9, p.z);
+        _cullSphere.radius = 2.4;
+        if (!cameraFrustum.intersectsSphere(_cullSphere)) continue;
+      }
+
+      if (nearCount < maxSlots) {
+        let pos = nearCount;
+        while (pos > 0 && this.personNearDistSqs[pos - 1] > distSq) {
+          this.personNearDistSqs[pos] = this.personNearDistSqs[pos - 1];
+          this.personNearIndices[pos] = this.personNearIndices[pos - 1];
+          pos--;
+        }
+        this.personNearDistSqs[pos] = distSq;
+        this.personNearIndices[pos] = i;
+        nearCount++;
+      } else if (distSq < this.personNearDistSqs[maxSlots - 1]) {
+        let pos = maxSlots - 1;
+        while (pos > 0 && this.personNearDistSqs[pos - 1] > distSq) {
+          this.personNearDistSqs[pos] = this.personNearDistSqs[pos - 1];
+          this.personNearIndices[pos] = this.personNearIndices[pos - 1];
+          pos--;
+        }
+        this.personNearDistSqs[pos] = distSq;
+        this.personNearIndices[pos] = i;
+      }
+    }
+
+    if (nearCount === 0 && this.prevPersonCount === 0) {
+      this.personBodyInst.visible = false;
+      this.personHeadInst.visible = false;
+      return;
+    }
+
+    for (let slot = 0; slot < nearCount; slot++) {
+      const p = this.people[this.personNearIndices[slot]];
+      const strideBob = p.kind === 'skier'
+        ? Math.sin(elapsed * 4.5 + p.phase) * 0.04
+        : Math.abs(Math.sin(elapsed * (3.6 + p.speed * 1.4) + p.phase)) * 0.11;
+      const swayRoll = p.kind === 'skier'
+        ? Math.sin(p.walkT * Math.PI * 9 + p.phase) * 0.18
+        : Math.sin(elapsed * (3.6 + p.speed * 1.4) + p.phase) * 0.05;
+      _dummy.position.set(p.x, p.y + strideBob, p.z);
+      _dummy.rotation.set(p.kind === 'skier' ? 0.22 : 0, p.yaw, swayRoll, 'YXZ');
+      _dummy.scale.setScalar(p.scale);
+      _dummy.updateMatrix();
+      this.personBodyInst.setMatrixAt(slot, _dummy.matrix);
+      this.personHeadInst.setMatrixAt(slot, _dummy.matrix);
+      _tmpColor.setHex(p.bodyColorHex);
+      this.personBodyInst.setColorAt(slot, _tmpColor);
+      _tmpColor.setHex(p.headColorHex);
+      this.personHeadInst.setColorAt(slot, _tmpColor);
+    }
+
+    const clearEnd = Math.min(maxSlots, Math.max(nearCount, this.prevPersonCount));
+    for (let slot = nearCount; slot < clearEnd; slot++) {
+      this.personBodyInst.setMatrixAt(slot, _zeroScaleMat);
+      this.personHeadInst.setMatrixAt(slot, _zeroScaleMat);
+    }
+
+    const hasPeople = nearCount > 0;
+    this.personBodyInst.count = nearCount;
+    this.personHeadInst.count = nearCount;
+    this.personBodyInst.visible = hasPeople;
+    this.personHeadInst.visible = hasPeople;
+    this.personBodyInst.instanceMatrix.needsUpdate = true;
+    this.personHeadInst.instanceMatrix.needsUpdate = true;
+    if (hasPeople) {
+      if (this.personBodyInst.instanceColor) this.personBodyInst.instanceColor.needsUpdate = true;
+      if (this.personHeadInst.instanceColor) this.personHeadInst.instanceColor.needsUpdate = true;
+    }
+    this.prevPersonCount = nearCount;
+  }
+
+  private updateAnimals(
+    elapsed: number,
+    dt: number,
+    cameraPos?: THREE.Vector3,
+    cameraFrustum?: THREE.Frustum
+  ): void {
+    const cullDistSqMax = this.maxAnimalCullDist * this.maxAnimalCullDist;
+    const terrainSampleSqMax = 290 * 290;
+    const maxHerbSlots = this.maxRenderedAnimals;
+    const maxPredSlots = 60;
+    let herbCount = 0;
+    let predCount = 0;
+
+    for (let i = 0; i < this.animals.length; i++) {
+      const a = this.animals[i];
+      a.turnTimer -= dt;
+      if (a.turnTimer <= 0) {
+        a.turnTimer = 2.2 + ((i % 5) + 1) * 0.7;
+        const dxA = a.anchorX - a.x;
+        const dzA = a.anchorZ - a.z;
+        const distA = Math.hypot(dxA, dzA);
+        if (distA > a.wanderR * 0.78) {
+          a.yaw = Math.atan2(dxA, dzA) + Math.sin(elapsed + i) * 0.35;
+        } else {
+          a.yaw += Math.sin(elapsed * 1.7 + a.phase) * 1.1;
+        }
+      }
+
+      const nextX = a.x + Math.sin(a.yaw) * a.speed * dt;
+      const nextZ = a.z + Math.cos(a.yaw) * a.speed * dt;
+      if (Math.hypot(nextX - a.anchorX, nextZ - a.anchorZ) <= a.wanderR) {
+        a.x = nextX;
+        a.z = nextZ;
+      } else {
+        a.yaw += Math.PI * 0.65;
+      }
+
+      let distSq = 0;
+      if (cameraPos) {
+        const dx = a.x - cameraPos.x;
+        const dy = a.y - cameraPos.y;
+        const dz = a.z - cameraPos.z;
+        distSq = dx * dx + dy * dy + dz * dz;
+        if (distSq < terrainSampleSqMax) {
+          a.y = getTerrainHeight(a.x, a.z);
+        }
+        if (distSq > cullDistSqMax) continue;
+      } else {
+        a.y = getTerrainHeight(a.x, a.z);
+      }
+
+      if (cameraFrustum) {
+        _cullSphere.center.set(a.x, a.y + 0.8, a.z);
+        _cullSphere.radius = 2.8;
+        if (!cameraFrustum.intersectsSphere(_cullSphere)) continue;
+      }
+
+      if (a.meshKind === 'herb') {
+        if (herbCount < maxHerbSlots) {
+          let pos = herbCount;
+          while (pos > 0 && this.animalHerbNearDistSqs[pos - 1] > distSq) {
+            this.animalHerbNearDistSqs[pos] = this.animalHerbNearDistSqs[pos - 1];
+            this.animalHerbNearIndices[pos] = this.animalHerbNearIndices[pos - 1];
+            pos--;
+          }
+          this.animalHerbNearDistSqs[pos] = distSq;
+          this.animalHerbNearIndices[pos] = i;
+          herbCount++;
+        } else if (distSq < this.animalHerbNearDistSqs[maxHerbSlots - 1]) {
+          let pos = maxHerbSlots - 1;
+          while (pos > 0 && this.animalHerbNearDistSqs[pos - 1] > distSq) {
+            this.animalHerbNearDistSqs[pos] = this.animalHerbNearDistSqs[pos - 1];
+            this.animalHerbNearIndices[pos] = this.animalHerbNearIndices[pos - 1];
+            pos--;
+          }
+          this.animalHerbNearDistSqs[pos] = distSq;
+          this.animalHerbNearIndices[pos] = i;
+        }
+      } else {
+        if (predCount < maxPredSlots) {
+          let pos = predCount;
+          while (pos > 0 && this.animalPredNearDistSqs[pos - 1] > distSq) {
+            this.animalPredNearDistSqs[pos] = this.animalPredNearDistSqs[pos - 1];
+            this.animalPredNearIndices[pos] = this.animalPredNearIndices[pos - 1];
+            pos--;
+          }
+          this.animalPredNearDistSqs[pos] = distSq;
+          this.animalPredNearIndices[pos] = i;
+          predCount++;
+        } else if (distSq < this.animalPredNearDistSqs[maxPredSlots - 1]) {
+          let pos = maxPredSlots - 1;
+          while (pos > 0 && this.animalPredNearDistSqs[pos - 1] > distSq) {
+            this.animalPredNearDistSqs[pos] = this.animalPredNearDistSqs[pos - 1];
+            this.animalPredNearIndices[pos] = this.animalPredNearIndices[pos - 1];
+            pos--;
+          }
+          this.animalPredNearDistSqs[pos] = distSq;
+          this.animalPredNearIndices[pos] = i;
+        }
+      }
+    }
+
+    // Sync Herbivore InstancedMesh
+    if (herbCount > 0 || this.prevAnimalHerbCount > 0) {
+      for (let slot = 0; slot < herbCount; slot++) {
+        const a = this.animals[this.animalHerbNearIndices[slot]];
+        const trot = Math.abs(Math.sin(elapsed * (3.2 + a.speed * 1.6) + a.phase)) * 0.1;
+        _dummy.position.set(a.x, a.y + trot, a.z);
+        _dummy.rotation.set(0, a.yaw, 0);
+        _dummy.scale.setScalar(a.scale);
+        _dummy.updateMatrix();
+        this.animalHerbInst.setMatrixAt(slot, _dummy.matrix);
+        _tmpColor.setHex(a.colorHex);
+        this.animalHerbInst.setColorAt(slot, _tmpColor);
+      }
+      const clearEnd = Math.min(maxHerbSlots, Math.max(herbCount, this.prevAnimalHerbCount));
+      for (let slot = herbCount; slot < clearEnd; slot++) {
+        this.animalHerbInst.setMatrixAt(slot, _zeroScaleMat);
+      }
+      this.animalHerbInst.count = herbCount;
+      this.animalHerbInst.visible = herbCount > 0;
+      this.animalHerbInst.instanceMatrix.needsUpdate = true;
+      if (herbCount > 0 && this.animalHerbInst.instanceColor) {
+        this.animalHerbInst.instanceColor.needsUpdate = true;
+      }
+    } else {
+      this.animalHerbInst.visible = false;
+    }
+    this.prevAnimalHerbCount = herbCount;
+
+    // Sync Predator InstancedMesh
+    if (predCount > 0 || this.prevAnimalPredCount > 0) {
+      for (let slot = 0; slot < predCount; slot++) {
+        const a = this.animals[this.animalPredNearIndices[slot]];
+        const trot = Math.abs(Math.sin(elapsed * (3.4 + a.speed * 1.5) + a.phase)) * 0.08;
+        _dummy.position.set(a.x, a.y + trot, a.z);
+        _dummy.rotation.set(0, a.yaw, 0);
+        _dummy.scale.setScalar(a.scale);
+        _dummy.updateMatrix();
+        this.animalPredInst.setMatrixAt(slot, _dummy.matrix);
+        _tmpColor.setHex(a.colorHex);
+        this.animalPredInst.setColorAt(slot, _tmpColor);
+      }
+      const clearEnd = Math.min(maxPredSlots, Math.max(predCount, this.prevAnimalPredCount));
+      for (let slot = predCount; slot < clearEnd; slot++) {
+        this.animalPredInst.setMatrixAt(slot, _zeroScaleMat);
+      }
+      this.animalPredInst.count = predCount;
+      this.animalPredInst.visible = predCount > 0;
+      this.animalPredInst.instanceMatrix.needsUpdate = true;
+      if (predCount > 0 && this.animalPredInst.instanceColor) {
+        this.animalPredInst.instanceColor.needsUpdate = true;
+      }
+    } else {
+      this.animalPredInst.visible = false;
+    }
+    this.prevAnimalPredCount = predCount;
+  }
+
+  private updateFish(
+    elapsed: number,
+    dt: number,
+    cameraPos?: THREE.Vector3,
+    cameraFrustum?: THREE.Frustum
+  ): void {
+    const cullDistSqMax = this.maxFishCullDist * this.maxFishCullDist;
+    const maxSlots = this.maxRenderedFish;
+    let nearCount = 0;
+
+    for (let i = 0; i < this.fishList.length; i++) {
+      const f = this.fishList[i];
+      if (f.waterKind === 'river') {
+        f.riverT += f.riverSpeedT * f.riverDir * dt;
+        if (f.riverT >= 1) {
+          f.riverT = 1;
+          f.riverDir = -1;
+        } else if (f.riverT <= 0) {
+          f.riverT = 0;
+          f.riverDir = 1;
+        }
+        f.x = THREE.MathUtils.lerp(f.segAx, f.segBx, f.riverT);
+        f.z = THREE.MathUtils.lerp(f.segAz, f.segBz, f.riverT);
+        f.y = f.baseY - f.depthOffset + Math.sin(elapsed * 2.1 + f.phase) * 0.08;
+        f.yaw = Math.atan2((f.segBx - f.segAx) * f.riverDir, (f.segBz - f.segAz) * f.riverDir);
+      } else {
+        f.angle += f.angularSpeed * dt;
+        f.x = f.centerX + Math.cos(f.angle) * f.radiusX;
+        f.z = f.centerZ + Math.sin(f.angle) * f.radiusZ;
+        f.y = f.baseY - f.depthOffset + Math.sin(elapsed * 2.4 + f.phase) * 0.09;
+        const vx = -Math.sin(f.angle) * f.radiusX * f.angularSpeed;
+        const vz = Math.cos(f.angle) * f.radiusZ * f.angularSpeed;
+        f.yaw = Math.atan2(vx, vz);
+      }
+
+      let distSq = 0;
+      if (cameraPos) {
+        const dx = f.x - cameraPos.x;
+        const dy = f.y - cameraPos.y;
+        const dz = f.z - cameraPos.z;
+        distSq = dx * dx + dy * dy + dz * dz;
+        if (distSq > cullDistSqMax) continue;
+      }
+      if (cameraFrustum) {
+        _cullSphere.center.set(f.x, f.y, f.z);
+        _cullSphere.radius = 2.0;
+        if (!cameraFrustum.intersectsSphere(_cullSphere)) continue;
+      }
+
+      if (nearCount < maxSlots) {
+        let pos = nearCount;
+        while (pos > 0 && this.fishNearDistSqs[pos - 1] > distSq) {
+          this.fishNearDistSqs[pos] = this.fishNearDistSqs[pos - 1];
+          this.fishNearIndices[pos] = this.fishNearIndices[pos - 1];
+          pos--;
+        }
+        this.fishNearDistSqs[pos] = distSq;
+        this.fishNearIndices[pos] = i;
+        nearCount++;
+      } else if (distSq < this.fishNearDistSqs[maxSlots - 1]) {
+        let pos = maxSlots - 1;
+        while (pos > 0 && this.fishNearDistSqs[pos - 1] > distSq) {
+          this.fishNearDistSqs[pos] = this.fishNearDistSqs[pos - 1];
+          this.fishNearIndices[pos] = this.fishNearIndices[pos - 1];
+          pos--;
+        }
+        this.fishNearDistSqs[pos] = distSq;
+        this.fishNearIndices[pos] = i;
+      }
+    }
+
+    if (nearCount === 0 && this.prevFishCount === 0) {
+      this.fishInst.visible = false;
+      return;
+    }
+
+    for (let slot = 0; slot < nearCount; slot++) {
+      const f = this.fishList[this.fishNearIndices[slot]];
+      const swimWiggle = Math.sin(elapsed * 7.5 + f.phase) * 0.16;
+      _dummy.position.set(f.x, f.y, f.z);
+      _dummy.rotation.set(0, f.yaw + swimWiggle, 0);
+      _dummy.scale.setScalar(f.scale);
+      _dummy.updateMatrix();
+      this.fishInst.setMatrixAt(slot, _dummy.matrix);
+      _tmpColor.setHex(f.colorHex);
+      this.fishInst.setColorAt(slot, _tmpColor);
+    }
+
+    const clearEnd = Math.min(maxSlots, Math.max(nearCount, this.prevFishCount));
+    for (let slot = nearCount; slot < clearEnd; slot++) {
+      this.fishInst.setMatrixAt(slot, _zeroScaleMat);
+    }
+
+    const hasFish = nearCount > 0;
+    this.fishInst.count = nearCount;
+    this.fishInst.visible = hasFish;
+    this.fishInst.instanceMatrix.needsUpdate = true;
+    if (hasFish && this.fishInst.instanceColor) {
+      this.fishInst.instanceColor.needsUpdate = true;
+    }
+    this.prevFishCount = nearCount;
   }
 
   public getShipVantageByIndex(index: number, out: THREE.Vector3): boolean {

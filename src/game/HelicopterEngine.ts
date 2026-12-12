@@ -47,6 +47,7 @@ import {
   LIGHTHOUSE_POS,
   OCEAN_LEVEL,
   OIL_RIGS,
+  RUNWAY_SPEC,
   SNOW_REGION,
   WIND_TURBINES,
 } from './WorldData';
@@ -74,9 +75,15 @@ import type {
   SearchlightMode,
   TelemetryState,
   TimeOfDayPeriod,
+  TreeCollider,
   UpgradeId,
   WeatherMode,
 } from './types';
+
+const PLAYER_TREE_GRID_CELL = 70;
+function playerTreeCellKey(cx: number, cz: number): number {
+  return (cx + 1024) * 2048 + (cz + 1024);
+}
 
 // Reusable pre-allocated math objects (zero GC allocations in animation loop)
 const _vecForward = new THREE.Vector3();
@@ -375,6 +382,10 @@ export class HelicopterEngine {
   private collidersMaxX = 0;
   private collidersMinZ = 0;
   private collidersMaxZ = 0;
+  private treeColliders: TreeCollider[] = [];
+  private playerTreeGrid = new Map<number, number[]>();
+  private playerTreeVisitedStamp = new Int32Array(0);
+  private playerTreeQueryStamp = 1;
   private readonly _surfHeli: SupportSurfaceSample = {
     height: 0,
     onRoof: false,
@@ -486,13 +497,17 @@ export class HelicopterEngine {
 
   // Phase 4 & 9: Company customization, fleet ownership, workshop upgrades & paint livery
   private companyName = 'ROTOR OPS';
-  private unlockedHelicopters: HelicopterId[] = ['mayfly', 'wren'];
+  private unlockedHelicopters: HelicopterId[] = ['mayfly', 'wren', 'falcon'];
   private activeHelicopterId: HelicopterId = 'wren';
   private activeSpec: HelicopterSpec = getHelicopterSpec('wren');
   private upgrades: FleetUpgrades = createDefaultUpgrades();
   private liveryId: LiveryId = 'default';
   private maxAniso = 1;
   private landingGearTarget = 1;
+  private jetThrottle = 0;
+  private jetGearManualOverride: boolean | null = null;
+  private stallWarning = false;
+  private jetRollingOnGround = false;
 
   private pos = new THREE.Vector3();
   private vel = new THREE.Vector3();
@@ -530,6 +545,7 @@ export class HelicopterEngine {
 
   // Career & ship stats
   private money = 0;
+  private infiniteMoney = true;
   private xp = 0;
   private level = 1;
   private fuel = 100;
@@ -895,6 +911,7 @@ export class HelicopterEngine {
     const saved = loadSavedProgress();
     this.companyName = saved.companyName;
     this.money = saved.money;
+    this.infiniteMoney = saved.infiniteMoney ?? true;
     this.xp = saved.xp;
     this.level = saved.level;
     this.unlockedHelicopters = [...saved.unlockedHelicopters];
@@ -935,6 +952,27 @@ export class HelicopterEngine {
     this.world = buildCoastalIslandWorld(this.helipads, this.maxAniso, this.companyName);
     this.world.setGraphicsQuality(this.graphicsQuality);
     this.scene.add(this.world.root);
+
+    this.treeColliders = this.world.treeColliders;
+    this.playerTreeVisitedStamp = new Int32Array(this.treeColliders.length);
+    for (let i = 0; i < this.treeColliders.length; i++) {
+      const t = this.treeColliders[i];
+      const cx0 = Math.floor((t.x - t.canopyRadius) / PLAYER_TREE_GRID_CELL);
+      const cx1 = Math.floor((t.x + t.canopyRadius) / PLAYER_TREE_GRID_CELL);
+      const cz0 = Math.floor((t.z - t.canopyRadius) / PLAYER_TREE_GRID_CELL);
+      const cz1 = Math.floor((t.z + t.canopyRadius) / PLAYER_TREE_GRID_CELL);
+      for (let cx = cx0; cx <= cx1; cx++) {
+        for (let cz = cz0; cz <= cz1; cz++) {
+          const key = playerTreeCellKey(cx, cz);
+          let bucket = this.playerTreeGrid.get(key);
+          if (!bucket) {
+            bucket = [];
+            this.playerTreeGrid.set(key, bucket);
+          }
+          bucket.push(i);
+        }
+      }
+    }
 
     this.fireSystem = new FireSystem();
     this.scene.add(this.fireSystem.root);
@@ -1195,6 +1233,7 @@ export class HelicopterEngine {
     this.audio.updateWeatherSound(this.weather, false);
     this.audio.updateWinchSound('none');
     this.audio.updateFlightSound(0, 0, false);
+    this.audio.silenceJetFlightSound();
     this.audio.silencePartnerFlightSounds();
     this.phase = 'title';
     this.callbacks.onPhaseChange('title');
@@ -1207,9 +1246,10 @@ export class HelicopterEngine {
     this.companyName = DEFAULT_COMPANY_NAME;
     this.world.setCompanyName(DEFAULT_COMPANY_NAME);
     this.money = 0;
+    this.infiniteMoney = true;
     this.xp = 0;
     this.level = 1;
-    this.unlockedHelicopters = ['mayfly', 'wren'];
+    this.unlockedHelicopters = ['mayfly', 'wren', 'falcon'];
     this.upgrades = createDefaultUpgrades();
     this.liveryId = 'default';
     this.careerStats = createEmptyCareerStats();
@@ -1281,13 +1321,32 @@ export class HelicopterEngine {
     this.emitTelemetry();
   }
 
+  public toggleInfiniteMoney(): void {
+    this.setInfiniteMoney(!this.infiniteMoney);
+  }
+
+  public setInfiniteMoney(enabled: boolean): void {
+    if (this.infiniteMoney === enabled) return;
+    this.infiniteMoney = enabled;
+    this.persistProgress();
+    this.audio.playChime('click');
+    this.pushNotification(
+      enabled ? 'Dinheiro Infinito: ATIVADO' : 'Saldo Normal: ATIVADO',
+      enabled
+        ? 'Saldo ilimitado ($∞) ativo para aeronaves, melhorias e operações.'
+        : `Modo de saldo normal restaurado. Caixa atual: $${this.money.toLocaleString('pt-BR')}.`,
+      'info'
+    );
+    this.emitTelemetry();
+  }
+
   public purchaseUpgrade(id: UpgradeId): boolean {
     const def = UPGRADE_CATALOG.find((u) => u.id === id);
     if (!def) return false;
     const currentLv = this.upgrades[id] ?? 0;
     if (currentLv >= 3) return false;
     const cost = def.costs[currentLv];
-    if (this.money < cost) {
+    if (!this.infiniteMoney && this.money < cost) {
       this.audio.playChime('click');
       this.pushNotification(
         'Saldo Insuficiente',
@@ -1297,7 +1356,9 @@ export class HelicopterEngine {
       return false;
     }
 
-    this.money -= cost;
+    if (!this.infiniteMoney) {
+      this.money -= cost;
+    }
     this.upgrades = {
       ...this.upgrades,
       [id]: currentLv + 1,
@@ -1339,6 +1400,7 @@ export class HelicopterEngine {
       unlockedAchievements: [...this.unlockedAchievements],
       upgrades: { ...this.upgrades },
       liveryId: this.liveryId,
+      infiniteMoney: this.infiniteMoney,
     };
     this.hasSavedCareer = computeHasSavedCareer(payload);
     saveProgress(payload);
@@ -1389,6 +1451,7 @@ export class HelicopterEngine {
     this.audio.updateWaterSound('none');
     this.audio.updateWeatherSound(this.weather, false);
     this.audio.updateFlightSound(0, 0, false);
+    this.audio.silenceJetFlightSound();
     this.audio.silencePartnerFlightSounds();
     this.callbacks.onPhaseChange('hangar');
     this.audio.playChime('click');
@@ -1417,7 +1480,7 @@ export class HelicopterEngine {
       this.equipHelicopter(id);
       return true;
     }
-    if (this.money < spec.price) {
+    if (!this.infiniteMoney && this.money < spec.price) {
       this.audio.playChime('click');
       this.pushNotification(
         'Saldo Insuficiente',
@@ -1427,7 +1490,9 @@ export class HelicopterEngine {
       return false;
     }
 
-    this.money -= spec.price;
+    if (!this.infiniteMoney) {
+      this.money -= spec.price;
+    }
     this.unlockedHelicopters = [...this.unlockedHelicopters, id];
     this.audio.playChime('bonus');
     this.equipHelicopter(id, false);
@@ -1435,7 +1500,9 @@ export class HelicopterEngine {
     this.persistProgress();
     this.pushNotification(
       `Nova Aeronave: ${spec.name}!`,
-      `${spec.category} adquirido por $${spec.price.toLocaleString('pt-BR')} e equipado na base.`,
+      this.infiniteMoney
+        ? `${spec.category} liberado com saldo ilimitado ($∞) e equipado na base.`
+        : `${spec.category} adquirido por $${spec.price.toLocaleString('pt-BR')} e equipado na base.`,
       'success'
     );
     this.emitTelemetry();
@@ -1444,7 +1511,9 @@ export class HelicopterEngine {
 
   public equipHelicopter(id: HelicopterId, notify = true): void {
     if (!this.unlockedHelicopters.includes(id)) return;
+    const wasJet = this.isJetActive();
     const spec = getHelicopterSpec(id);
+    const isNowJet = spec.physics.aircraftKind === 'jet';
     this.activeHelicopterId = id;
     this.activeSpec = spec;
 
@@ -1468,7 +1537,7 @@ export class HelicopterEngine {
     this.scene.add(this.heli.bucketPivot);
     this.scene.add(this.heli.landingMarker);
 
-    if (spec.physics.hasIntegratedTank) {
+    if (spec.physics.hasIntegratedTank && !isNowJet) {
       this.bucketDeployed = true;
       this.bucketDeployLerp = 1;
     } else {
@@ -1479,13 +1548,38 @@ export class HelicopterEngine {
     this.isDumpingWater = false;
     this.maxPowerBlend = 0;
     this.maxPowerActive = false;
+    this.jetThrottle = 0;
+    this.jetGearManualOverride = null;
+    this.stallWarning = false;
+    this.jetRollingOnGround = false;
     this.touchdownFxCooldown = 0;
     this.fuel = 100;
     this.hull = 100;
-    if (this.isLanded) {
+
+    if (wasJet !== isNowJet || this.isLanded) {
+      if (isNowJet) {
+        this.pos.set(RUNWAY_SPEC.x, RUNWAY_SPEC.surfaceY, RUNWAY_SPEC.southSpawnZ);
+        this.yaw = 0;
+        this.landedPad = null;
+      } else {
+        const basePad = this.helipads[0];
+        this.pos.set(basePad.x, basePad.y, basePad.z);
+        this.yaw = -Math.PI * 0.28;
+        this.landedPad = basePad;
+      }
+      this.vel.set(0, 0, 0);
+      this.prevVel.set(0, 0, 0);
+      this.pitch = 0;
+      this.roll = 0;
+      this.yawRate = 0;
+      this.isLanded = true;
       this.engineStatus = 'OFF';
       this.rotorRpm = 0;
       this.inFlightCutoffWarnTimer = 0;
+      this.landingGearTarget = 1;
+      this.computeChaseCamGoal(_vecCamTargetPos, _vecCamLookAt);
+      this.camPosCurrent.copy(_vecCamTargetPos);
+      this.camLookCurrent.copy(_vecCamLookAt);
     }
 
     const nightFactor = this.computeNightFactor();
@@ -1498,7 +1592,9 @@ export class HelicopterEngine {
       this.audio.playChime('click');
       this.pushNotification(
         `Aeronave Equipada: ${spec.name}`,
-        spec.perkSummary,
+        isNowJet
+          ? 'Posicionado na Pista 36/18. Pressione [E] para acionar a turbina a jato.'
+          : spec.perkSummary,
         'info'
       );
     }
@@ -1519,6 +1615,7 @@ export class HelicopterEngine {
     this.audio.updateWeatherSound(this.weather, this.phase === 'playing');
     if (this.phase === 'paused') {
       this.audio.updateFlightSound(0, 0, false);
+      this.audio.silenceJetFlightSound();
       this.audio.silencePartnerFlightSounds();
     }
     this.callbacks.onPhaseChange(this.phase);
@@ -1538,6 +1635,7 @@ export class HelicopterEngine {
         this.audio.updateWaterSound('none');
         this.audio.updateWeatherSound(this.weather, false);
         this.audio.updateFlightSound(0, 0, false);
+        this.audio.silenceJetFlightSound();
         this.audio.silencePartnerFlightSounds();
         this.callbacks.onPhaseChange('paused');
       }
@@ -1654,6 +1752,32 @@ export class HelicopterEngine {
   public toggleBucket(): void {
     this.audio.unlock();
     this.audio.playChime('click');
+
+    if (this.isJetActive()) {
+      if (this.isLanded || this.jetRollingOnGround) {
+        this.landingGearTarget = 1;
+        this.jetGearManualOverride = null;
+        this.pushNotification(
+          'Trem de Pouso Travado no Solo',
+          'O trem permanece baixado enquanto a aeronave está na pista.',
+          'info'
+        );
+        this.emitTelemetry();
+        return;
+      }
+      const nextDown = this.landingGearTarget < 0.5;
+      this.jetGearManualOverride = nextDown;
+      this.landingGearTarget = nextDown ? 1 : 0;
+      this.pushNotification(
+        nextDown ? 'Trem de Pouso: BAIXADO' : 'Trem de Pouso: RECOLHIDO',
+        nextDown
+          ? 'Trem triciclo estendido para aproximação e pouso.'
+          : 'Rodas recolhidas para menor arrasto em alta velocidade.',
+        'info'
+      );
+      this.emitTelemetry();
+      return;
+    }
 
     if (this.activeSpec.physics.hasIntegratedTank) {
       this.bucketDeployed = true;
@@ -1978,8 +2102,10 @@ export class HelicopterEngine {
       this.engineLockedToastCooldown = 0;
       this.audio.playEngineStarter(true);
       this.pushNotification(
-        'Turbina: Partida Iniciada',
-        'Acelerando rotores progressivamente até a rotação nominal de decolagem.',
+        this.isJetActive() ? 'Turbina a Jato: Partida Iniciada' : 'Turbina: Partida Iniciada',
+        this.isJetActive()
+          ? 'Acelerando compressor do jato até a rotação nominal de decolagem.'
+          : 'Acelerando rotores progressivamente até a rotação nominal de decolagem.',
         'info'
       );
       this.emitTelemetry();
@@ -1990,11 +2116,14 @@ export class HelicopterEngine {
     if (this.isLanded) {
       this.engineStatus = 'STOPPING';
       this.maxPowerActive = false;
+      this.jetThrottle = 0;
       this.inFlightCutoffWarnTimer = 0;
       this.audio.playEngineStarter(false);
       this.pushNotification(
         'Desligando Motores',
-        'Rotores desacelerando suavemente até a parada completa.',
+        this.isJetActive()
+          ? 'Turbina a jato desacelerando até o corte completo.'
+          : 'Rotores desacelerando suavemente até a parada completa.',
         'info'
       );
       this.emitTelemetry();
@@ -2004,17 +2133,20 @@ export class HelicopterEngine {
         this.audio.playChime('alarm');
         this.pushNotification(
           'Aeronave em Voo!',
-          'Pressione [E] novamente em 3s para confirmar corte de motor (Autorrotação).',
+          'Pressione [E] novamente em 3s para confirmar corte de motor.',
           'warning'
         );
       } else {
         this.inFlightCutoffWarnTimer = 0;
         this.engineStatus = 'STOPPING';
         this.maxPowerActive = false;
+        this.jetThrottle = 0;
         this.audio.playEngineStarter(false);
         this.pushNotification(
           'Corte de Motor em Voo',
-          'Modo de autorrotação controlada ativo. Pressione [E] para religar a turbina.',
+          this.isJetActive()
+            ? 'Planando sem empuxo. Pressione [E] para religar a turbina a jato.'
+            : 'Modo de autorrotação controlada ativo. Pressione [E] para religar a turbina.',
           'warning'
         );
         this.emitTelemetry();
@@ -2022,17 +2154,46 @@ export class HelicopterEngine {
     }
   }
 
+  private isJetActive(): boolean {
+    return this.activeSpec.physics.aircraftKind === 'jet';
+  }
+
+  private isPointOnRunwayOrTaxiway(x: number, z: number, margin = 0): boolean {
+    const onRunway =
+      Math.abs(x - RUNWAY_SPEC.x) <= RUNWAY_SPEC.width * 0.5 + margin &&
+      z >= RUNWAY_SPEC.zMin - margin &&
+      z <= RUNWAY_SPEC.zMax + margin;
+    if (onRunway) return true;
+    const tx = RUNWAY_SPEC.taxiway;
+    return (
+      x >= Math.min(tx.x1, tx.x2) - margin &&
+      x <= Math.max(tx.x1, tx.x2) + margin &&
+      Math.abs(z - tx.z) <= tx.width * 0.5 + margin
+    );
+  }
+
   public resetToBase(notify = true): void {
     const basePad = this.helipads[0];
-    this.pos.set(basePad.x, basePad.y, basePad.z);
+    if (this.isJetActive()) {
+      this.pos.set(RUNWAY_SPEC.x, RUNWAY_SPEC.surfaceY, RUNWAY_SPEC.southSpawnZ);
+      this.yaw = 0;
+      this.landedPad = null;
+    } else {
+      this.pos.set(basePad.x, basePad.y, basePad.z);
+      this.yaw = -Math.PI * 0.28;
+      this.landedPad = basePad;
+    }
     this.vel.set(0, 0, 0);
     this.prevVel.set(0, 0, 0);
-    this.yaw = -Math.PI * 0.28;
     this.yawRate = 0;
     this.pitch = 0;
     this.roll = 0;
     this.isLanded = true;
-    this.landedPad = basePad;
+    this.jetRollingOnGround = false;
+    this.jetThrottle = 0;
+    this.jetGearManualOverride = null;
+    this.landingGearTarget = 1;
+    this.stallWarning = false;
     this.fuel = 100;
     this.hull = 100;
     this.rotorRpm = 0;
@@ -2053,6 +2214,7 @@ export class HelicopterEngine {
     this.maxPowerActive = false;
     this.touchdownFxCooldown = 0;
     this.audio.updateFlightSound(0, 0, false);
+    this.audio.silenceJetFlightSound();
 
     if (this.phase === 'damaged' || this.phase === 'paused') {
       this.phase = 'playing';
@@ -2073,7 +2235,7 @@ export class HelicopterEngine {
     if (notify) {
       this.audio.playChime('radio');
       this.pushNotification(
-        'Reposicionado na Base',
+        this.isJetActive() ? 'Reposicionado na Pista 36/18' : 'Reposicionado na Base',
         'Casco reparado e tanque 100% abastecido.',
         'success'
       );
@@ -3167,6 +3329,10 @@ export class HelicopterEngine {
       }
     }
 
+    if (this.isPointOnRunwayOrTaxiway(x, z, 0.5) && currentY >= RUNWAY_SPEC.surfaceY - 2.2) {
+      supportY = Math.max(supportY, RUNWAY_SPEC.surfaceY);
+    }
+
     out.height = supportY;
     out.onRoof = onRoof;
     out.collider = roofCollider;
@@ -3176,6 +3342,84 @@ export class HelicopterEngine {
 
   private sampleSupportSurface(x: number, z: number, currentY: number): SupportSurfaceSample {
     return this.sampleSupportSurfaceInto(x, z, currentY, this._surfScratch);
+  }
+
+  private resolvePlayerTreeCollisions(
+    nextY: number,
+    craftRadius: number,
+    craftHeight: number,
+    isJet: boolean
+  ): number {
+    if (this.treeColliders.length === 0) return nextY;
+    const stamp = ++this.playerTreeQueryStamp;
+    const cxCenter = Math.floor(this.pos.x / PLAYER_TREE_GRID_CELL);
+    const czCenter = Math.floor(this.pos.z / PLAYER_TREE_GRID_CELL);
+
+    for (let ox = -1; ox <= 1; ox++) {
+      for (let oz = -1; oz <= 1; oz++) {
+        const bucket = this.playerTreeGrid.get(playerTreeCellKey(cxCenter + ox, czCenter + oz));
+        if (!bucket) continue;
+        for (let k = 0; k < bucket.length; k++) {
+          const idx = bucket[k];
+          if (this.playerTreeVisitedStamp[idx] === stamp) continue;
+          this.playerTreeVisitedStamp[idx] = stamp;
+
+          const t = this.treeColliders[idx];
+          if (nextY >= t.topY - 0.3 || nextY + craftHeight <= t.baseY) continue;
+
+          const dx = this.pos.x - t.x;
+          const dz = this.pos.z - t.z;
+          const maxPossibleR = t.canopyRadius + craftRadius;
+          const distSq = dx * dx + dz * dz;
+          if (distSq >= maxPossibleR * maxPossibleR) continue;
+
+          const dist = Math.sqrt(distSq);
+          const nx = dist > 0.01 ? dx / dist : 1;
+          const nz = dist > 0.01 ? dz / dist : 0;
+          const speed = Math.hypot(this.vel.x, this.vel.z);
+
+          if (nextY < t.canopyBaseY) {
+            // Solid trunk impact
+            const minDist = t.trunkRadius + craftRadius * 0.85;
+            if (dist < minDist) {
+              this.pos.x = t.x + nx * minDist;
+              this.pos.z = t.z + nz * minDist;
+              const vn = this.vel.x * nx + this.vel.z * nz;
+              if (vn < 0) {
+                this.vel.x -= nx * vn * 1.45;
+                this.vel.z -= nz * vn * 1.45;
+              }
+              if (speed > 5.5 && this.impactCooldown <= 0) {
+                this.registerImpact(
+                  isJet ? Math.max(10, speed * 0.24) : speed * 0.65,
+                  'Colisão com Árvore'
+                );
+              }
+            }
+          } else {
+            // Dense upper canopy branch resistance & gentle upward deflection
+            const crownR = t.canopyRadius + craftRadius * 0.65;
+            if (dist < crownR) {
+              const overlap = (crownR - dist) / Math.max(1, crownR);
+              const push = Math.min(2.2, overlap * (isJet ? 3.0 : 1.6));
+              this.pos.x += nx * push * 0.55;
+              this.pos.z += nz * push * 0.55;
+              nextY += overlap * 0.55;
+              this.vel.x *= 0.94;
+              this.vel.z *= 0.94;
+              this.vel.y = Math.max(this.vel.y, 1.8);
+              if (speed > (isJet ? 28 : 16.5) && this.impactCooldown <= 0) {
+                this.registerImpact(
+                  isJet ? Math.max(7, speed * 0.14) : speed * 0.42,
+                  'Colisão na Copa da Árvore'
+                );
+              }
+            }
+          }
+        }
+      }
+    }
+    return nextY;
   }
 
   private stepFlightPhysics(rawDt: number): void {
@@ -3188,6 +3432,11 @@ export class HelicopterEngine {
     }
     if (this.engineLockedToastCooldown > 0) {
       this.engineLockedToastCooldown = Math.max(0, this.engineLockedToastCooldown - dt);
+    }
+
+    if (this.isJetActive()) {
+      this.stepJetFlightPhysics(dt);
+      return;
     }
 
     const wHeld = this.keys.has('KeyW');
@@ -3572,6 +3821,8 @@ export class HelicopterEngine {
         }
       }
 
+      nextY = this.resolvePlayerTreeCollisions(nextY, heliRadius, heliHeight, false);
+
       const surface = this.sampleSupportSurfaceInto(this.pos.x, this.pos.z, nextY, this._surfHeli);
 
       if (nextY <= surface.height) {
@@ -3753,7 +4004,503 @@ export class HelicopterEngine {
     this.audio.updateFlightSound(this.rotorRpm, load, true, this.maxPowerBlend);
   }
 
+  private stepJetFlightPhysics(dt: number): void {
+    const wHeld = this.keys.has('KeyW');
+    const sHeld = this.keys.has('KeyS');
+    const shiftHeld = this.keys.has('ShiftLeft') || this.keys.has('ShiftRight');
+    const ctrlHeld = this.keys.has('ControlLeft') || this.keys.has('ControlRight');
+    const brakeHeld = sHeld || ctrlHeld;
+
+    const pitchUpHeld =
+      this.keys.has('Space') ||
+      this.keys.has('ArrowUp') ||
+      (!this.isLanded && !this.jetRollingOnGround && shiftHeld && !wHeld);
+    const pitchDownHeld = this.keys.has('ArrowDown');
+    const steerIn =
+      (this.keys.has('KeyA') || this.keys.has('ArrowLeft') || this.keys.has('KeyQ') || this.keys.has('KeyZ') ? 1 : 0) -
+      (this.keys.has('KeyD') || this.keys.has('ArrowRight') || this.keys.has('KeyX') ? 1 : 0);
+    const clampedSteer = THREE.MathUtils.clamp(steerIn, -1, 1);
+
+    const hasFuel = this.fuel > 0.05;
+    if (!hasFuel && (this.engineStatus === 'RUNNING' || this.engineStatus === 'STARTING')) {
+      this.engineStatus = 'STOPPING';
+    }
+
+    // Progressive jet turbine spool-up / running / shutdown state machine
+    if (this.engineStatus === 'OFF') {
+      this.rotorRpm = 0;
+    } else if (this.engineStatus === 'STARTING') {
+      const spoolRate = this.rotorRpm < 0.25 ? 0.2 : 0.32;
+      this.rotorRpm = Math.min(1.0, this.rotorRpm + spoolRate * dt);
+      if (this.rotorRpm >= 0.92) {
+        this.engineStatus = 'RUNNING';
+        this.audio.playChime('radio');
+        this.pushNotification(
+          'Turbina a Jato Pronta (100%)',
+          'Acelere na Pista 36/18 com [W] ou [W+Shift] e puxe [Espaço] / [↑] para decolar!',
+          'success'
+        );
+        this.emitTelemetry();
+      }
+    } else if (this.engineStatus === 'STOPPING') {
+      if (this.isLanded) {
+        const stopRate = 0.14 + this.rotorRpm * 0.28;
+        this.rotorRpm = Math.max(0, this.rotorRpm - stopRate * dt);
+        if (this.rotorRpm <= 0.002) {
+          this.rotorRpm = 0;
+          this.engineStatus = 'OFF';
+          this.emitTelemetry();
+        }
+      } else {
+        this.rotorRpm = THREE.MathUtils.damp(this.rotorRpm, 0.28, 1.5, dt);
+      }
+    }
+
+    const canFly =
+      hasFuel &&
+      (this.engineStatus === 'RUNNING' ||
+        (this.engineStatus === 'STARTING' && this.rotorRpm >= 0.88));
+
+    const phys = this.activeSpec.physics;
+    const turbineMult = 1 + this.upgrades.turbine * 0.095;
+    const speedUpgradeMult = 1 + this.upgrades.turbine * 0.045;
+    const fuelUpgradeMult = 1 / (1 + this.upgrades.aux_tank * 0.18);
+    const stormWindMult = Math.max(0.25, 1 - this.upgrades.reinforced_hull * 0.25);
+    const hardLandingThresholdEff = phys.hardLandingThreshold + this.upgrades.reinforced_hull * 1.4;
+
+    const tuning = this.flightTuning.player;
+    const rollSens = tuning.rollSensitivity;
+    const yawSens = tuning.yawSensitivity;
+    const dampMult = tuning.damping;
+    const flightAssist = tuning.flightAssist;
+
+    const afterburnerRequested = canFly && wHeld && shiftHeld;
+    this.maxPowerActive = afterburnerRequested;
+    this.maxPowerBlend = THREE.MathUtils.damp(
+      this.maxPowerBlend,
+      afterburnerRequested ? 1 : 0,
+      afterburnerRequested ? 3.2 : 2.6,
+      dt
+    );
+    if (this.maxPowerBlend < 0.002) this.maxPowerBlend = 0;
+
+    // Smooth jet throttle control (0..1)
+    let targetThrottle = 0;
+    if (!canFly) {
+      targetThrottle = 0;
+    } else if (afterburnerRequested) {
+      targetThrottle = 1.0;
+    } else if (wHeld) {
+      targetThrottle = 0.78;
+    } else if (brakeHeld) {
+      targetThrottle = 0;
+    } else if (this.isLanded || this.jetRollingOnGround) {
+      targetThrottle = 0;
+    } else {
+      // Sustained tactical cruise floor while airborne so the pilot doesn't stall just releasing W
+      targetThrottle = 0.56;
+    }
+    this.jetThrottle = THREE.MathUtils.damp(
+      this.jetThrottle,
+      targetThrottle,
+      wHeld || brakeHeld ? 3.8 : 1.65,
+      dt
+    );
+
+    if (this.engineStatus === 'RUNNING') {
+      const targetN1 = 0.92 + this.jetThrottle * 0.08 + this.maxPowerBlend * 0.08;
+      this.rotorRpm = THREE.MathUtils.damp(this.rotorRpm, targetN1, 3.4, dt);
+    }
+
+    this.prevVel.copy(this.vel);
+    const prevX = this.pos.x;
+    const prevZ = this.pos.z;
+
+    const sinY = Math.sin(this.yaw);
+    const cosY = Math.cos(this.yaw);
+    _vecForward.set(-sinY, 0, -cosY);
+    _vecRight.set(cosY, 0, -sinY);
+
+    let forwardSpeed = Math.max(0, this.vel.x * _vecForward.x + this.vel.z * _vecForward.z);
+    const onRunwayNow = this.isPointOnRunwayOrTaxiway(this.pos.x, this.pos.z, 2.5);
+
+    if (this.isLanded || this.jetRollingOnGround) {
+      this.stallWarning = false;
+      this.jetGearManualOverride = null;
+      this.landingGearTarget = 1;
+
+      if ((wHeld || pitchUpHeld) && !canFly && this.engineLockedToastCooldown <= 0) {
+        this.engineLockedToastCooldown = 3.2;
+        if (this.engineStatus === 'STARTING') {
+          this.pushNotification(
+            `Aguarde a Turbina (${Math.round(this.rotorRpm * 100)}%)`,
+            'Turbina a jato acelerando. Decolagem liberada aos 88%.',
+            'info'
+          );
+        } else {
+          this.pushNotification(
+            'Turbina Desligada',
+            'Pressione [E] ou clique em MOTOR para iniciar a turbina a jato.',
+            'warning'
+          );
+        }
+      }
+
+      // Ground roll acceleration + airbrake/wheel braking + nose-wheel steering
+      const groundThrust = canFly
+        ? (this.jetThrottle * (afterburnerRequested ? 58 : 38)) * turbineMult
+        : 0;
+      const rollDrag = brakeHeld ? 0.95 : 0.08;
+      forwardSpeed = Math.max(0, forwardSpeed + groundThrust * dt);
+      forwardSpeed *= Math.exp(-rollDrag * dt);
+      if (brakeHeld) {
+        forwardSpeed = Math.max(0, forwardSpeed - 22 * dt);
+      }
+
+      if (forwardSpeed > 2.2) {
+        this.isLanded = false;
+        this.jetRollingOnGround = true;
+        this.landedPad = null;
+        const steerScale = THREE.MathUtils.clamp(forwardSpeed / 14, 0.28, 1.0);
+        this.yawRate = THREE.MathUtils.damp(
+          this.yawRate,
+          clampedSteer * 0.78 * yawSens * steerScale,
+          7 * dampMult,
+          dt
+        );
+        this.yaw += this.yawRate * dt;
+      } else {
+        forwardSpeed = 0;
+        this.vel.set(0, 0, 0);
+        this.isLanded = true;
+        this.jetRollingOnGround = false;
+        this.yawRate = THREE.MathUtils.damp(this.yawRate, 0, 9, dt);
+      }
+
+      const sinN = Math.sin(this.yaw);
+      const cosN = Math.cos(this.yaw);
+      this.vel.x = -sinN * forwardSpeed;
+      this.vel.z = -cosN * forwardSpeed;
+      this.vel.y = 0;
+
+      this.pos.x += this.vel.x * dt;
+      this.pos.z += this.vel.z * dt;
+
+      const groundSurf = this.sampleSupportSurfaceInto(this.pos.x, this.pos.z, this.pos.y + 3, this._surfHeli);
+      const overWaterNow =
+        !groundSurf.onRoof && !groundSurf.helipad && isOverWater(this.pos.x, this.pos.z);
+
+      if (overWaterNow) {
+        this.jetRollingOnGround = false;
+        this.isLanded = false;
+        this.pos.y = groundSurf.height + 0.35;
+        if (this.impactCooldown <= 0) {
+          this.registerImpact(Math.max(10, forwardSpeed * 0.45), 'Saída de Pista na Água');
+        }
+      } else {
+        this.pos.y = groundSurf.height;
+      }
+
+      // Runway liftoff rotation when reaching rotation speed Vr (~42 m/s / ~82 KTS)
+      const rotateSpeed = 42;
+      const autoAssistLiftoff = flightAssist && forwardSpeed >= 76 && wHeld && !brakeHeld;
+      if (canFly && forwardSpeed >= rotateSpeed && (pitchUpHeld || autoAssistLiftoff)) {
+        this.isLanded = false;
+        this.jetRollingOnGround = false;
+        this.landedPad = null;
+        this.pitch = 0.22;
+        this.vel.y = Math.max(5.5, (forwardSpeed - rotateSpeed) * 0.35 + 4.5);
+        this.audio.playTouchdown(true);
+      } else {
+        const noseLightPitch = forwardSpeed > 32 && pitchUpHeld ? 0.065 : 0;
+        this.pitch = THREE.MathUtils.damp(this.pitch, noseLightPitch, 7, dt);
+        this.roll = THREE.MathUtils.damp(this.roll, 0, 8, dt);
+      }
+
+      // Runway HQ auto-refuel & repair when stationary on Runway 36/18 or Airbase
+      if (this.isLanded && (onRunwayNow || groundSurf.helipad?.isBase)) {
+        if (this.fuel < 99.8 || this.hull < 99.8) {
+          this.fuel = Math.min(100, this.fuel + dt * 22);
+          this.hull = Math.min(100, this.hull + dt * 26);
+          if (this.refuelToastCooldown <= 0 && this.fuel > 99.5 && this.hull > 99.5) {
+            this.refuelToastCooldown = 6;
+            this.audio.playChime('bonus');
+            this.pushNotification(
+              'Pista 36/18: Manutenção Completa',
+              'Combustível e célula restaurados a 100%.',
+              'success'
+            );
+          }
+        }
+      }
+    } else {
+      // === AIRBORNE SUPERSONIC FIGHTER JET AERODYNAMICS ===
+      const maxRollAngle = THREE.MathUtils.clamp(1.22 * rollSens, 0.72, 1.34);
+      const targetRoll = clampedSteer * maxRollAngle;
+
+      if (flightAssist) {
+        this.roll = THREE.MathUtils.damp(
+          this.roll,
+          clampedSteer !== 0 ? targetRoll : 0,
+          (clampedSteer !== 0 ? 5.2 : 3.2) * dampMult,
+          dt
+        );
+      } else if (clampedSteer !== 0) {
+        this.roll = THREE.MathUtils.damp(this.roll, targetRoll, 4.6 * dampMult, dt);
+      } else {
+        this.roll = THREE.MathUtils.damp(this.roll, 0, 0.22 * dampMult, dt);
+      }
+
+      // Coordinated banked turn: aircraft roll carves wide, smooth turning arcs
+      const speedTurnAuthority = THREE.MathUtils.clamp(forwardSpeed / 52, 0.45, 1.25);
+      const targetYawRate =
+        (clampedSteer * 0.36 + Math.sin(this.roll) * 1.12) *
+        phys.yawRate *
+        yawSens *
+        speedTurnAuthority;
+      this.yawRate = THREE.MathUtils.damp(this.yawRate, targetYawRate, 5.4 * dampMult, dt);
+      this.yaw += this.yawRate * dt;
+
+      // Pitch control (Space / ArrowUp = Nose UP, ArrowDown = Nose DOWN)
+      const pitchInput = (pitchUpHeld ? 1 : 0) - (pitchDownHeld ? 1 : 0);
+      if (pitchInput !== 0) {
+        const targetPitch = pitchInput > 0 ? 0.78 : -0.74;
+        this.pitch = THREE.MathUtils.damp(this.pitch, targetPitch, 3.2 * dampMult, dt);
+      } else if (flightAssist) {
+        this.pitch = THREE.MathUtils.damp(this.pitch, 0.012, 2.2 * dampMult, dt);
+      } else {
+        this.pitch = THREE.MathUtils.damp(this.pitch, 0, 0.18 * dampMult, dt);
+      }
+
+      // Forward airspeed model: turbine + afterburner thrust vs aerodynamic drag & climb gravity
+      const effNormalSpeed = phys.normalSpeed * speedUpgradeMult;
+      const effMaxSpeed = phys.maxSpeed * speedUpgradeMult;
+      const targetSpeed = canFly
+        ? THREE.MathUtils.lerp(
+            brakeHeld ? 26 : effNormalSpeed * THREE.MathUtils.clamp(this.jetThrottle / 0.78, 0.35, 1.0),
+            effMaxSpeed,
+            this.maxPowerBlend
+          )
+        : 24;
+
+      const accelLambda = afterburnerRequested
+        ? 1.45 * turbineMult
+        : brakeHeld
+          ? 1.85
+          : wHeld
+            ? 1.05 * turbineMult
+            : 0.55;
+      forwardSpeed = THREE.MathUtils.damp(forwardSpeed, targetSpeed, accelLambda, dt);
+
+      // Potential/kinetic energy exchange during steep climbs and dives
+      forwardSpeed -= Math.sin(this.pitch) * 26 * dt;
+      forwardSpeed = THREE.MathUtils.clamp(forwardSpeed, 14, effMaxSpeed * 1.12);
+
+      // Wing lift & stall physics below ~36 m/s (~70 KTS)
+      const stallSpeed = 36;
+      const isStalling = forwardSpeed < stallSpeed || !canFly;
+      this.stallWarning = forwardSpeed < stallSpeed;
+
+      let targetVy = Math.sin(this.pitch) * forwardSpeed * 0.88;
+      if (isStalling) {
+        const deficit = THREE.MathUtils.clamp((stallSpeed - forwardSpeed) / stallSpeed, 0.15, 1.0);
+        targetVy -= deficit * 18.5;
+        if (!pitchUpHeld) {
+          this.pitch = THREE.MathUtils.damp(this.pitch, -0.32, 1.4, dt);
+        }
+      }
+
+      // Subtle storm / blizzard turbulence
+      if (this.weather === 'STORM' || this.weather === 'BLIZZARD') {
+        const turb = (this.weather === 'STORM' ? 1.8 : 1.3) * stormWindMult;
+        targetVy += Math.sin(this.elapsedSec * 2.4) * turb;
+      }
+
+      this.vel.y = THREE.MathUtils.damp(this.vel.y, targetVy, 3.8, dt);
+
+      const sinN = Math.sin(this.yaw);
+      const cosN = Math.cos(this.yaw);
+      this.vel.x = -sinN * forwardSpeed;
+      this.vel.z = -cosN * forwardSpeed;
+
+      this.pos.x += this.vel.x * dt;
+      this.pos.z += this.vel.z * dt;
+      let nextY = this.pos.y + this.vel.y * dt;
+
+      if (nextY > 1400) {
+        nextY = 1400;
+        if (this.vel.y > 0) this.vel.y = 0;
+      }
+
+      // Solid structural collision check (buildings, towers, oil rigs)
+      const jetRadius = 3.8;
+      const jetHeight = 3.4;
+      if (
+        this.colliders.length > 0 &&
+        this.pos.x > this.collidersMinX - jetRadius &&
+        this.pos.x < this.collidersMaxX + jetRadius &&
+        this.pos.z > this.collidersMinZ - jetRadius &&
+        this.pos.z < this.collidersMaxZ + jetRadius
+      ) {
+        for (let i = 0; i < this.colliders.length; i++) {
+          const c = this.colliders[i];
+          if (nextY >= c.topY - 0.35) continue;
+          if (nextY + jetHeight <= c.baseY) continue;
+
+          const minX = c.minX - jetRadius;
+          const maxX = c.maxX + jetRadius;
+          const minZ = c.minZ - jetRadius;
+          const maxZ = c.maxZ + jetRadius;
+
+          if (this.pos.x > minX && this.pos.x < maxX && this.pos.z > minZ && this.pos.z < maxZ) {
+            const penLeft = Math.abs(this.pos.x - minX);
+            const penRight = Math.abs(maxX - this.pos.x);
+            const penFront = Math.abs(this.pos.z - minZ);
+            const penBack = Math.abs(maxZ - this.pos.z);
+            const minPen = Math.min(penLeft, penRight, penFront, penBack);
+
+            if (minPen === penLeft) {
+              this.pos.x = minX;
+              this.vel.x = -Math.abs(this.vel.x) * 0.45 - 6;
+            } else if (minPen === penRight) {
+              this.pos.x = maxX;
+              this.vel.x = Math.abs(this.vel.x) * 0.45 + 6;
+            } else if (minPen === penFront) {
+              this.pos.z = minZ;
+              this.vel.z = -Math.abs(this.vel.z) * 0.45 - 6;
+            } else {
+              this.pos.z = maxZ;
+              this.vel.z = Math.abs(this.vel.z) * 0.45 + 6;
+            }
+
+            if (this.impactCooldown <= 0) {
+              this.registerImpact(Math.max(12, forwardSpeed * 0.28), 'Colisão Estrutural');
+            }
+          }
+        }
+      }
+
+      nextY = this.resolvePlayerTreeCollisions(nextY, jetRadius, jetHeight, true);
+
+      // Ground / Runway / Ocean touchdown check
+      const surface = this.sampleSupportSurfaceInto(this.pos.x, this.pos.z, nextY, this._surfHeli);
+      if (nextY <= surface.height) {
+        const overWaterNow =
+          !surface.onRoof && !surface.helipad && isOverWater(this.pos.x, this.pos.z);
+        const descentSpeed = Math.max(0, -this.vel.y);
+
+        if (overWaterNow) {
+          nextY = surface.height + 0.35;
+          this.vel.y = 0;
+          _vecCamLookAt.set(this.pos.x, nextY, this.pos.z);
+          this.spawnBurst(_vecCamLookAt, 14, 10, 'spray');
+          if (this.impactCooldown <= 0) {
+            this.registerImpact(Math.max(12, descentSpeed + forwardSpeed * 0.16), 'Impacto na Água');
+          }
+        } else {
+          // Zero upward bounce on runway / terrain touchdown -> transition smoothly into ground roll!
+          nextY = surface.height;
+          this.vel.y = 0;
+          const gearDown = this.landingGearTarget >= 0.55;
+          const wingsLevel = Math.abs(this.roll) < 0.38;
+
+          let hadDamage = false;
+          if (!gearDown) {
+            hadDamage = true;
+            if (this.impactCooldown <= 0) {
+              this.registerImpact(16, 'Pouso Sem Trem de Pouso!');
+            }
+          } else if (!wingsLevel || descentSpeed > hardLandingThresholdEff) {
+            hadDamage = true;
+            if (this.impactCooldown <= 0) {
+              this.registerImpact(Math.max(8, descentSpeed * 0.9), 'Pouso Brusco');
+            }
+          }
+
+          if (this.touchdownFxCooldown <= 0) {
+            this.touchdownFxCooldown = 0.55;
+            this.audio.playTouchdown(!hadDamage);
+            _vecCamLookAt.set(this.pos.x, nextY + 0.15, this.pos.z);
+            this.spawnBurst(_vecCamLookAt, 6, 4.5, 'dust');
+          }
+
+          this.roll = 0;
+          this.pitch = 0;
+          if (forwardSpeed >= 3.2) {
+            this.jetRollingOnGround = true;
+            this.isLanded = false;
+            if (!hadDamage && this.isPointOnRunwayOrTaxiway(this.pos.x, this.pos.z, 2.5)) {
+              this.careerStats.perfectLandings += 1;
+              this.careerStats.currentPerfectStreak += 1;
+              if (this.careerStats.currentPerfectStreak > this.careerStats.bestPerfectStreak) {
+                this.careerStats.bestPerfectStreak = this.careerStats.currentPerfectStreak;
+              }
+              this.pushNotification(
+                'Toque na Pista 36/18!',
+                'Segure [S] ou [Ctrl] para acionar os freios até parar.',
+                'success'
+              );
+              this.checkAchievements();
+              this.persistProgress();
+            }
+          } else {
+            this.isLanded = true;
+            this.jetRollingOnGround = false;
+            this.vel.set(0, 0, 0);
+            this.landedPad = surface.helipad;
+          }
+        }
+      }
+
+      this.pos.y = nextY;
+    }
+
+    // Accumulate distance/flight stats & fuel burn
+    if (!this.isLanded) {
+      this.careerStats.flightSeconds += dt;
+      this.careerStats.distanceMeters += Math.hypot(this.pos.x - prevX, this.pos.z - prevZ);
+      const curKm = Math.floor(this.careerStats.distanceMeters / 1000);
+      if (curKm > this.lastAchieveDistKm) {
+        this.lastAchieveDistKm = curKm;
+        this.checkAchievements();
+      }
+      this.statsSaveAccum += dt;
+      if (this.statsSaveAccum >= 8) {
+        this.statsSaveAccum = 0;
+        this.persistProgress();
+      }
+    }
+
+    if (this.engineStatus === 'RUNNING' || this.engineStatus === 'STARTING') {
+      const abBurnMult = 1 + this.maxPowerBlend * 1.45;
+      const fuelBurn =
+        (0.036 + this.jetThrottle * 0.055) *
+        phys.fuelBurnMult *
+        fuelUpgradeMult *
+        abBurnMult *
+        dt;
+      this.fuel = Math.max(0, this.fuel - fuelBurn);
+    }
+
+    this.stepBambiBucket(dt);
+    const speedNorm = THREE.MathUtils.clamp(forwardSpeed / 190, 0, 1.2);
+    this.audio.updateJetFlightSound(
+      this.rotorRpm,
+      this.jetThrottle,
+      speedNorm,
+      this.maxPowerBlend,
+      true
+    );
+  }
+
   private stepBambiBucket(dt: number): void {
+    if (this.isJetActive()) {
+      this.heli.bucketPivot.visible = false;
+      this.bucketDeployed = false;
+      this.isScoopingWater = false;
+      this.isDumpingWater = false;
+      return;
+    }
     const phys = this.activeSpec.physics;
     const waterCapUpgradeMult = 1 + this.upgrades.aux_tank * 0.18;
     const drainRate = 26 / (phys.waterCapacityMult * waterCapUpgradeMult);
@@ -4095,16 +4842,32 @@ export class HelicopterEngine {
         : this.sampleSupportSurfaceInto(this.pos.x, this.pos.z, this.pos.y, this._surfHeli);
     const agl = Math.max(0, this.pos.y - surf.height);
 
-    // Automatic retractable tricycle landing gear (AS365 N3 Dauphin):
-    // Retracts smoothly when climbing into cruise flight; deploys automatically on approach / hover near ground
+    // Automatic retractable tricycle landing gear (AS365 N3 Dauphin & F-16C Falcão):
     if (this.heli.updateLandingGear) {
       const horizSpeed = Math.hypot(this.vel.x, this.vel.z);
-      if (this.isLanded || agl < 15 || (agl < 22 && horizSpeed < 10)) {
-        this.landingGearTarget = 1;
-      } else if (agl > 22 && horizSpeed > 13) {
-        this.landingGearTarget = 0;
+      if (this.isJetActive()) {
+        if (this.isLanded || this.jetRollingOnGround) {
+          this.landingGearTarget = 1;
+        } else if (this.jetGearManualOverride !== null) {
+          this.landingGearTarget = this.jetGearManualOverride ? 1 : 0;
+        } else if (agl < 32 && horizSpeed < 88) {
+          this.landingGearTarget = 1;
+        } else if (agl > 12) {
+          this.landingGearTarget = 0;
+        }
+      } else {
+        if (this.isLanded || agl < 15 || (agl < 22 && horizSpeed < 10)) {
+          this.landingGearTarget = 1;
+        } else if (agl > 22 && horizSpeed > 13) {
+          this.landingGearTarget = 0;
+        }
       }
       this.heli.updateLandingGear(dt, this.landingGearTarget);
+    }
+
+    if (this.heli.updateJetEffects) {
+      const jetSpeed = Math.hypot(this.vel.x, this.vel.z);
+      this.heli.updateJetEffects(dt, this.jetThrottle, this.maxPowerBlend, jetSpeed, this.roll);
     }
 
     this.heli.landingMarker.position.set(this.pos.x, surf.height + 0.14, this.pos.z);
@@ -4131,6 +4894,18 @@ export class HelicopterEngine {
     const sinY = Math.sin(this.yaw);
     const cosY = Math.cos(this.yaw);
     const speed = Math.hypot(this.vel.x, this.vel.z);
+    if (this.isJetActive()) {
+      const jetSpeedNorm = THREE.MathUtils.clamp(speed / 185, 0, 1);
+      const backDist = 17.8 + jetSpeedNorm * 6.8;
+      const heightOffset = 5.4;
+      outPos.set(
+        this.pos.x + sinY * backDist,
+        Math.max(OCEAN_LEVEL + 2.2, this.pos.y + heightOffset),
+        this.pos.z + cosY * backDist
+      );
+      outLook.set(this.pos.x - sinY * 14, this.pos.y + 1.8, this.pos.z - cosY * 14);
+      return;
+    }
     const speedNorm = THREE.MathUtils.clamp(speed / 65, 0, 1);
     const backDist = 19.6 + speedNorm * 6.4;
     const heightOffset = 7.8;
@@ -4517,9 +5292,11 @@ export class HelicopterEngine {
       this.camera.position.copy(this.camPosCurrent);
 
       const speedKnots = speed * 1.94384;
-      const normalFovBoost = THREE.MathUtils.clamp((speedKnots / 90) * 3.2, 0, 3.2);
-      const cruiseFovBoost = THREE.MathUtils.clamp(((speedKnots - 85) / 80) * 8.2, 0, 8.2);
-      const targetFov = 58 + normalFovBoost + cruiseFovBoost;
+      const targetFov = this.isJetActive()
+        ? 58 + THREE.MathUtils.clamp(speedKnots / 365, 0, 1) * 15.5
+        : 58 +
+          THREE.MathUtils.clamp((speedKnots / 90) * 3.2, 0, 3.2) +
+          THREE.MathUtils.clamp(((speedKnots - 85) / 80) * 8.2, 0, 8.2);
       this.camera.fov = THREE.MathUtils.damp(this.camera.fov, targetFov, 3.6, dt);
       this.camera.updateProjectionMatrix();
 
@@ -5076,11 +5853,17 @@ export class HelicopterEngine {
       companyName: this.companyName,
       activeHelicopterId: this.activeHelicopterId,
       activeHelicopterName: this.activeSpec.name,
+      aircraftKind: this.activeSpec.physics.aircraftKind ?? 'helicopter',
+      jetThrottlePercent: Math.round(this.jetThrottle * 100),
+      landingGearDown: this.landingGearTarget >= 0.5,
+      stallWarning: this.stallWarning,
+      machNumber: Math.round((horizSpeedMs / 340.3) * 100) / 100,
       hasIntegratedTank: this.activeSpec.physics.hasIntegratedTank,
       unlockedHelicopters: [...this.unlockedHelicopters],
       upgrades: { ...this.upgrades },
       liveryId: this.liveryId,
       money: this.money,
+      infiniteMoney: this.infiniteMoney,
       xp: this.xp,
       xpToNextLevel: this.level * 120,
       level: this.level,
@@ -5186,6 +5969,7 @@ export class HelicopterEngine {
         this.rotorRpm =
           this.phase === 'title' ? 0 : Math.max(0, this.rotorRpm - dt * 0.35);
         this.audio.updateFlightSound(this.rotorRpm, 0, false);
+        this.audio.silenceJetFlightSound();
         this.audio.updateWaterSound('none');
       }
 

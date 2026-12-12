@@ -71,11 +71,17 @@ const INITIAL_TELEMETRY: TelemetryState = {
   companyName: DEFAULT_COMPANY_NAME,
   activeHelicopterId: 'wren',
   activeHelicopterName: 'AS365 N3 Dauphin',
+  aircraftKind: 'helicopter',
+  jetThrottlePercent: 0,
+  landingGearDown: true,
+  stallWarning: false,
+  machNumber: 0,
   hasIntegratedTank: false,
-  unlockedHelicopters: ['mayfly', 'wren'],
+  unlockedHelicopters: ['mayfly', 'wren', 'falcon'],
   upgrades: createDefaultUpgrades(),
   liveryId: 'default',
   money: 0,
+  infiniteMoney: true,
   xp: 0,
   xpToNextLevel: 120,
   level: 1,
@@ -293,6 +299,10 @@ export default function App() {
 
   const handleGraphicsQualityChange = useCallback((quality: GraphicsQuality) => {
     engineRef.current?.setGraphicsQuality(quality);
+  }, []);
+
+  const handleToggleInfiniteMoney = useCallback(() => {
+    engineRef.current?.toggleInfiniteMoney();
   }, []);
 
   const handleToggleControls = useCallback(() => {
@@ -518,6 +528,43 @@ export default function App() {
                   ))}
                 </div>
               </div>
+
+              <div className="pt-2 border-t border-slate-800/90 flex items-center justify-between gap-2 text-[11px] font-mono-tech">
+                <span className="text-slate-300">
+                  Dinheiro Infinito{' '}
+                  <span className="text-slate-500">
+                    ({telemetry.infiniteMoney ? 'Saldo $∞' : 'Saldo Normal'})
+                  </span>
+                </span>
+                <div className="grid grid-cols-2 gap-1 bg-slate-950/90 p-0.5 rounded-md border border-slate-800 shrink-0">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      if (!telemetry.infiniteMoney) handleToggleInfiniteMoney();
+                    }}
+                    className={`px-2 py-0.5 rounded text-[10px] font-bold transition-colors cursor-pointer border ${
+                      telemetry.infiniteMoney
+                        ? 'bg-emerald-500/25 text-emerald-300 border-emerald-400/50'
+                        : 'text-slate-400 hover:text-slate-200 border-transparent'
+                    }`}
+                  >
+                    ON
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      if (telemetry.infiniteMoney) handleToggleInfiniteMoney();
+                    }}
+                    className={`px-2 py-0.5 rounded text-[10px] font-bold transition-colors cursor-pointer border ${
+                      !telemetry.infiniteMoney
+                        ? 'bg-amber-500/25 text-amber-300 border-amber-400/50'
+                        : 'text-slate-400 hover:text-slate-200 border-transparent'
+                    }`}
+                  >
+                    OFF
+                  </button>
+                </div>
+              </div>
             </div>
 
             <div className="mt-4 flex flex-col gap-2">
@@ -584,6 +631,8 @@ export default function App() {
         <FlightSettingsModal
           tuning={telemetry.flightTuning}
           activeHelicopterName={telemetry.activeHelicopterName}
+          infiniteMoney={telemetry.infiniteMoney}
+          onToggleInfiniteMoney={handleToggleInfiniteMoney}
           onUpdate={handleUpdateFlightTuning}
           onClose={handleCloseFlightSettings}
         />
@@ -609,7 +658,9 @@ export default function App() {
             <div className="mt-5 p-3 rounded-lg bg-slate-900 border border-slate-800 flex items-center justify-between text-xs font-mono-tech">
               <span className="text-slate-400">CAIXA DA EMPRESA</span>
               <span className="text-emerald-400 font-bold">
-                ${telemetry.money.toLocaleString('pt-BR')}
+                {telemetry.infiniteMoney
+                  ? '$∞ · Ilimitado'
+                  : `$${telemetry.money.toLocaleString('pt-BR')}`}
               </span>
             </div>
 

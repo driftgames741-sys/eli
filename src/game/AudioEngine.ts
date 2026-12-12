@@ -42,6 +42,13 @@ export class AudioEngine {
   private rotorLfoGain: GainNode | null = null;
   private turbineOsc: OscillatorNode | null = null;
   private turbineGain: GainNode | null = null;
+  private jetTurbineOsc: OscillatorNode | null = null;
+  private jetTurbineFilter: BiquadFilterNode | null = null;
+  private jetTurbineGain: GainNode | null = null;
+  private jetExhaustFilter: BiquadFilterNode | null = null;
+  private jetExhaustGain: GainNode | null = null;
+  private jetAfterburnerFilter: BiquadFilterNode | null = null;
+  private jetAfterburnerGain: GainNode | null = null;
   private readonly partnerChannels: PartnerAudioChannel[] = [];
 
   // Water, storm rain & howling cold blizzard wind continuous noise channels
@@ -161,6 +168,65 @@ export class AudioEngine {
       turbineOsc.connect(turbineFilter);
       turbineFilter.connect(turbineGain);
       turbineGain.connect(compressor);
+
+      // Pre-allocated Fighter Jet propulsion channels (turbine whine + jet exhaust roar + afterburner rumble)
+      const jetTurbineOsc = ctx.createOscillator();
+      jetTurbineOsc.type = 'sawtooth';
+      jetTurbineOsc.frequency.value = 340;
+      this.jetTurbineOsc = jetTurbineOsc;
+
+      const jetTurbineFilter = ctx.createBiquadFilter();
+      jetTurbineFilter.type = 'bandpass';
+      jetTurbineFilter.frequency.value = 980;
+      jetTurbineFilter.Q.value = 2.4;
+      this.jetTurbineFilter = jetTurbineFilter;
+
+      const jetTurbineGain = ctx.createGain();
+      jetTurbineGain.gain.value = 0;
+      this.jetTurbineGain = jetTurbineGain;
+
+      jetTurbineOsc.connect(jetTurbineFilter);
+      jetTurbineFilter.connect(jetTurbineGain);
+      jetTurbineGain.connect(compressor);
+      jetTurbineOsc.start();
+
+      const jetExhaustSrc = ctx.createBufferSource();
+      jetExhaustSrc.buffer = pinkBuffer;
+      jetExhaustSrc.loop = true;
+
+      const jetExhaustFilter = ctx.createBiquadFilter();
+      jetExhaustFilter.type = 'bandpass';
+      jetExhaustFilter.frequency.value = 320;
+      jetExhaustFilter.Q.value = 0.72;
+      this.jetExhaustFilter = jetExhaustFilter;
+
+      const jetExhaustGain = ctx.createGain();
+      jetExhaustGain.gain.value = 0;
+      this.jetExhaustGain = jetExhaustGain;
+
+      jetExhaustSrc.connect(jetExhaustFilter);
+      jetExhaustFilter.connect(jetExhaustGain);
+      jetExhaustGain.connect(compressor);
+      jetExhaustSrc.start();
+
+      const jetAbSrc = ctx.createBufferSource();
+      jetAbSrc.buffer = pinkBuffer;
+      jetAbSrc.loop = true;
+
+      const jetAfterburnerFilter = ctx.createBiquadFilter();
+      jetAfterburnerFilter.type = 'lowpass';
+      jetAfterburnerFilter.frequency.value = 140;
+      jetAfterburnerFilter.Q.value = 1.15;
+      this.jetAfterburnerFilter = jetAfterburnerFilter;
+
+      const jetAfterburnerGain = ctx.createGain();
+      jetAfterburnerGain.gain.value = 0;
+      this.jetAfterburnerGain = jetAfterburnerGain;
+
+      jetAbSrc.connect(jetAfterburnerFilter);
+      jetAfterburnerFilter.connect(jetAfterburnerGain);
+      jetAfterburnerGain.connect(compressor);
+      jetAbSrc.start();
 
       // 2 Pre-allocated Spatial Partner Helicopter Channels (Eli 1 & Eli 2) with individual timbre & StereoPanner
       this.partnerChannels.length = 0;
@@ -689,12 +755,96 @@ export class AudioEngine {
     }
   }
 
+  public silenceJetFlightSound(): void {
+    if (!this.initialized || !this.ctx) return;
+    const t = this.ctx.currentTime;
+    if (this.jetTurbineGain) this.jetTurbineGain.gain.setTargetAtTime(0, t, 0.05);
+    if (this.jetExhaustGain) this.jetExhaustGain.gain.setTargetAtTime(0, t, 0.05);
+    if (this.jetAfterburnerGain) this.jetAfterburnerGain.gain.setTargetAtTime(0, t, 0.05);
+  }
+
+  public updateJetFlightSound(
+    rpmNorm: number,
+    throttleNorm: number,
+    speedNorm: number,
+    afterburnerNorm: number,
+    active: boolean
+  ): void {
+    if (!this.initialized || !this.ctx) return;
+    const t = this.ctx.currentTime;
+
+    // Ensure helicopter rotor chop is completely silent while flying the jet
+    if (this.rotorGain) this.rotorGain.gain.setTargetAtTime(0, t, 0.04);
+    if (this.rotorLfoGain) this.rotorLfoGain.gain.setTargetAtTime(0, t, 0.04);
+    if (this.turbineGain) this.turbineGain.gain.setTargetAtTime(0, t, 0.04);
+
+    if (
+      !this.jetTurbineOsc ||
+      !this.jetTurbineFilter ||
+      !this.jetTurbineGain ||
+      !this.jetExhaustFilter ||
+      !this.jetExhaustGain ||
+      !this.jetAfterburnerFilter ||
+      !this.jetAfterburnerGain
+    ) {
+      return;
+    }
+
+    const rpm = Math.max(0, Math.min(1.2, rpmNorm));
+    if (!active || rpm <= 0.005) {
+      this.jetTurbineGain.gain.setTargetAtTime(0, t, 0.05);
+      this.jetExhaustGain.gain.setTargetAtTime(0, t, 0.05);
+      this.jetAfterburnerGain.gain.setTargetAtTime(0, t, 0.05);
+      return;
+    }
+
+    const thr = Math.max(0, Math.min(1, throttleNorm));
+    const spd = Math.max(0, Math.min(1.2, speedNorm));
+    const ab = Math.max(0, Math.min(1, afterburnerNorm));
+    const rpmRamp = Math.min(1, rpm / 0.35);
+
+    this.jetTurbineOsc.frequency.setTargetAtTime(
+      290 + rpm * 460 + thr * 280 + ab * 140,
+      t,
+      0.06
+    );
+    this.jetTurbineFilter.frequency.setTargetAtTime(
+      760 + rpm * 850 + thr * 620,
+      t,
+      0.06
+    );
+    this.jetTurbineGain.gain.setTargetAtTime(
+      (0.012 + rpm * 0.022 + thr * 0.014) * rpmRamp,
+      t,
+      0.06
+    );
+
+    this.jetExhaustFilter.frequency.setTargetAtTime(
+      210 + rpm * 220 + thr * 460 + spd * 340 + ab * 520,
+      t,
+      0.07
+    );
+    this.jetExhaustGain.gain.setTargetAtTime(
+      (0.025 + rpm * 0.055 + thr * 0.145 + spd * 0.05 + ab * 0.095) * rpmRamp,
+      t,
+      0.06
+    );
+
+    this.jetAfterburnerFilter.frequency.setTargetAtTime(115 + ab * 165, t, 0.06);
+    this.jetAfterburnerGain.gain.setTargetAtTime(
+      (ab > 0.03 ? 0.06 + ab * 0.22 : 0) * rpmRamp,
+      t,
+      0.06
+    );
+  }
+
   public updateFlightSound(
     rpmNorm: number,
     throttleLoad: number,
     active: boolean,
     maxPowerNorm = 0
   ): void {
+    this.silenceJetFlightSound();
     if (
       !this.initialized ||
       !this.ctx ||

@@ -126,7 +126,7 @@ export class SpatialLODManager {
       weather === 'FOG' ? 0.68 : weather === 'BLIZZARD' ? 0.78 : weather === 'STORM' ? 0.88 : 1.0;
 
     const qualityMult =
-      quality === 'ultra' ? 0.95 : quality === 'high' ? 0.84 : quality === 'medium' ? 0.72 : 0.62;
+      quality === 'ultra' ? 1.0 : quality === 'high' ? 0.90 : quality === 'medium' ? 0.78 : 0.66;
 
     // 1. Frustum + Strict Squared-Distance Culling for Vegetation & Macro Sectors (zero Math.sqrt)
     for (let i = 0; i < this.foliageChunks.length; i++) {
@@ -134,8 +134,8 @@ export class SpatialLODManager {
       let show = frustum.intersectsSphere(ch.sphere);
       if (show) {
         const baseDist = quality === 'low' ? ch.maxDistLow : ch.maxDistHigh * qualityMult;
-        const maxDist = Math.max(200, baseDist * weatherDistMult);
-        const cutoff = maxDist + ch.sphere.radius * 0.75;
+        const maxDist = Math.max(240, baseDist * weatherDistMult);
+        const cutoff = maxDist + ch.sphere.radius * 0.82;
         if (cameraPos.distanceToSquared(ch.sphere.center) > cutoff * cutoff) {
           show = false;
         }

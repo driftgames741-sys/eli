@@ -161,6 +161,25 @@ export const AIRBASE_CENTER = {
   z: 2260,
 };
 
+// Dedicated 1,160m Fighter Jet Runway (RWY 36/18) + Taxiway beside Airbase HQ
+export const RUNWAY_SPEC = {
+  x: -4680,
+  zCenter: 1750,
+  zMin: 1170,
+  zMax: 2330,
+  width: 40,
+  length: 1160,
+  groundY: 3.2,
+  surfaceY: 3.34,
+  southSpawnZ: 2255,
+  taxiway: {
+    x1: -4818,
+    x2: -4680,
+    z: 2274,
+    width: 16,
+  },
+} as const;
+
 export interface PartnerBasePadSpec {
   partnerId: 'wingman_1' | 'wingman_2';
   callsign: 'ELI-1' | 'ELI-2';
@@ -1270,11 +1289,27 @@ function getRawContinentalHeight(x: number, z: number): number {
     h = h * (1 - urbanFlat) + 3.0 * urbanFlat;
   }
 
-  // Airbase HQ coastal plateau (runway + hangars + helipad)
+  // Airbase HQ coastal plateau (apron + hangars + helipad)
   const dAirbase = Math.hypot((x - AIRBASE_CENTER.x) / 260, (z - AIRBASE_CENTER.z) / 220);
   if (dAirbase < 1.45) {
     const t = 1 - smoothstep(0.75, 1.45, dAirbase);
     h = h * (1 - t) + 3.2 * t;
+  }
+
+  // Dedicated 1,160m Runway 36/18 + Taxiway corridor graded completely flat at 3.2m
+  const runDx = Math.abs(x - RUNWAY_SPEC.x);
+  const runDz = Math.max(0, RUNWAY_SPEC.zMin - z, z - RUNWAY_SPEC.zMax);
+  if (runDx < 110 && runDz < 160) {
+    const tx = 1 - smoothstep(32, 110, runDx);
+    const tz = 1 - smoothstep(25, 160, runDz);
+    const runFlat = tx * tz;
+    h = h * (1 - runFlat) + RUNWAY_SPEC.groundY * runFlat;
+  }
+  const twDx = Math.max(0, RUNWAY_SPEC.taxiway.x1 - x, x - RUNWAY_SPEC.taxiway.x2);
+  const twDz = Math.abs(z - RUNWAY_SPEC.taxiway.z);
+  if (twDx < 45 && twDz < 48) {
+    const twFlat = (1 - smoothstep(10, 45, twDx)) * (1 - smoothstep(12, 48, twDz));
+    h = h * (1 - twFlat) + RUNWAY_SPEC.groundY * twFlat;
   }
 
   // West Port Quay concrete flat apron
@@ -2521,6 +2556,13 @@ export function isPointOnValidPavedRoad(x: number, z: number, margin = 0.35): bo
   if (!Number.isFinite(x) || !Number.isFinite(z)) return false;
   if (isPointOnBeachSand(x, z)) return false;
   if (Math.hypot(x - AIRBASE_CENTER.x, z - AIRBASE_CENTER.z) < 165) return false;
+  if (
+    Math.abs(x - RUNWAY_SPEC.x) < RUNWAY_SPEC.width * 0.5 + 32 &&
+    z >= RUNWAY_SPEC.zMin - 45 &&
+    z <= RUNWAY_SPEC.zMax + 45
+  ) {
+    return false;
+  }
   if (Math.hypot(x - BEACH_PAD_POS.x, z - BEACH_PAD_POS.z) < 120) return false;
   if (Math.hypot(x - PORT_QUAY_POS.x, z - PORT_QUAY_POS.z) < 220) return false;
   if (
@@ -3352,6 +3394,15 @@ export function buildWorldMetadata(): {
         d: b.depth,
       })),
     ],
+    runway: {
+      x: RUNWAY_SPEC.x,
+      zCenter: RUNWAY_SPEC.zCenter,
+      width: RUNWAY_SPEC.width,
+      length: RUNWAY_SPEC.length,
+      zMin: RUNWAY_SPEC.zMin,
+      zMax: RUNWAY_SPEC.zMax,
+      taxiway: { ...RUNWAY_SPEC.taxiway },
+    },
     helipads,
   };
 

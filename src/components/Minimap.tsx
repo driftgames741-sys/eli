@@ -361,6 +361,31 @@ export function Minimap({ staticData, telemetry, onOpenFullMap }: MinimapProps) 
       ctx.restore();
     }
 
+    // 5A. Dedicated Fighter Jet Runway 36/18 & Taxiway near Airbase HQ
+    if (staticData.runway) {
+      const rw = staticData.runway;
+      ctx.fillStyle = '#334155';
+      ctx.fillRect(
+        rw.taxiway.x1,
+        rw.taxiway.z - rw.taxiway.width * 0.5,
+        rw.taxiway.x2 - rw.taxiway.x1,
+        rw.taxiway.width
+      );
+      ctx.fillStyle = '#0f172a';
+      ctx.strokeStyle = '#94a3b8';
+      ctx.lineWidth = 10;
+      ctx.fillRect(rw.x - rw.width * 0.5, rw.zMin, rw.width, rw.length);
+      ctx.strokeRect(rw.x - rw.width * 0.5, rw.zMin, rw.width, rw.length);
+      ctx.strokeStyle = '#f8fafc';
+      ctx.lineWidth = 8;
+      ctx.setLineDash([48, 36]);
+      ctx.beginPath();
+      ctx.moveTo(rw.x, rw.zMin + 40);
+      ctx.lineTo(rw.x, rw.zMax - 40);
+      ctx.stroke();
+      ctx.setLineDash([]);
+    }
+
     // 5B. Auxiliary Standby Partner Helipads near Airbase HQ
     for (const auxPad of PARTNER_BASE_PADS) {
       ctx.fillStyle = '#0f172a';

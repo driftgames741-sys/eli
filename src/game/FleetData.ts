@@ -343,6 +343,43 @@ export const FLEET_CATALOG: HelicopterSpec[] = [
       fireRewardMult: 1.45,
     },
   },
+  {
+    id: 'falcon',
+    name: 'F-16C Falcão',
+    category: 'Caça Supersônico · Asa Fixa',
+    branch: 'fighter',
+    price: 0,
+    tagline:
+      'Caça a jato tático de alta velocidade com pós-combustor, trem triciclo retrátil e aerodinâmica de asa fixa.',
+    perkSummary: 'Desbloqueado · Pós-Combustor (W+Shift) · Pista 36/18',
+    liveryPrimary: '#b6c0cc',
+    liverySecondary: '#768496',
+    liveryAccent: '#475569',
+    stats: {
+      speed: 100,
+      fuel: 88,
+      water: 100,
+      durability: 82,
+    },
+    physics: {
+      aircraftKind: 'jet',
+      normalSpeed: 118, // ~230 KTS tactical cruise
+      maxSpeed: 188, // ~365 KTS afterburner dash
+      forwardAccel: 76,
+      strafeAccel: 0,
+      climbSpeed: 42,
+      yawRate: 1.55,
+      fuelBurnMult: 0.72,
+      hardLandingThreshold: 12.8,
+      damageTakenMult: 0.75,
+      waterCapacityMult: 1.0,
+      waterExtinguishMult: 1.0,
+      hasIntegratedTank: false,
+      transportRewardMult: 1.25,
+      rescueRewardMult: 1.15,
+      fireRewardMult: 1.0,
+    },
+  },
 ];
 
 const VALID_HELI_IDS = new Set<string>(FLEET_CATALOG.map((h) => h.id));
@@ -362,12 +399,13 @@ export function loadSavedProgress(): SavedProgress {
     money: 0,
     xp: 0,
     level: 1,
-    unlockedHelicopters: ['mayfly', 'wren'],
+    unlockedHelicopters: ['mayfly', 'wren', 'falcon'],
     activeHelicopterId: 'wren',
     stats: createEmptyCareerStats(),
     unlockedAchievements: [],
     upgrades: createDefaultUpgrades(),
     liveryId: 'default',
+    infiniteMoney: true,
   };
 
   try {
@@ -385,6 +423,9 @@ export function loadSavedProgress(): SavedProgress {
     }
     if (!unlocked.includes('wren')) {
       unlocked.push('wren');
+    }
+    if (!unlocked.includes('falcon')) {
+      unlocked.push('falcon');
     }
 
     let activeId: HelicopterId =
@@ -442,6 +483,7 @@ export function loadSavedProgress(): SavedProgress {
       unlockedAchievements: sanitizeUnlockedAchievements(parsed.unlockedAchievements),
       upgrades,
       liveryId,
+      infiniteMoney: typeof parsed.infiniteMoney === 'boolean' ? parsed.infiniteMoney : true,
     };
   } catch {
     return fallback;

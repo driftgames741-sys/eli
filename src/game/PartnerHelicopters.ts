@@ -65,6 +65,8 @@ interface PartnerUnit {
   wobblePitch: number;
   wobbleRoll: number;
   wobbleYawRate: number;
+  collisionRadius: number;
+  collisionHeight: number;
   mode: PartnerCommandMode;
   postTakeoffMode: 'FOLLOW' | 'GOTO_ORBIT' | 'RETURN_TO_PLAYER';
   takeoffClimbTimer: number;
@@ -98,6 +100,9 @@ const PARTNER_SPECS: ReadonlyArray<{
   label: string;
   variant: PartnerHelicopterVariant;
   accentColor: string;
+  collisionRadius: number;
+  collisionHeight: number;
+  groundPadOffset: number;
   formationLateral: number;
   formationBack: number;
   altitudeBias: number;
@@ -110,8 +115,11 @@ const PARTNER_SPECS: ReadonlyArray<{
     id: 'wingman_1',
     callsign: 'ELI-1',
     label: 'Eli 1',
-    variant: 'patrol_emerald',
+    variant: 'mako_eli1',
     accentColor: '#10b981',
+    collisionRadius: 3.45,
+    collisionHeight: 4.35,
+    groundPadOffset: 0.28,
     formationLateral: -34,
     formationBack: 26,
     altitudeBias: 14,
@@ -126,6 +134,9 @@ const PARTNER_SPECS: ReadonlyArray<{
     label: 'Eli 2',
     variant: 'patrol_amber',
     accentColor: '#f59e0b',
+    collisionRadius: 3.1,
+    collisionHeight: 3.2,
+    groundPadOffset: 0.28,
     formationLateral: 36,
     formationBack: 34,
     altitudeBias: 28,
@@ -143,10 +154,6 @@ const _lensWorld = new THREE.Vector3();
 const _beamDir = new THREE.Vector3();
 const _beamTarget = new THREE.Vector3();
 
-const HELI_RADIUS = 3.1;
-const HELI_HEIGHT = 3.2;
-const PARTNER_PAIR_MIN_SEP = 7.2;
-const PLAYER_PARTNER_MIN_SEP = 6.8;
 const ORBIT_RADIUS = 58;
 const ORBIT_ARRIVAL_DIST = 92;
 const IDLE_ROTOR_RPM = 0;
@@ -240,8 +247,9 @@ export class PartnerHelicopters {
       const homeX = padSpec?.x ?? baseSpawnX + (idx === 0 ? -2 : 56);
       const homeZ = padSpec?.z ?? baseSpawnZ + (idx === 0 ? -48 : -6);
       const homeYaw = padSpec?.yaw ?? -Math.PI * 0.28;
-      const homeY = getTerrainHeight(homeX, homeZ) + 0.28;
+      const homeY = getTerrainHeight(homeX, homeZ) + spec.groundPadOffset;
 
+      rig.updateLandingGear?.(0, 1);
       rig.root.position.set(homeX, homeY, homeZ);
       rig.root.rotation.order = 'YXZ';
       rig.root.rotation.set(0, homeYaw, 0);
@@ -267,6 +275,8 @@ export class PartnerHelicopters {
         wobblePitch: 0,
         wobbleRoll: 0,
         wobbleYawRate: 0,
+        collisionRadius: spec.collisionRadius,
+        collisionHeight: spec.collisionHeight,
         mode: 'LANDED_AT_BASE',
         postTakeoffMode: 'FOLLOW',
         takeoffClimbTimer: 0,
@@ -473,6 +483,7 @@ export class PartnerHelicopters {
       u.hull = 100;
       u.criticalRtbNotified = false;
 
+      u.rig.updateLandingGear?.(0, 1);
       u.rig.root.position.copy(u.pos);
       u.rig.root.rotation.order = 'YXZ';
       u.rig.root.rotation.set(0, u.yaw, 0);
@@ -559,19 +570,22 @@ export class PartnerHelicopters {
     u: PartnerUnit,
     onPartnerImpact?: PartnerImpactCallback
   ): void {
+    const unitRadius = u.collisionRadius;
+    const unitHeight = u.collisionHeight;
+
     // 1. Building / Skyscraper / Dam / Hangar / Oil Rig Structure AABBs (Spatial Grid O(1))
     this.queryNearbyStructures(u.pos.x, u.pos.z, 92);
     for (let n = 0; n < this.nearBuildingIndices.length; n++) {
       const c = this.colliders[this.nearBuildingIndices[n]];
       if (u.pos.y >= c.topY - 0.12) continue;
-      if (u.pos.y + HELI_HEIGHT <= c.baseY + 0.12) continue;
+      if (u.pos.y + unitHeight <= c.baseY + 0.12) continue;
 
       const closestX = THREE.MathUtils.clamp(u.pos.x, c.minX, c.maxX);
       const closestZ = THREE.MathUtils.clamp(u.pos.z, c.minZ, c.maxZ);
       const dx = u.pos.x - closestX;
       const dz = u.pos.z - closestZ;
       const distSqXZ = dx * dx + dz * dz;
-      if (distSqXZ >= HELI_RADIUS * HELI_RADIUS) continue;
+      if (distSqXZ >= unitRadius * unitRadius) continue;
 
       const impactSpeed = Math.hypot(u.vel.x, u.vel.y, u.vel.z);
 
@@ -603,8 +617,8 @@ export class PartnerHelicopters {
         const distXZ = Math.sqrt(distSqXZ);
         const nx = dx / distXZ;
         const nz = dz / distXZ;
-        u.pos.x = closestX + nx * (HELI_RADIUS + 0.15);
-        u.pos.z = closestZ + nz * (HELI_RADIUS + 0.15);
+        u.pos.x = closestX + nx * (unitRadius + 0.15);
+        u.pos.z = closestZ + nz * (unitRadius + 0.15);
 
         const vn = u.vel.x * nx + u.vel.z * nz;
         if (vn < 0) {
@@ -632,10 +646,10 @@ export class PartnerHelicopters {
         );
       } else {
         // Inside AABB core fallback: push out nearest horizontal/top face
-        const penLeft = Math.abs(u.pos.x - (c.minX - HELI_RADIUS));
-        const penRight = Math.abs(c.maxX + HELI_RADIUS - u.pos.x);
-        const penFront = Math.abs(u.pos.z - (c.minZ - HELI_RADIUS));
-        const penBack = Math.abs(c.maxZ + HELI_RADIUS - u.pos.z);
+        const penLeft = Math.abs(u.pos.x - (c.minX - unitRadius));
+        const penRight = Math.abs(c.maxX + unitRadius - u.pos.x);
+        const penFront = Math.abs(u.pos.z - (c.minZ - unitRadius));
+        const penBack = Math.abs(c.maxZ + unitRadius - u.pos.z);
         const penTop = Math.abs(c.topY - u.pos.y);
         const minPen = Math.min(penLeft, penRight, penFront, penBack, penTop);
 
@@ -643,19 +657,19 @@ export class PartnerHelicopters {
           u.pos.y = c.topY + 0.15;
           u.vel.y = Math.max(4.5, Math.abs(u.vel.y) * 0.45 + 4.0);
         } else if (minPen === penLeft) {
-          u.pos.x = c.minX - HELI_RADIUS - 0.15;
+          u.pos.x = c.minX - unitRadius - 0.15;
           u.vel.x = -Math.abs(u.vel.x) * 0.5 - 4.5;
           u.wobbleRoll += 0.3;
         } else if (minPen === penRight) {
-          u.pos.x = c.maxX + HELI_RADIUS + 0.15;
+          u.pos.x = c.maxX + unitRadius + 0.15;
           u.vel.x = Math.abs(u.vel.x) * 0.5 + 4.5;
           u.wobbleRoll -= 0.3;
         } else if (minPen === penFront) {
-          u.pos.z = c.minZ - HELI_RADIUS - 0.15;
+          u.pos.z = c.minZ - unitRadius - 0.15;
           u.vel.z = -Math.abs(u.vel.z) * 0.5 - 4.5;
           u.wobblePitch += 0.28;
         } else {
-          u.pos.z = c.maxZ + HELI_RADIUS + 0.15;
+          u.pos.z = c.maxZ + unitRadius + 0.15;
           u.vel.z = Math.abs(u.vel.z) * 0.5 + 4.5;
           u.wobblePitch -= 0.28;
         }
@@ -678,11 +692,11 @@ export class PartnerHelicopters {
     for (let n = 0; n < this.nearTreeIndices.length; n++) {
       const t = this.treeColliders[this.nearTreeIndices[n]];
       if (u.pos.y >= t.topY - 0.2) continue;
-      if (u.pos.y + HELI_HEIGHT <= t.baseY + 0.2) continue;
+      if (u.pos.y + unitHeight <= t.baseY + 0.2) continue;
 
       const inCrown = u.pos.y + 1.5 >= t.canopyBaseY;
       const treeRad = inCrown ? t.canopyRadius * 0.86 : t.trunkRadius;
-      const minSep = treeRad + HELI_RADIUS;
+      const minSep = treeRad + unitRadius;
       const dx = u.pos.x - t.x;
       const dz = u.pos.z - t.z;
       const distSq = dx * dx + dz * dz;
@@ -1429,16 +1443,17 @@ export class PartnerHelicopters {
     const u1 = this.units[0];
     const u2 = this.units[1];
     if (u1 && u2 && u1.mode !== 'LANDED_AT_BASE' && u2.mode !== 'LANDED_AT_BASE') {
+      const pairMinSep = u1.collisionRadius + u2.collisionRadius + 1.0;
       const dx = u2.pos.x - u1.pos.x;
       const dy = u2.pos.y - u1.pos.y;
       const dz = u2.pos.z - u1.pos.z;
       const distSq = dx * dx + dy * dy + dz * dz;
-      if (distSq < PARTNER_PAIR_MIN_SEP * PARTNER_PAIR_MIN_SEP) {
+      if (distSq < pairMinSep * pairMinSep) {
         const dist = Math.max(0.01, Math.sqrt(distSq));
         const nx = dx / dist;
         const ny = dy / dist;
         const nz = dz / dist;
-        const overlap = (PARTNER_PAIR_MIN_SEP - dist) * 0.54;
+        const overlap = (pairMinSep - dist) * 0.54;
 
         u1.pos.x -= nx * overlap;
         u1.pos.y -= ny * overlap;
@@ -1498,16 +1513,18 @@ export class PartnerHelicopters {
     if (phase === 'playing') {
       for (let i = 0; i < this.units.length; i++) {
         const u = this.units[i];
+        const minPlayerSep = u.collisionRadius + 3.7;
+        const minPlayerHeight = u.collisionHeight + 0.6;
         const dx = u.pos.x - playerPos.x;
         const dy = u.pos.y - playerPos.y;
         const dz = u.pos.z - playerPos.z;
         const horizDist = Math.hypot(dx, dz);
-        if (horizDist < PLAYER_PARTNER_MIN_SEP && Math.abs(dy) < 3.8) {
+        if (horizDist < minPlayerSep && Math.abs(dy) < minPlayerHeight) {
           const dist = Math.max(0.05, Math.hypot(dx, dy, dz));
           const nx = dx / dist;
           const ny = dy / dist;
           const nz = dz / dist;
-          const overlap = Math.max(0.15, PLAYER_PARTNER_MIN_SEP - dist);
+          const overlap = Math.max(0.15, minPlayerSep - dist);
 
           if (u.mode === 'LANDED_AT_BASE') {
             if (!playerIsLanded) {
@@ -1625,6 +1642,19 @@ export class PartnerHelicopters {
       } else if (!inView) {
         rig.searchlightCone.visible = false;
         rig.searchlightGroundPool.visible = false;
+      }
+
+      if (rig.updateLandingGear) {
+        const agl = Math.max(0, u.pos.y - getSurfaceHeightAt(u.pos.x, u.pos.z));
+        const horizSpd = Math.hypot(u.vel.x, u.vel.z);
+        const gearTarget =
+          u.mode === 'LANDED_AT_BASE' ||
+          (u.mode === 'TAKING_OFF' && agl < 15) ||
+          (u.mode === 'RETURNING_TO_BASE' && agl < 26) ||
+          (agl < 15 && horizSpd < 10)
+            ? 1
+            : 0;
+        rig.updateLandingGear(dt, gearTarget);
       }
 
       if (!inView) continue;

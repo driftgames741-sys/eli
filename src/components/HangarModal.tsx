@@ -79,6 +79,7 @@ interface HeliCardProps {
   isUnlocked: boolean;
   isActive: boolean;
   canAfford: boolean;
+  infiniteMoney: boolean;
   money: number;
   featured?: boolean;
   onPurchase: (id: HelicopterId) => void;
@@ -90,12 +91,13 @@ function HelicopterCard({
   isUnlocked,
   isActive,
   canAfford,
+  infiniteMoney,
   money,
   featured = false,
   onPurchase,
   onEquip,
 }: HeliCardProps) {
-  const missingMoney = Math.max(0, spec.price - money);
+  const missingMoney = infiniteMoney ? 0 : Math.max(0, spec.price - money);
 
   return (
     <div
@@ -170,10 +172,10 @@ function HelicopterCard({
             icon="fuel"
           />
           <StatBar
-            label="Água"
+            label={spec.physics.aircraftKind === 'jet' ? 'Pós-Comb.' : 'Água'}
             value={spec.stats.water}
-            barClass="bg-cyan-400"
-            icon="water"
+            barClass={spec.physics.aircraftKind === 'jet' ? 'bg-orange-400' : 'bg-cyan-400'}
+            icon={spec.physics.aircraftKind === 'jet' ? 'speed' : 'water'}
           />
           <StatBar
             label="Resistência"
@@ -214,15 +216,19 @@ function HelicopterCard({
                 : 'bg-slate-800/90 border border-slate-700/80 text-slate-500 cursor-not-allowed'
             }`}
             title={
-              canAfford
-                ? `Comprar ${spec.name} por $${spec.price.toLocaleString('pt-BR')}`
-                : `Faltam $${missingMoney.toLocaleString('pt-BR')}`
+              infiniteMoney
+                ? `Adquirir ${spec.name} com saldo ilimitado ($∞)`
+                : canAfford
+                  ? `Comprar ${spec.name} por $${spec.price.toLocaleString('pt-BR')}`
+                  : `Faltam $${missingMoney.toLocaleString('pt-BR')}`
             }
           >
             {!canAfford && <Lock className="w-3.5 h-3.5" />}
-            {canAfford
-              ? `COMPRAR · $${spec.price.toLocaleString('pt-BR')}`
-              : `FALTAM $${missingMoney.toLocaleString('pt-BR')}`}
+            {infiniteMoney
+              ? `ADQUIRIR · $∞`
+              : canAfford
+                ? `COMPRAR · $${spec.price.toLocaleString('pt-BR')}`
+                : `FALTAM $${missingMoney.toLocaleString('pt-BR')}`}
           </button>
         )}
       </div>
@@ -260,6 +266,7 @@ export function HangarModal({
   const chipmunk = getHelicopterSpec('chipmunk');
   const firekite = getHelicopterSpec('firekite');
   const resolute = getHelicopterSpec('resolute');
+  const falcon = getHelicopterSpec('falcon');
 
   const unlockedSet = new Set(telemetry.unlockedHelicopters);
   const ownedCount = telemetry.unlockedHelicopters.length;
@@ -270,7 +277,8 @@ export function HangarModal({
       spec={spec}
       isUnlocked={unlockedSet.has(spec.id)}
       isActive={telemetry.activeHelicopterId === spec.id}
-      canAfford={telemetry.money >= spec.price}
+      canAfford={telemetry.infiniteMoney || telemetry.money >= spec.price}
+      infiniteMoney={telemetry.infiniteMoney}
       money={telemetry.money}
       featured={featured}
       onPurchase={onPurchaseHelicopter}
@@ -333,8 +341,13 @@ export function HangarModal({
             {/* Treasury */}
             <div className="pl-3 border-l border-slate-800 text-right">
               <div className="text-[10px] font-mono-tech text-slate-400 tracking-wider">CAIXA</div>
-              <div className="font-mono-tech text-lg font-bold text-emerald-400 leading-tight">
-                ${telemetry.money.toLocaleString('pt-BR')}
+              <div
+                className="font-mono-tech text-lg font-bold text-emerald-400 leading-tight"
+                title={telemetry.infiniteMoney ? 'Dinheiro Infinito Ativo' : undefined}
+              >
+                {telemetry.infiniteMoney
+                  ? '$∞ · ILIMITADO'
+                  : `$${telemetry.money.toLocaleString('pt-BR')}`}
               </div>
             </div>
 
@@ -468,6 +481,19 @@ export function HangarModal({
               </div>
               {renderCard(resolute, true)}
             </div>
+
+            {/* FIGHTER JET SQUADRON (RUNWAY 36/18) */}
+            <div className="pt-2 border-t border-slate-800/80">
+              <div className="flex items-center justify-between mb-2">
+                <span className="text-[11px] font-mono-tech tracking-widest text-sky-300 uppercase">
+                  Asa Fixa · Interceptador Supersônico (Pista 36/18)
+                </span>
+                <span className="text-[11px] font-mono-tech text-slate-400">
+                  Decolagem &amp; Pouso na Pista da Base Aérea
+                </span>
+              </div>
+              {renderCard(falcon, true)}
+            </div>
           </div>
         ) : (
           <div className="flex-1 overflow-y-auto p-5 space-y-6">
@@ -479,7 +505,7 @@ export function HangarModal({
                     Melhorias de Engenharia da Frota
                   </h3>
                   <p className="text-xs text-slate-400">
-                    Upgrades aplicados permanentemente a todos os helicópteros da {telemetry.companyName}.
+                    Upgrades aplicados permanentemente a todas as aeronaves da {telemetry.companyName}.
                   </p>
                 </div>
                 <span className="text-[11px] font-mono-tech text-sky-300">
@@ -492,8 +518,8 @@ export function HangarModal({
                   const currentLv = telemetry.upgrades[upg.id] ?? 0;
                   const isMax = currentLv >= 3;
                   const nextCost = isMax ? 0 : upg.costs[currentLv];
-                  const canAfford = !isMax && telemetry.money >= nextCost;
-                  const missing = Math.max(0, nextCost - telemetry.money);
+                  const canAfford = !isMax && (telemetry.infiniteMoney || telemetry.money >= nextCost);
+                  const missing = telemetry.infiniteMoney ? 0 : Math.max(0, nextCost - telemetry.money);
                   const UpgradeIcon =
                     upg.id === 'turbine' ? Zap : upg.id === 'aux_tank' ? Fuel : Shield;
                   const iconColor =
@@ -593,9 +619,11 @@ export function HangarModal({
                             }`}
                           >
                             {!canAfford && <Lock className="w-3.5 h-3.5" />}
-                            {canAfford
-                              ? `MELHORAR NV.${currentLv + 1} · $${nextCost.toLocaleString('pt-BR')}`
-                              : `FALTAM $${missing.toLocaleString('pt-BR')}`}
+                            {telemetry.infiniteMoney
+                              ? `MELHORAR NV.${currentLv + 1} · $∞`
+                              : canAfford
+                                ? `MELHORAR NV.${currentLv + 1} · $${nextCost.toLocaleString('pt-BR')}`
+                                : `FALTAM $${missing.toLocaleString('pt-BR')}`}
                           </button>
                         )}
                       </div>

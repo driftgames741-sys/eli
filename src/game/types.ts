@@ -18,9 +18,11 @@ export type SearchlightMode = 'FRONTAL' | 'VERTICAL' | 'MANUAL';
 
 export type GraphicsQuality = 'ultra' | 'high' | 'medium' | 'low';
 
-export type HelicopterId = 'mayfly' | 'wren' | 'mako' | 'chipmunk' | 'firekite' | 'resolute';
+export type AircraftKind = 'helicopter' | 'jet';
 
-export type FleetBranch = 'starter' | 'emergency' | 'transport' | 'utility' | 'flagship';
+export type HelicopterId = 'mayfly' | 'wren' | 'mako' | 'chipmunk' | 'firekite' | 'resolute' | 'falcon';
+
+export type FleetBranch = 'starter' | 'emergency' | 'transport' | 'utility' | 'flagship' | 'fighter';
 
 export type HelipadBiome =
   | 'base'
@@ -145,6 +147,7 @@ export interface CareerStats {
 }
 
 export interface HelicopterPhysicsConfig {
+  aircraftKind?: AircraftKind;
   normalSpeed: number;
   maxSpeed: number;
   forwardAccel: number;
@@ -164,6 +167,7 @@ export interface HelicopterPhysicsConfig {
 
 export interface HelicopterSpec {
   id: HelicopterId;
+  aircraftKind?: AircraftKind;
   name: string;
   category: string;
   branch: FleetBranch;
@@ -193,6 +197,7 @@ export interface SavedProgress {
   unlockedAchievements: AchievementId[];
   upgrades: FleetUpgrades;
   liveryId: LiveryId;
+  infiniteMoney?: boolean;
 }
 
 export interface HelipadData {
@@ -371,11 +376,17 @@ export interface TelemetryState {
   companyName: string;
   activeHelicopterId: HelicopterId;
   activeHelicopterName: string;
+  aircraftKind: AircraftKind;
+  jetThrottlePercent: number;
+  landingGearDown: boolean;
+  stallWarning: boolean;
+  machNumber: number;
   hasIntegratedTank: boolean;
   unlockedHelicopters: HelicopterId[];
   upgrades: FleetUpgrades;
   liveryId: LiveryId;
   money: number;
+  infiniteMoney: boolean;
   xp: number;
   xpToNextLevel: number;
   level: number;
@@ -463,5 +474,14 @@ export interface MinimapStaticData {
   cityBlocks: Array<{ x: number; z: number; w: number; d: number }>;
   highways?: Array<{ id: string; name: string; width: number; points: Array<{ x: number; z: number }> }>;
   worldBounds?: { minX: number; maxX: number; minZ: number; maxZ: number };
+  runway?: {
+    x: number;
+    zCenter: number;
+    width: number;
+    length: number;
+    zMin: number;
+    zMax: number;
+    taxiway: { x1: number; x2: number; z: number; width: number };
+  };
   helipads: HelipadData[];
 }

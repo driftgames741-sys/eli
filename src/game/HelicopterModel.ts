@@ -1,5 +1,6 @@
 import * as THREE from 'three';
 import { createDauphinAS365Rig, mergeStaticGroupByMaterial } from './DauphinModel';
+import { createFighterJetRig } from './FighterJetModel';
 import { createMakoDauphinRig } from './MakoDauphinModel';
 import { createLandingMarkerTexture, createRotorBlurTexture } from './ProceduralTextures';
 import type { HelicopterId } from './types';
@@ -170,6 +171,13 @@ export interface HelicopterRig extends AviationLightsRig {
   winchAnchor?: THREE.Object3D;
   cockpitCamLocalPos: THREE.Vector3;
   updateLandingGear?: (dt: number, deployTarget: number) => void;
+  updateJetEffects?: (
+    dt: number,
+    throttle: number,
+    afterburner: number,
+    airspeed: number,
+    rollAngle: number
+  ) => void;
   applyLivery: (primaryHex: number | null, secondaryHex: number | null, accentHex: number | null) => void;
   setCockpitView: (active: boolean) => void;
   dispose: () => void;
@@ -296,6 +304,23 @@ const HELI_PALETTES: Record<HelicopterId, LiveryPalette> = {
     hasEmergencyBar: false,
     hasIntegratedTank: false,
   },
+  falcon: {
+    primary: 0xb6c0cc,
+    secondary: 0x768496,
+    accent: 0x475569,
+    skid: 0x334155,
+    glass: 0x1e2b38,
+    bladeCount: 0,
+    bladeLen: 0,
+    bodyWidth: 2.2,
+    bodyLength: 12.6,
+    tailLen: 4.5,
+    hasFenestron: false,
+    hasSidePods: false,
+    hasStubWings: true,
+    hasEmergencyBar: false,
+    hasIntegratedTank: false,
+  },
 };
 
 /**
@@ -312,6 +337,9 @@ export function createHelicopterRig(
   }
   if (helicopterId === 'mako') {
     return createMakoDauphinRig(maxAnisotropy);
+  }
+  if (helicopterId === 'falcon') {
+    return createFighterJetRig(maxAnisotropy);
   }
   const spec = HELI_PALETTES[helicopterId] ?? HELI_PALETTES.mayfly;
   const root = new THREE.Group();
@@ -1910,7 +1938,7 @@ export function createAIHelicopterRig(
   };
 }
 
-export type PartnerHelicopterVariant = 'patrol_emerald' | 'patrol_amber';
+export type PartnerHelicopterVariant = 'mako_eli1' | 'patrol_emerald' | 'patrol_amber';
 
 export interface PartnerHelicopterRig extends AviationLightsRig {
   variant: PartnerHelicopterVariant;
@@ -1934,6 +1962,7 @@ export interface PartnerHelicopterRig extends AviationLightsRig {
   searchlightBulbMat: THREE.MeshStandardMaterial;
   searchlightCone: THREE.Mesh;
   searchlightGroundPool: THREE.Mesh;
+  updateLandingGear?: (dt: number, deployTarget: number) => void;
   dispose: () => void;
 }
 
@@ -1965,6 +1994,70 @@ export function createPartnerHelicopterRig(
   maxAnisotropy: number,
   variant: PartnerHelicopterVariant
 ): PartnerHelicopterRig {
+  if (variant === 'mako_eli1') {
+    const makoRig = createMakoDauphinRig(maxAnisotropy);
+    makoRig.root.traverse((o) => {
+      if (o instanceof THREE.Mesh) {
+        o.castShadow = false;
+      }
+    });
+
+    const searchlightLensAnchor = new THREE.Object3D();
+    searchlightLensAnchor.position.set(0, 0, 0.24);
+    makoRig.searchlightGimbal.add(searchlightLensAnchor);
+
+    const poolTex = createPartnerSpotlightPoolTexture();
+    const poolMat = new THREE.MeshBasicMaterial({
+      map: poolTex,
+      color: 0xfff3c4,
+      transparent: true,
+      opacity: 0.45,
+      depthWrite: false,
+      blending: THREE.AdditiveBlending,
+      polygonOffset: true,
+      polygonOffsetFactor: -2,
+      polygonOffsetUnits: -2,
+    });
+    const poolGeo = new THREE.PlaneGeometry(2, 2);
+    const searchlightGroundPool = new THREE.Mesh(poolGeo, poolMat);
+    searchlightGroundPool.rotation.x = -Math.PI / 2;
+    searchlightGroundPool.visible = false;
+    searchlightGroundPool.frustumCulled = false;
+    searchlightGroundPool.renderOrder = 7;
+
+    return {
+      variant,
+      root: makoRig.root,
+      bodyGroup: makoRig.bodyGroup,
+      mainRotorGroup: makoRig.mainRotorGroup,
+      mainRotorBlur: makoRig.mainRotorBlur,
+      tailRotorGroup: makoRig.tailRotorGroup,
+      tailRotorBlur: makoRig.tailRotorBlur,
+      strobeMat: makoRig.strobeMat,
+      strobeSprite: makoRig.beaconGlow,
+      strobeGlows: makoRig.strobeGlows,
+      redBeaconMat: makoRig.redBeaconMat,
+      redBeaconGlow: makoRig.redBeaconGlow,
+      redBeaconBellyGlow: makoRig.redBeaconBellyGlow,
+      navRedMat: makoRig.navRedMat,
+      navGreenMat: makoRig.navGreenMat,
+      navTailWhiteMat: makoRig.navTailWhiteMat,
+      navGlowSprites: [makoRig.navRedGlow, makoRig.navGreenGlow, makoRig.navTailGlow],
+      searchlightGimbal: makoRig.searchlightGimbal,
+      searchlightLensAnchor,
+      searchlightBulbMat: makoRig.searchlightBulbMat,
+      searchlightCone: makoRig.searchlightCone,
+      searchlightGroundPool,
+      updateLandingGear: makoRig.updateLandingGear,
+      dispose: () => {
+        makoRig.dispose();
+        poolGeo.dispose();
+        poolMat.dispose();
+        poolTex.dispose();
+      },
+    };
+  }
+
   const isEmerald = variant === 'patrol_emerald';
   const root = new THREE.Group();
   const bodyGroup = new THREE.Group();

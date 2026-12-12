@@ -155,6 +155,7 @@ export function HUD({
     100,
     Math.round((telemetry.xp / Math.max(1, telemetry.xpToNextLevel)) * 100)
   );
+  const isJet = telemetry.aircraftKind === 'jet';
   const isOnDuty = telemetry.dutyStatus === 'ON_DUTY';
   const vsSign = telemetry.verticalSpeedFpm > 15 ? '+' : telemetry.verticalSpeedFpm < -15 ? '' : ' ';
   const lowFuel = telemetry.fuelPercent <= 20;
@@ -363,8 +364,18 @@ export function HUD({
                   <span>HDG {String(telemetry.headingDeg).padStart(3, '0')}°</span>
                   <span>AGL {telemetry.aglFeet} FT</span>
                   <span className={telemetry.maxPowerActive ? 'text-amber-300 font-bold' : ''}>
-                    {telemetry.speedKnots} KTS{telemetry.maxPowerActive ? ' · MAX' : ''}
+                    {telemetry.speedKnots} KTS
+                    {isJet ? ` · M${telemetry.machNumber.toFixed(2)}` : ''}
+                    {telemetry.maxPowerActive ? (isJet ? ' · AB' : ' · MAX') : ''}
                   </span>
+                  {isJet && (
+                    <span className={telemetry.landingGearDown ? 'text-emerald-300' : 'text-slate-400'}>
+                      {telemetry.landingGearDown ? 'GEAR DN' : 'GEAR UP'}
+                    </span>
+                  )}
+                  {isJet && telemetry.stallWarning && (
+                    <span className="text-red-400 font-bold animate-pulse">ESTOL!</span>
+                  )}
                 </div>
               </div>
             );
@@ -448,8 +459,11 @@ export function HUD({
             )}
 
             <div className="flex items-center gap-1.5 shrink-0">
-              <span className="text-xs font-mono-tech text-emerald-400 font-bold whitespace-nowrap">
-                ${telemetry.money.toLocaleString('pt-BR')}
+              <span
+                className="text-xs font-mono-tech text-emerald-400 font-bold whitespace-nowrap"
+                title={telemetry.infiniteMoney ? 'Dinheiro Infinito Ativo' : 'Saldo da Empresa'}
+              >
+                {telemetry.infiniteMoney ? '$∞' : `$${telemetry.money.toLocaleString('pt-BR')}`}
               </span>
               <button
                 type="button"
@@ -831,6 +845,17 @@ export function HUD({
             </div>
           )}
 
+          {isJet && telemetry.stallWarning && (
+            <div className="bg-red-950/90 border border-red-500/85 rounded-lg px-3 py-1.5 shadow-md max-w-[300px] text-center">
+              <div className="font-display font-bold text-[11px] tracking-wide text-red-300">
+                ALERTA DE ESTOL · BAIXA SUSTENTAÇÃO
+              </div>
+              <div className="text-[10px] text-red-100 mt-0.5">
+                Acelere com [W] / [W+Shift] e baixe o nariz [↓] para recuperar sustentação.
+              </div>
+            </div>
+          )}
+
           {notification && (
             <div
               key={notification.id}
@@ -880,7 +905,7 @@ export function HUD({
                 <span className="text-[9px] text-slate-400 tracking-wider">VELOCIDADE</span>
                 {telemetry.maxPowerActive && (
                   <span className="px-1 py-[1px] rounded bg-amber-500/20 border border-amber-400/60 text-[7px] font-mono-tech font-bold text-amber-300 tracking-tight whitespace-nowrap">
-                    MAX PWR
+                    {isJet ? 'AFTERBURNER' : 'MAX PWR'}
                   </span>
                 )}
               </div>
@@ -895,6 +920,11 @@ export function HUD({
               >
                 {telemetry.speedKnots}
                 <span className="text-[9px] font-medium text-slate-400 ml-0.5">KTS</span>
+                {isJet && (
+                  <span className="text-[9px] font-semibold text-sky-300 ml-1">
+                    M{telemetry.machNumber.toFixed(2)}
+                  </span>
+                )}
               </div>
             </div>
 
@@ -942,8 +972,12 @@ export function HUD({
                   }`}
                   title={
                     telemetry.engineStatus === 'OFF' || telemetry.engineStatus === 'STOPPING'
-                      ? 'Ligar Motores do Helicóptero (Tecla E)'
-                      : 'Desligar Motores do Helicóptero (Tecla E)'
+                      ? isJet
+                        ? 'Ligar Turbina a Jato (Tecla E)'
+                        : 'Ligar Motores do Helicóptero (Tecla E)'
+                      : isJet
+                        ? 'Desligar Turbina a Jato (Tecla E)'
+                        : 'Desligar Motores do Helicóptero (Tecla E)'
                   }
                 >
                   <Power
@@ -971,7 +1005,7 @@ export function HUD({
                         : 'text-slate-500'
                   }`}
                 >
-                  {telemetry.rotorRpmPercent}% RPM
+                  {telemetry.rotorRpmPercent}% {isJet ? 'N1' : 'RPM'}
                 </span>
               </div>
               <div className="h-1 w-full bg-slate-800/90 rounded-sm overflow-hidden">
@@ -1022,56 +1056,93 @@ export function HUD({
               </div>
             </div>
 
-            {/* Bambi Bucket / Integrated Ventral Tank Status & Blue Water Bar */}
-            <div className="pt-1 border-t border-slate-800/70">
-              <div className="flex items-center justify-between text-[10px] mb-0.5 gap-1">
-                <button
-                  type="button"
-                  onClick={onToggleBucket}
-                  className="flex items-center gap-1 text-slate-300 hover:text-white transition-colors cursor-pointer min-w-0 truncate"
-                  title={
-                    telemetry.hasIntegratedTank
-                      ? 'Tanque ventral integrado sempre pronto (Firekite)'
-                      : 'Equipar ou recolher Bambi Bucket (Tecla B)'
-                  }
-                >
-                  <Droplets
-                    className={`w-3 h-3 shrink-0 ${
-                      telemetry.hasIntegratedTank || telemetry.bucketDeployed
-                        ? 'text-sky-400'
-                        : 'text-slate-500'
-                    }`}
-                  />
-                  <span className="truncate">
-                    {telemetry.hasIntegratedTank ? 'Tanque' : 'Bambi Bucket'}
-                  </span>
+            {/* Jet Afterburner/Throttle & Retractable Gear OR Helicopter Bambi Bucket Bar */}
+            {isJet ? (
+              <div className="pt-1 border-t border-slate-800/70">
+                <div className="flex items-center justify-between text-[10px] mb-0.5 gap-1">
+                  <button
+                    type="button"
+                    onClick={onToggleBucket}
+                    className="flex items-center gap-1 text-slate-300 hover:text-white transition-colors cursor-pointer min-w-0 truncate"
+                    title="Baixar ou Recolher Trem de Pouso (Tecla B)"
+                  >
+                    <span className="truncate">Trem de Pouso [B]</span>
+                    <span
+                      className={`font-mono-tech text-[9px] font-bold shrink-0 ${
+                        telemetry.landingGearDown ? 'text-emerald-300' : 'text-slate-400'
+                      }`}
+                    >
+                      · {telemetry.landingGearDown ? 'BAIXADO' : 'RECOLHIDO'}
+                    </span>
+                  </button>
                   <span
-                    className={`font-mono-tech text-[9px] font-bold shrink-0 ${
-                      telemetry.isScoopingWater || telemetry.isDumpingWater
-                        ? 'text-sky-300'
-                        : telemetry.hasIntegratedTank || telemetry.bucketDeployed
-                          ? 'text-orange-300'
-                          : 'text-slate-500'
+                    className={`font-mono-tech font-bold shrink-0 ${
+                      telemetry.maxPowerActive ? 'text-orange-300' : 'text-sky-300'
                     }`}
                   >
-                    · {bucketStatusLabel}
+                    {telemetry.jetThrottlePercent}% THR
                   </span>
-                </button>
-                <span className="font-mono-tech font-bold text-sky-300 shrink-0">
-                  {telemetry.bucketWaterPercent}%
-                </span>
+                </div>
+                <div className="h-1.5 w-full bg-slate-800/90 rounded-sm overflow-hidden">
+                  <div
+                    className={`h-full transition-transform duration-100 origin-left ${
+                      telemetry.maxPowerActive ? 'bg-orange-400' : 'bg-sky-400'
+                    }`}
+                    style={{ transform: `scaleX(${telemetry.jetThrottlePercent / 100})` }}
+                  />
+                </div>
               </div>
-              <div className="h-1.5 w-full bg-slate-800/90 rounded-sm overflow-hidden">
-                <div
-                  className={`h-full transition-transform duration-100 origin-left ${
-                    telemetry.hasIntegratedTank || telemetry.bucketDeployed
-                      ? 'bg-sky-400'
-                      : 'bg-sky-700/60'
-                  }`}
-                  style={{ transform: `scaleX(${telemetry.bucketWaterPercent / 100})` }}
-                />
+            ) : (
+              <div className="pt-1 border-t border-slate-800/70">
+                <div className="flex items-center justify-between text-[10px] mb-0.5 gap-1">
+                  <button
+                    type="button"
+                    onClick={onToggleBucket}
+                    className="flex items-center gap-1 text-slate-300 hover:text-white transition-colors cursor-pointer min-w-0 truncate"
+                    title={
+                      telemetry.hasIntegratedTank
+                        ? 'Tanque ventral integrado sempre pronto (Firekite)'
+                        : 'Equipar ou recolher Bambi Bucket (Tecla B)'
+                    }
+                  >
+                    <Droplets
+                      className={`w-3 h-3 shrink-0 ${
+                        telemetry.hasIntegratedTank || telemetry.bucketDeployed
+                          ? 'text-sky-400'
+                          : 'text-slate-500'
+                      }`}
+                    />
+                    <span className="truncate">
+                      {telemetry.hasIntegratedTank ? 'Tanque' : 'Bambi Bucket'}
+                    </span>
+                    <span
+                      className={`font-mono-tech text-[9px] font-bold shrink-0 ${
+                        telemetry.isScoopingWater || telemetry.isDumpingWater
+                          ? 'text-sky-300'
+                          : telemetry.hasIntegratedTank || telemetry.bucketDeployed
+                            ? 'text-orange-300'
+                            : 'text-slate-500'
+                      }`}
+                    >
+                      · {bucketStatusLabel}
+                    </span>
+                  </button>
+                  <span className="font-mono-tech font-bold text-sky-300 shrink-0">
+                    {telemetry.bucketWaterPercent}%
+                  </span>
+                </div>
+                <div className="h-1.5 w-full bg-slate-800/90 rounded-sm overflow-hidden">
+                  <div
+                    className={`h-full transition-transform duration-100 origin-left ${
+                      telemetry.hasIntegratedTank || telemetry.bucketDeployed
+                        ? 'bg-sky-400'
+                        : 'bg-sky-700/60'
+                    }`}
+                    style={{ transform: `scaleX(${telemetry.bucketWaterPercent / 100})` }}
+                  />
+                </div>
               </div>
-            </div>
+            )}
 
             {/* Phase 6: Rescue Winch Status Strip (visible during Winch Rescue missions) */}
             {telemetry.activeWinchRescue && (
@@ -1349,39 +1420,70 @@ export function HUD({
               </div>
 
               <div className="space-y-0.5 text-[10px]">
-                <div className="flex items-center justify-between gap-2">
-                  <span className="text-slate-400">Ligar / Desligar Motor</span>
-                  <span className="font-mono-tech text-emerald-300 font-semibold">E</span>
-                </div>
-                <div className="flex items-center justify-between gap-2">
-                  <span className="text-slate-400">Acelerar / Frear</span>
-                  <span className="font-mono-tech text-slate-100 font-semibold">W / S</span>
-                </div>
-                <div className="flex items-center justify-between gap-2">
-                  <span className="text-slate-400">Girar / Lateral</span>
-                  <span className="font-mono-tech text-slate-100 font-semibold">A/D · Q/Z/X · ←/→</span>
-                </div>
-                <div className="flex items-center justify-between gap-2">
-                  <span className="text-slate-400">Subir / Descer</span>
-                  <span className="font-mono-tech text-slate-100 font-semibold">Shift · Espaço / Ctrl</span>
-                </div>
-                <div className="flex items-center justify-between gap-2">
-                  <span className="text-slate-400">Velocidade Forte</span>
-                  <span className="font-mono-tech text-amber-300 font-semibold">W + Shift</span>
-                </div>
+                {isJet ? (
+                  <>
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="text-slate-400">Ligar / Cortar Turbina</span>
+                      <span className="font-mono-tech text-emerald-300 font-semibold">E</span>
+                    </div>
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="text-slate-400">Empuxo / Freio Aerod.</span>
+                      <span className="font-mono-tech text-slate-100 font-semibold">W / S · Ctrl</span>
+                    </div>
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="text-slate-400">Pós-Combustor</span>
+                      <span className="font-mono-tech text-amber-300 font-semibold">W + Shift</span>
+                    </div>
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="text-slate-400">Subir / Descer (Arfagem)</span>
+                      <span className="font-mono-tech text-slate-100 font-semibold">Espaço · ↑ / ↓</span>
+                    </div>
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="text-slate-400">Rolar &amp; Curva</span>
+                      <span className="font-mono-tech text-slate-100 font-semibold">A/D · ←/→</span>
+                    </div>
+                    <div className="pt-1 mt-1 border-t border-slate-800/70 flex items-center justify-between gap-2">
+                      <span className="text-slate-400">Trem de Pouso</span>
+                      <span className="font-mono-tech text-emerald-300 font-semibold">B</span>
+                    </div>
+                  </>
+                ) : (
+                  <>
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="text-slate-400">Ligar / Desligar Motor</span>
+                      <span className="font-mono-tech text-emerald-300 font-semibold">E</span>
+                    </div>
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="text-slate-400">Acelerar / Frear</span>
+                      <span className="font-mono-tech text-slate-100 font-semibold">W / S</span>
+                    </div>
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="text-slate-400">Girar / Lateral</span>
+                      <span className="font-mono-tech text-slate-100 font-semibold">A/D · Q/Z/X · ←/→</span>
+                    </div>
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="text-slate-400">Subir / Descer</span>
+                      <span className="font-mono-tech text-slate-100 font-semibold">Shift · Espaço / Ctrl</span>
+                    </div>
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="text-slate-400">Velocidade Forte</span>
+                      <span className="font-mono-tech text-amber-300 font-semibold">W + Shift</span>
+                    </div>
 
-                <div className="pt-1 mt-1 border-t border-slate-800/70 flex items-center justify-between gap-2">
-                  <span className="text-slate-400">Balde de Água</span>
-                  <span className="font-mono-tech text-orange-300 font-semibold">B</span>
-                </div>
-                <div className="flex items-center justify-between gap-2">
-                  <span className="text-slate-400">Soltar Água</span>
-                  <span className="font-mono-tech text-sky-300 font-semibold">F / Clique</span>
-                </div>
-                <div className="flex items-center justify-between gap-2">
-                  <span className="text-slate-400">Guincho / Carga</span>
-                  <span className="font-mono-tech text-emerald-300 font-semibold">R</span>
-                </div>
+                    <div className="pt-1 mt-1 border-t border-slate-800/70 flex items-center justify-between gap-2">
+                      <span className="text-slate-400">Balde de Água</span>
+                      <span className="font-mono-tech text-orange-300 font-semibold">B</span>
+                    </div>
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="text-slate-400">Soltar Água</span>
+                      <span className="font-mono-tech text-sky-300 font-semibold">F / Clique</span>
+                    </div>
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="text-slate-400">Guincho / Carga</span>
+                      <span className="font-mono-tech text-emerald-300 font-semibold">R</span>
+                    </div>
+                  </>
+                )}
 
                 <div className="pt-1 mt-1 border-t border-slate-800/70 flex items-center justify-between gap-2">
                   <span className="text-slate-400">Câmera / Serviço</span>

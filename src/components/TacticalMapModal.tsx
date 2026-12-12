@@ -780,6 +780,41 @@ export function TacticalMapModal({
     ctx.fillText('COSTA DO SOL', toScreenX(staticData.beachRegion.x + 160), toScreenY(staticData.beachRegion.z + 660));
     ctx.restore();
 
+    // 6C. Fighter Jet Runway 36/18 & Taxiway near Airbase HQ
+    if (staticData.runway) {
+      const rw = staticData.runway;
+      const twX = toScreenX(rw.taxiway.x1);
+      const twY = toScreenY(rw.taxiway.z - rw.taxiway.width * 0.5);
+      const twW = Math.max(4, (rw.taxiway.x2 - rw.taxiway.x1) * scale);
+      const twH = Math.max(2, rw.taxiway.width * scale);
+      ctx.fillStyle = '#334155';
+      ctx.fillRect(twX, twY, twW, twH);
+
+      const rx = toScreenX(rw.x);
+      const ryTop = toScreenY(rw.zMin);
+      const rW = Math.max(4.5, rw.width * scale);
+      const rH = Math.max(24, rw.length * scale);
+      ctx.fillStyle = '#0f172a';
+      ctx.strokeStyle = '#cbd5e1';
+      ctx.lineWidth = 1.2;
+      ctx.fillRect(rx - rW * 0.5, ryTop, rW, rH);
+      ctx.strokeRect(rx - rW * 0.5, ryTop, rW, rH);
+
+      ctx.strokeStyle = 'rgba(248, 250, 252, 0.88)';
+      ctx.lineWidth = 1;
+      ctx.setLineDash([3, 3]);
+      ctx.beginPath();
+      ctx.moveTo(rx, ryTop + 3);
+      ctx.lineTo(rx, ryTop + rH - 3);
+      ctx.stroke();
+      ctx.setLineDash([]);
+
+      ctx.font = '700 7.5px "JetBrains Mono", monospace';
+      ctx.fillStyle = '#cbd5e1';
+      ctx.textAlign = 'left';
+      ctx.fillText('PISTA 36/18', rx + rW * 0.5 + 5, toScreenY(rw.zCenter));
+    }
+
     // 7. All 3 Far Offshore Oil Rig Platforms (Alpha SE, Bravo NE, Charlie W/SW — >1.5 km offshore)
     for (const rig of staticData.oilRigs) {
       ctx.save();

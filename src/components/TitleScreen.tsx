@@ -129,8 +129,11 @@ export function TitleScreen({
                 Nv.<strong className="text-white">{telemetry.level}</strong> · {telemetry.rankTitle}
               </span>
               <span className="text-sky-300 font-semibold">{telemetry.activeHelicopterName}</span>
-              <span className="text-emerald-400 font-bold">
-                ${telemetry.money.toLocaleString('pt-BR')}
+              <span
+                className="text-emerald-400 font-bold"
+                title={telemetry.infiniteMoney ? 'Dinheiro Infinito Ativo' : undefined}
+              >
+                {telemetry.infiniteMoney ? '$∞' : `$${telemetry.money.toLocaleString('pt-BR')}`}
               </span>
               <span className="text-amber-300">
                 {telemetry.unlockedAchievements.length}/{ACHIEVEMENT_CATALOG.length} Medalhas
