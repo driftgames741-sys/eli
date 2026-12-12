@@ -163,10 +163,22 @@ export default function App() {
       },
     });
 
+    const blockReservedCtrlShortcuts = (e: KeyboardEvent) => {
+      const k = e.key.toLowerCase();
+      if (
+        (e.ctrlKey || e.metaKey) &&
+        (k === 's' || e.code === 'KeyS' || k === 'w' || e.code === 'KeyW')
+      ) {
+        e.preventDefault();
+      }
+    };
+    window.addEventListener('keydown', blockReservedCtrlShortcuts, { capture: true });
+
     engineRef.current = engine;
     setMinimapData(engine.minimapData);
 
     return () => {
+      window.removeEventListener('keydown', blockReservedCtrlShortcuts, { capture: true });
       if (toastTimerRef.current !== null) {
         window.clearTimeout(toastTimerRef.current);
       }

@@ -622,6 +622,7 @@ export class HelicopterEngine {
   private onWheelBound: (e: WheelEvent) => void;
   private onContextMenuBound: (e: MouseEvent) => void;
   private onBlurBound: () => void;
+  private onVisibilityChangeBound: () => void;
   private onResizeBound: () => void;
   private onContextLostBound: (e: Event) => void;
 
@@ -1176,6 +1177,11 @@ export class HelicopterEngine {
     this.onWheelBound = this.handleWheel.bind(this);
     this.onContextMenuBound = this.handleContextMenu.bind(this);
     this.onBlurBound = this.handleBlur.bind(this);
+    this.onVisibilityChangeBound = () => {
+      if (document.hidden) {
+        this.handleBlur();
+      }
+    };
     this.onResizeBound = this.handleResize.bind(this);
     this.onContextLostBound = (e: Event) => {
       e.preventDefault();
@@ -1189,6 +1195,7 @@ export class HelicopterEngine {
     window.addEventListener('mouseup', this.onMouseUpBound);
     window.addEventListener('mousemove', this.onMouseMoveBound);
     window.addEventListener('blur', this.onBlurBound);
+    document.addEventListener('visibilitychange', this.onVisibilityChangeBound);
     window.addEventListener('resize', this.onResizeBound);
     this.renderer.domElement.addEventListener('webglcontextlost', this.onContextLostBound, false);
 
@@ -2782,6 +2789,18 @@ export class HelicopterEngine {
   }
 
   private handleKeyDown(e: KeyboardEvent): void {
+    const code = e.code;
+    const keyLower = e.key.toLowerCase();
+    if ((e.ctrlKey || e.metaKey) && (keyLower === 's' || code === 'KeyS')) {
+      e.preventDefault();
+    }
+    if ((e.ctrlKey || e.metaKey) && (keyLower === 'w' || code === 'KeyW')) {
+      e.preventDefault();
+      // Never leave W stuck as pressed if Ctrl+W is hit accidentally
+      this.keys.delete('KeyW');
+      return;
+    }
+
     const target = e.target;
     if (
       target instanceof HTMLInputElement ||
@@ -2790,8 +2809,6 @@ export class HelicopterEngine {
     ) {
       return;
     }
-
-    const code = e.code;
 
     if (
       code === 'Space' ||
@@ -6243,6 +6260,7 @@ export class HelicopterEngine {
     window.removeEventListener('mouseup', this.onMouseUpBound);
     window.removeEventListener('mousemove', this.onMouseMoveBound);
     window.removeEventListener('blur', this.onBlurBound);
+    document.removeEventListener('visibilitychange', this.onVisibilityChangeBound);
     window.removeEventListener('resize', this.onResizeBound);
     this.renderer.domElement.removeEventListener('webglcontextlost', this.onContextLostBound);
 
