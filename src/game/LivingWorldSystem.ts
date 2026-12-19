@@ -5,8 +5,13 @@ import {
   BEACH_PAD_POS,
   BEACH_PIERS,
   BUILDING_SPECS,
+  DAM_PAD_X,
+  DAM_PAD_Z,
+  DESERT_PAD_POS,
+  FARM_PAD_POS,
   FARM_REGION,
   FOREST_HILLS,
+  FOREST_PAD_POS,
   FOREST_REGION,
   FOREST_RIVERS,
   getFarmWeight,
@@ -31,6 +36,7 @@ import {
   OIL_RIGS,
   PARK_POND_POS,
   PARK_RECT,
+  PARTNER_BASE_PADS,
   PAVED_HIGHWAYS,
   PAVED_URBAN_GRAPH,
   PORT_QUAY_POS,
@@ -41,6 +47,7 @@ import {
   SNOW_PEAK_POS,
   SNOW_PLAINS_PAD_POS,
   SNOW_REGION,
+  SOLAR_PAD_POS,
   URBAN_BLOCK_LAYOUT,
   URBAN_INTERSECTION_SURFACE_Y,
   URBAN_ROAD_SURFACE_Y,
@@ -48,7 +55,30 @@ import {
   URBAN_ROUNDABOUTS,
   type PavedUrbanNode,
 } from './WorldData';
-import type { WeatherMode } from './types';
+import type { EngineStatus, WeatherMode } from './types';
+
+export interface LivingWorldAircraftState {
+  x: number;
+  y: number;
+  z: number;
+  vy: number;
+  speed: number;
+  rotorRpm: number;
+  engineStatus: EngineStatus;
+  isJet?: boolean;
+}
+
+export interface LivingWorldWaterRescueState {
+  active: boolean;
+  x: number;
+  z: number;
+}
+
+export interface LivingWorldDynamicContext {
+  player?: LivingWorldAircraftState;
+  partners?: readonly LivingWorldAircraftState[];
+  waterRescue?: LivingWorldWaterRescueState;
+}
 
 const AMBIENT_ROAD_NODES: PavedUrbanNode[] = PAVED_URBAN_GRAPH.nodes;
 
@@ -176,24 +206,72 @@ interface AmbientGull {
   wingColorHex: number;
 }
 
+type PersonKind =
+  | 'beach'
+  | 'wader'
+  | 'lifeguard'
+  | 'boardwalk'
+  | 'sidewalk'
+  | 'plaza'
+  | 'park'
+  | 'ground_crew'
+  | 'snow_village'
+  | 'skier';
+
+type PersonBehavior =
+  | 'patrol'
+  | 'signal_arrival'
+  | 'observe_ops'
+  | 'takeoff_retreat'
+  | 'flyby_react'
+  | 'swim_rescue'
+  | 'idle_dwell';
+
+type CrewRole = 'marshaller' | 'mechanic' | 'logistics';
+
 interface LivingPerson {
-  kind: 'beach' | 'wader' | 'boardwalk' | 'sidewalk' | 'plaza' | 'park' | 'snow_village' | 'skier';
+  kind: PersonKind;
+  crewRole?: CrewRole;
+  gender: 'M' | 'F';
+  behavior: PersonBehavior;
   x: number;
   y: number;
   z: number;
   yaw: number;
+  targetYaw: number;
   speed: number;
+  moveSpeedNow: number;
   phase: number;
   scale: number;
-  bodyColorHex: number;
-  headColorHex: number;
-  // Patrol / sidewalk loop bounds
+  torsoColorHex: number;
+  pantsColorHex: number;
+  armColorHex: number;
+  skinColorHex: number;
+  hairColorHex: number;
+  vestColorHex: number; // 0 = none
+  hatColorHex: number; // winter beanie/helmet or headset highlight
+  hasHeadset: boolean;
+  hasWinterHat: boolean;
+  hasBuoy: boolean;
+  // Patrol / sidewalk / logistics linear loop bounds
   anchorX: number;
   anchorZ: number;
   dirX: number;
   dirZ: number;
   walkT: number;
   walkSpan: number;
+  // Ground crew helipad link & fixed orientation
+  padX: number;
+  padZ: number;
+  padRadius: number;
+  retreatX: number;
+  retreatZ: number;
+  stationYaw: number;
+  // Lifeguard ocean direction & autonomous drill timer
+  seaDirX: number;
+  seaDirZ: number;
+  rescueDrillEnabled: boolean;
+  drillTimer: number;
   // Sidewalk rectangle perimeter walking state
   swMinX: number;
   swMaxX: number;
@@ -201,8 +279,26 @@ interface LivingPerson {
   swMaxZ: number;
   swEdge: number; // 0: +X along minZ, 1: +Z along maxX, 2: -X along maxZ, 3: -Z along minX
   swDir: 1 | -1;
-  // Terrain ground sampling toggle
   useTerrainY: boolean;
+  // Smooth continuous posture blend states (zero pop)
+  stridePhase: number;
+  crouch01: number;
+  swim01: number;
+  wave01: number;
+  shield01: number;
+  marshalHold01: number;
+  inspect01: number;
+  headPitch: number;
+  headYawRel: number;
+  dwellTimer: number;
+  dwellState: 0 | 1; // 0 = active work/walk, 1 = brief pause/break
+  walkSign: 1 | -1;
+  lastCheckX: number;
+  lastCheckZ: number;
+  stuckTimer: number;
+  avoidTimer: number;
+  avoidSign: 1 | -1;
+  flybyReactTimer: number;
 }
 
 interface LivingAnimal {
@@ -255,6 +351,9 @@ const _childDummy = new THREE.Object3D();
 const _shipMat = new THREE.Matrix4();
 const _wingMat = new THREE.Matrix4();
 const _gullMat = new THREE.Matrix4();
+const _personRootMat = new THREE.Matrix4();
+const _personHeadMat = new THREE.Matrix4();
+const _personPartMat = new THREE.Matrix4();
 const _zeroScaleMat = new THREE.Matrix4().makeScale(0, 0, 0);
 const _tmpColor = new THREE.Color();
 const _tmpVantage = new THREE.Vector3();
@@ -264,6 +363,11 @@ const _rbPtNext = { x: 0, z: 0 };
 const _rbPtPrev = { x: 0, z: 0 };
 const _hwSample = { x: 0, y: 0, z: 0, yaw: 0, pitch: 0 };
 const _shipVantageCache: Array<{ index: number; x: number; y: number; z: number }> = [];
+const _aircraftPool: LivingWorldAircraftState[] = [
+  { x: 0, y: 0, z: 0, vy: 0, speed: 0, rotorRpm: 0, engineStatus: 'OFF', isJet: false },
+  { x: 0, y: 0, z: 0, vy: 0, speed: 0, rotorRpm: 0, engineStatus: 'OFF', isJet: false },
+  { x: 0, y: 0, z: 0, vy: 0, speed: 0, rotorRpm: 0, engineStatus: 'OFF', isJet: false },
+];
 
 function prepColoredPart(
   raw: THREE.BufferGeometry,
@@ -304,6 +408,63 @@ function shortestAngleDiff(from: number, to: number): number {
   if (d > Math.PI) d -= Math.PI * 2;
   if (d < -Math.PI) d += Math.PI * 2;
   return d;
+}
+
+function isInsideAirbaseZone(cx: number, cz: number): boolean {
+  const dx = cx - AIRBASE_CENTER.x;
+  const dz = cz - AIRBASE_CENTER.z;
+  return dx >= -82 && dx <= 88 && dz >= -82 && dz <= 52;
+}
+
+function isClearAirbaseCrewSpot(cx: number, cz: number): boolean {
+  const dx = cx - AIRBASE_CENTER.x;
+  const dz = cz - AIRBASE_CENTER.z;
+  // Stay safely inside perimeter fence
+  if (dx < -63 || dx > 77 || dz < -73 || dz > 41) return false;
+  // Hangar 1, Hangar 2, Integrated Side Annex, Fuel Shed, Crew Annex, Tower, Radome, Fuel Tanks, Gatehouse
+  if (dx >= -46.5 && dx <= -22 && dz >= -24.5 && dz <= 4.5) return false;
+  if (dx >= 21 && dx <= 47 && dz >= -64 && dz <= -44) return false;
+  if (dx >= -43.5 && dx <= -23.5 && dz >= -39.5 && dz <= -23) return false;
+  if (dx >= -51 && dx <= -38 && dz >= 8 && dz <= 24) return false;
+  if (dx >= 49 && dx <= 67 && dz >= -42 && dz <= -28) return false;
+  if (dx >= 18 && dx <= 30 && dz >= -30 && dz <= -18) return false;
+  if (dx >= -60 && dx <= -48 && dz >= -64 && dz <= -52) return false;
+  if (dx >= -33 && dx <= -23 && dz >= 9 && dz <= 21) return false;
+  if (dx >= 1.5 && dx <= 9.5 && dz >= 39.5 && dz <= 46) return false;
+  // Parked Vehicles & GSE Carts
+  if (dx >= -27 && dx <= -17 && dz >= 26.5 && dz <= 31.5) return false;
+  if (dx >= 16 && dx <= 26 && dz >= -42.5 && dz <= -37.5) return false;
+  if (dx >= -15 && dx <= -11 && dz >= -32 && dz <= -24) return false;
+  if (dx >= 41 && dx <= 45 && dz >= -32 && dz <= -24) return false;
+  if (dx >= 49 && dx <= 57 && dz >= -50 && dz <= -46) return false;
+  if (dx >= -22 && dx <= -18 && dz >= 4 && dz <= 9) return false;
+  if (dx >= 17 && dx <= 21 && dz >= -34.5 && dz <= -29.5) return false;
+  // Clear of Runway & Taxiway
+  if (Math.abs(cx - RUNWAY_SPEC.x) < 30) return false;
+  if (
+    cx >= RUNWAY_SPEC.taxiway.x1 - 3 &&
+    cx <= RUNWAY_SPEC.taxiway.x2 + 4 &&
+    Math.abs(cz - RUNWAY_SPEC.taxiway.z) < 10.5
+  ) {
+    return false;
+  }
+  return true;
+}
+
+function findBlockingAircraft(x: number, y: number, z: number, aircraftCount: number, margin = 0): number {
+  for (let a = 0; a < aircraftCount; a++) {
+    const ac = _aircraftPool[a];
+    const acAgl = ac.y - y;
+    if (acAgl > -2 && acAgl < 28) {
+      const minSafeR = (ac.isJet ? 18.0 : ac.rotorRpm > 0.25 ? 16.5 : 13.8) + margin;
+      const dx = x - ac.x;
+      const dz = z - ac.z;
+      if (dx * dx + dz * dz < minSafeR * minSafeR) {
+        return a;
+      }
+    }
+  }
+  return -1;
 }
 
 /**
@@ -360,15 +521,32 @@ export class LivingWorldSystem {
   private gullWingInst!: THREE.InstancedMesh;
   private shipsKinematicsSteppedThisFrame = false;
 
-  // Living Population: Animated People (beaches, boardwalk, city sidewalks, plazas, park, snow chalets/skiers)
-  private readonly maxRenderedPeople = 180;
-  private readonly maxPersonCullDist = 240;
-  private readonly personNearIndices = new Int32Array(180);
-  private readonly personNearDistSqs = new Float32Array(180);
+  // Living Population: Articulated Diverse People (Base/Helipad Crew, Lifeguards, Beach, City, Park, Snow)
+  private readonly maxRenderedPeople = 220;
+  private readonly maxPersonCullDist = 275;
+  private readonly personNearIndices = new Int32Array(220);
+  private readonly personNearDistSqs = new Float32Array(220);
   private prevPersonCount = 0;
+  private prevMaleTorsoCount = 0;
+  private prevFemaleTorsoCount = 0;
+  private prevVestCount = 0;
+  private prevHairShortCount = 0;
+  private prevHairLongCount = 0;
+  private prevHeadsetCount = 0;
+  private prevWinterHatCount = 0;
+  private prevBuoyCount = 0;
   private people: LivingPerson[] = [];
-  private personBodyInst!: THREE.InstancedMesh;
+  private personMaleTorsoInst!: THREE.InstancedMesh;
+  private personFemaleTorsoInst!: THREE.InstancedMesh;
+  private personVestInst!: THREE.InstancedMesh;
+  private personLegInst!: THREE.InstancedMesh;
+  private personArmInst!: THREE.InstancedMesh;
   private personHeadInst!: THREE.InstancedMesh;
+  private personHairShortInst!: THREE.InstancedMesh;
+  private personHairLongInst!: THREE.InstancedMesh;
+  private personHeadsetInst!: THREE.InstancedMesh;
+  private personWinterHatInst!: THREE.InstancedMesh;
+  private personBuoyInst!: THREE.InstancedMesh;
 
   // Biome Fauna: Forest deer/tapir/jaguars, farm cattle/horses, snow caribou/wolves/polar bears
   private readonly maxRenderedAnimals = 120;
@@ -1342,45 +1520,220 @@ export class LivingWorldSystem {
   }
 
   private initPeople(): void {
-    // Composite standing/walking humanoid mesh (feet grounded strictly at local y = 0)
-    const torsoRaw = new THREE.BoxGeometry(0.46, 0.62, 0.26);
-    const legLRaw = new THREE.BoxGeometry(0.17, 0.68, 0.19);
-    const legRRaw = new THREE.BoxGeometry(0.17, 0.68, 0.19);
-    const armLRaw = new THREE.BoxGeometry(0.14, 0.54, 0.16);
-    const armRRaw = new THREE.BoxGeometry(0.14, 0.54, 0.16);
-    const pBodyParts = [
-      prepColoredPart(torsoRaw, 0xffffff, 0, 0.99, 0),
-      prepColoredPart(legLRaw, 0x94a3b8, -0.11, 0.34, 0),
-      prepColoredPart(legRRaw, 0x94a3b8, 0.11, 0.34, 0),
-      prepColoredPart(armLRaw, 0xe2e8f0, -0.31, 0.96, 0),
-      prepColoredPart(armRRaw, 0xe2e8f0, 0.31, 0.96, 0),
-    ];
-    const pBodyGeo = this.trackGeo(mergeGeometries(pBodyParts, false)!);
-    for (const p of pBodyParts) p.dispose();
-    const pMat = this.trackMat(new THREE.MeshLambertMaterial({ color: 0xffffff, vertexColors: true }));
-    this.personBodyInst = new THREE.InstancedMesh(pBodyGeo, pMat, this.maxRenderedPeople);
+    const humanMat = this.trackMat(
+      new THREE.MeshLambertMaterial({ color: 0xffffff, vertexColors: true })
+    );
 
-    const headRaw = new THREE.SphereGeometry(0.18, 6, 5);
-    const hairRaw = new THREE.SphereGeometry(0.19, 6, 4);
-    const pHeadParts = [
-      prepColoredPart(headRaw, 0xffffff, 0, 1.48, 0),
-      prepColoredPart(hairRaw, 0x334155, 0, 1.54, -0.02, 0, 0, 0, 1.0, 0.68, 1.0),
+    // 1. Male Torso (local origin at hip y = 0, broad shoulders, belt & collar)
+    const maleTorsoParts = [
+      prepColoredPart(new THREE.BoxGeometry(0.40, 0.13, 0.23), 0x334155, 0, 0.065, 0),
+      prepColoredPart(new THREE.BoxGeometry(0.41, 0.28, 0.23), 0xf8fafc, 0, 0.27, 0),
+      prepColoredPart(new THREE.BoxGeometry(0.48, 0.30, 0.25), 0xffffff, 0, 0.50, 0),
+      prepColoredPart(new THREE.BoxGeometry(0.22, 0.08, 0.18), 0xe2e8f0, 0, 0.65, 0.01),
     ];
-    const pHeadGeo = this.trackGeo(mergeGeometries(pHeadParts, false)!);
-    for (const p of pHeadParts) p.dispose();
-    const pHeadMat = this.trackMat(new THREE.MeshLambertMaterial({ color: 0xffffff, vertexColors: true }));
-    this.personHeadInst = new THREE.InstancedMesh(pHeadGeo, pHeadMat, this.maxRenderedPeople);
+    const maleTorsoGeo = this.trackGeo(mergeGeometries(maleTorsoParts, false)!);
+    for (const p of maleTorsoParts) p.dispose();
+    this.personMaleTorsoInst = new THREE.InstancedMesh(
+      maleTorsoGeo,
+      humanMat,
+      this.maxRenderedPeople
+    );
 
-    for (const inst of [this.personBodyInst, this.personHeadInst]) {
+    // 2. Female Torso (local origin at hip y = 0, narrower shoulders, contoured waist & hips)
+    const femaleTorsoParts = [
+      prepColoredPart(new THREE.BoxGeometry(0.40, 0.16, 0.235), 0xe2e8f0, 0, 0.075, 0),
+      prepColoredPart(new THREE.BoxGeometry(0.31, 0.24, 0.20), 0xf8fafc, 0, 0.27, 0),
+      prepColoredPart(new THREE.BoxGeometry(0.39, 0.27, 0.22), 0xffffff, 0, 0.49, 0),
+      prepColoredPart(new THREE.BoxGeometry(0.19, 0.08, 0.16), 0xe2e8f0, 0, 0.64, 0.01),
+    ];
+    const femaleTorsoGeo = this.trackGeo(mergeGeometries(femaleTorsoParts, false)!);
+    for (const p of femaleTorsoParts) p.dispose();
+    this.personFemaleTorsoInst = new THREE.InstancedMesh(
+      femaleTorsoGeo,
+      humanMat,
+      this.maxRenderedPeople
+    );
+
+    // 3. Operational Hi-Vis Vest / Lifeguard Rashguard Overlay (local origin at hip y = 0)
+    const vestParts = [
+      prepColoredPart(new THREE.BoxGeometry(0.48, 0.43, 0.265), 0xffffff, 0, 0.41, 0),
+      prepColoredPart(new THREE.BoxGeometry(0.495, 0.065, 0.275), 0xf8fafc, 0, 0.49, 0),
+      prepColoredPart(new THREE.BoxGeometry(0.08, 0.41, 0.28), 0xfef9c3, 0, 0.41, 0),
+    ];
+    const vestGeo = this.trackGeo(mergeGeometries(vestParts, false)!);
+    for (const p of vestParts) p.dispose();
+    this.personVestInst = new THREE.InstancedMesh(vestGeo, humanMat, this.maxRenderedPeople);
+
+    // 4. Articulated Leg (pivot at hip y = 0 down to shoe sole at y = -0.74)
+    const legParts = [
+      prepColoredPart(new THREE.BoxGeometry(0.155, 0.35, 0.175), 0xffffff, 0, -0.175, 0),
+      prepColoredPart(new THREE.BoxGeometry(0.135, 0.31, 0.155), 0xf1f5f9, 0, -0.49, 0),
+      prepColoredPart(new THREE.BoxGeometry(0.15, 0.10, 0.235), 0x28303d, 0, -0.69, 0.032),
+    ];
+    const legGeo = this.trackGeo(mergeGeometries(legParts, false)!);
+    for (const p of legParts) p.dispose();
+    this.personLegInst = new THREE.InstancedMesh(legGeo, humanMat, this.maxRenderedPeople * 2);
+
+    // 5. Articulated Arm (pivot at shoulder y = 0 down to hand at y = -0.57)
+    const armParts = [
+      prepColoredPart(new THREE.BoxGeometry(0.12, 0.26, 0.13), 0xffffff, 0, -0.13, 0),
+      prepColoredPart(new THREE.BoxGeometry(0.105, 0.24, 0.115), 0xede6df, 0, -0.37, 0.01),
+      prepColoredPart(new THREE.BoxGeometry(0.095, 0.095, 0.10), 0xdcc4b0, 0, -0.52, 0.015),
+    ];
+    const armGeo = this.trackGeo(mergeGeometries(armParts, false)!);
+    for (const p of armParts) p.dispose();
+    this.personArmInst = new THREE.InstancedMesh(armGeo, humanMat, this.maxRenderedPeople * 2);
+
+    // 6. Anatomical Head + Neck + Facial Profile (pivot at neck base y = 0)
+    const headParts = [
+      prepColoredPart(new THREE.CylinderGeometry(0.062, 0.072, 0.12, 7), 0xf5f5f5, 0, 0.055, 0),
+      prepColoredPart(
+        new THREE.SphereGeometry(0.165, 7, 6),
+        0xffffff,
+        0,
+        0.215,
+        0,
+        0,
+        0,
+        0,
+        0.92,
+        1.08,
+        0.98
+      ),
+      prepColoredPart(new THREE.BoxGeometry(0.042, 0.055, 0.055), 0xf7f7f7, 0, 0.20, 0.158),
+    ];
+    const headGeo = this.trackGeo(mergeGeometries(headParts, false)!);
+    for (const p of headParts) p.dispose();
+    this.personHeadInst = new THREE.InstancedMesh(headGeo, humanMat, this.maxRenderedPeople);
+
+    // 7. Male / Short Hair Cap
+    const hairShortParts = [
+      prepColoredPart(
+        new THREE.SphereGeometry(0.172, 7, 5),
+        0xffffff,
+        0,
+        0.275,
+        -0.018,
+        0,
+        0,
+        0,
+        0.96,
+        0.78,
+        1.02
+      ),
+      prepColoredPart(new THREE.BoxGeometry(0.22, 0.11, 0.12), 0xf1f5f9, 0, 0.18, -0.105),
+    ];
+    const hairShortGeo = this.trackGeo(mergeGeometries(hairShortParts, false)!);
+    for (const p of hairShortParts) p.dispose();
+    this.personHairShortInst = new THREE.InstancedMesh(
+      hairShortGeo,
+      humanMat,
+      this.maxRenderedPeople
+    );
+
+    // 8. Female Longer Hair / Ponytail
+    const hairLongParts = [
+      prepColoredPart(
+        new THREE.SphereGeometry(0.174, 7, 5),
+        0xffffff,
+        0,
+        0.275,
+        -0.018,
+        0,
+        0,
+        0,
+        0.97,
+        0.82,
+        1.04
+      ),
+      prepColoredPart(new THREE.BoxGeometry(0.25, 0.26, 0.13), 0xf8fafc, 0, 0.11, -0.11),
+      prepColoredPart(new THREE.BoxGeometry(0.095, 0.24, 0.095), 0xe2e8f0, 0, 0.07, -0.18, 0.24),
+    ];
+    const hairLongGeo = this.trackGeo(mergeGeometries(hairLongParts, false)!);
+    for (const p of hairLongParts) p.dispose();
+    this.personHairLongInst = new THREE.InstancedMesh(
+      hairLongGeo,
+      humanMat,
+      this.maxRenderedPeople
+    );
+
+    // 9. Aviation Ground Crew Ear-Defender Headset + Boom Mic
+    const cupLRaw = new THREE.CylinderGeometry(0.078, 0.078, 0.068, 8);
+    cupLRaw.rotateZ(Math.PI * 0.5);
+    const cupRRaw = new THREE.CylinderGeometry(0.078, 0.078, 0.068, 8);
+    cupRRaw.rotateZ(Math.PI * 0.5);
+    const headsetParts = [
+      prepColoredPart(new THREE.BoxGeometry(0.36, 0.052, 0.06), 0x1e293b, 0, 0.39, 0),
+      prepColoredPart(cupLRaw, 0xffffff, -0.175, 0.215, 0),
+      prepColoredPart(cupRRaw, 0xffffff, 0.175, 0.215, 0),
+      prepColoredPart(new THREE.BoxGeometry(0.025, 0.025, 0.18), 0x334155, 0.145, 0.155, 0.09),
+    ];
+    const headsetGeo = this.trackGeo(mergeGeometries(headsetParts, false)!);
+    for (const p of headsetParts) p.dispose();
+    this.personHeadsetInst = new THREE.InstancedMesh(
+      headsetGeo,
+      humanMat,
+      this.maxRenderedPeople
+    );
+
+    // 10. Winter Beanie / Ski Helmet & Visor
+    const winterHatParts = [
+      prepColoredPart(
+        new THREE.SphereGeometry(0.182, 7, 5),
+        0xffffff,
+        0,
+        0.285,
+        -0.01,
+        0,
+        0,
+        0,
+        0.99,
+        0.74,
+        1.03
+      ),
+      prepColoredPart(new THREE.BoxGeometry(0.33, 0.075, 0.34), 0x0f172a, 0, 0.24, 0.015),
+    ];
+    const winterHatGeo = this.trackGeo(mergeGeometries(winterHatParts, false)!);
+    for (const p of winterHatParts) p.dispose();
+    this.personWinterHatInst = new THREE.InstancedMesh(
+      winterHatGeo,
+      humanMat,
+      this.maxRenderedPeople
+    );
+
+    // 11. Lifeguard Orange-Red Rescue Torpedo Buoy
+    const buoyParts = [
+      prepColoredPart(new THREE.BoxGeometry(0.15, 0.16, 0.68), 0xffffff, 0, 0, 0),
+      prepColoredPart(new THREE.BoxGeometry(0.17, 0.045, 0.18), 0x1e293b, 0, 0.07, 0),
+    ];
+    const buoyGeo = this.trackGeo(mergeGeometries(buoyParts, false)!);
+    for (const p of buoyParts) p.dispose();
+    this.personBuoyInst = new THREE.InstancedMesh(buoyGeo, humanMat, 64);
+
+    const allPersonInsts = [
+      this.personMaleTorsoInst,
+      this.personFemaleTorsoInst,
+      this.personVestInst,
+      this.personLegInst,
+      this.personArmInst,
+      this.personHeadInst,
+      this.personHairShortInst,
+      this.personHairLongInst,
+      this.personHeadsetInst,
+      this.personWinterHatInst,
+      this.personBuoyInst,
+    ];
+    for (const inst of allPersonInsts) {
       inst.castShadow = false;
       inst.receiveShadow = false;
       inst.frustumCulled = false;
       inst.count = 0;
       inst.visible = false;
-      for (let s = 0; s < this.maxRenderedPeople; s++) inst.setMatrixAt(s, _zeroScaleMat);
+      const cap = inst.instanceMatrix.count;
+      for (let s = 0; s < cap; s++) inst.setMatrixAt(s, _zeroScaleMat);
       inst.instanceMatrix.needsUpdate = true;
+      this.root.add(inst);
     }
-    this.root.add(this.personBodyInst, this.personHeadInst);
 
     let seed = 7919;
     const rand = () => {
@@ -1388,10 +1741,70 @@ export class LivingWorldSystem {
       return (seed - 1) / 2147483646;
     };
 
-    const beachOutfitColors = [0xef4444, 0x0ea5e9, 0xfacc15, 0x10b981, 0xf97316, 0xec4899, 0xf8fafc, 0x8b5cf6];
-    const cityOutfitColors = [0x1e293b, 0x334155, 0x2563eb, 0xdc2626, 0x0f766e, 0xd97706, 0xf1f5f9, 0x4f46e5];
-    const winterParkaColors = [0xdc2626, 0x0284c7, 0xf97316, 0x0f172a, 0xeab308, 0x059669, 0xf8fafc];
+    const beachMaleTops = [0x0ea5e9, 0xfacc15, 0x10b981, 0xf97316, 0xf8fafc, 0x3b82f6, 0xe0ac82, 0xc6865c];
+    const beachFemaleTops = [0xec4899, 0xf43f5e, 0x06b6d4, 0xfacc15, 0xa855f7, 0xf97316, 0xf8fafc, 0x14b8a6];
+    const cityMaleTops = [0x1e293b, 0x334155, 0x2563eb, 0x0f766e, 0xf1f5f9, 0x475569, 0x991b1b];
+    const cityFemaleTops = [0xbe123c, 0x4f46e5, 0x0284c7, 0xd97706, 0xf1f5f9, 0x0f766e, 0x7c3aed];
+    const cityPantsColors = [0x1e293b, 0x334155, 0x1e3a8a, 0x475569, 0x3f3f46, 0x78716c];
+    const winterParkaColors = [0xdc2626, 0x0284c7, 0xf97316, 0x1e293b, 0xeab308, 0x059669, 0xf8fafc, 0x9333ea];
+    const winterHatColors = [0xe11d48, 0x0284c7, 0xf59e0b, 0x10b981, 0xf8fafc, 0x7c3aed];
     const skinTones = [0xf1c29b, 0xe0ac82, 0xc6865c, 0x8d5534, 0xf6d3b3];
+    const hairTones = [0x171717, 0x3b2416, 0x6b3e26, 0xb68642, 0x8c3b20, 0x9ca3af];
+
+    const pushPerson = (
+      p: Omit<
+        LivingPerson,
+        | 'targetYaw'
+        | 'moveSpeedNow'
+        | 'stridePhase'
+        | 'crouch01'
+        | 'swim01'
+        | 'wave01'
+        | 'shield01'
+        | 'marshalHold01'
+        | 'inspect01'
+        | 'headPitch'
+        | 'headYawRel'
+        | 'dwellTimer'
+        | 'dwellState'
+        | 'walkSign'
+        | 'lastCheckX'
+        | 'lastCheckZ'
+        | 'stuckTimer'
+        | 'avoidTimer'
+        | 'avoidSign'
+        | 'flybyReactTimer'
+        | 'behavior'
+        | 'stationYaw'
+      > & { stationYaw?: number }
+    ) => {
+      const idx = this.people.length;
+      this.people.push({
+        ...p,
+        stationYaw: p.stationYaw ?? p.yaw,
+        behavior: 'patrol',
+        targetYaw: p.yaw,
+        moveSpeedNow: p.speed,
+        stridePhase: p.phase,
+        crouch01: 0,
+        swim01: 0,
+        wave01: 0,
+        shield01: 0,
+        marshalHold01: 0,
+        inspect01: 0,
+        headPitch: 0,
+        headYawRel: 0,
+        dwellTimer: 2.0 + rand() * 4.5,
+        dwellState: 0,
+        walkSign: idx % 2 === 0 ? 1 : -1,
+        lastCheckX: p.x,
+        lastCheckZ: p.z,
+        stuckTimer: 0,
+        avoidTimer: 0,
+        avoidSign: idx % 2 === 0 ? 1 : -1,
+        flybyReactTimer: 0,
+      });
+    };
 
     const isClearBeachActorSpot = (bx: number, bz: number): boolean => {
       if (Math.hypot(bx - BEACH_PAD_POS.x, bz - BEACH_PAD_POS.z) < 32) return false;
@@ -1407,8 +1820,8 @@ export class LivingWorldSystem {
       return true;
     };
 
-    // A. Costa do Sol Sand Walkers (~175)
-    for (let i = 0; i < 290 && this.people.length < 175; i++) {
+    // A. Costa do Sol Sand Walkers (~155 men & women in swimwear/summer attire)
+    for (let i = 0; i < 280 && this.people.length < 155; i++) {
       const ang = 0.58 + rand() * (1.46 - 0.58);
       const coastR = getIslandCoastRadius(ang);
       const rr = coastR - (14 + rand() * 108);
@@ -1417,24 +1830,48 @@ export class LivingWorldSystem {
       if (!isClearBeachActorSpot(px, pz)) continue;
       const py = getTerrainHeight(px, pz);
       if (py < 0.55 || py > 7.2) continue;
-      const moveAng = ang + Math.PI * 0.5 + (rand() - 0.5) * 0.5;
-      this.people.push({
+      const gender: 'M' | 'F' = i % 2 === 0 ? 'M' : 'F';
+      const skin = skinTones[i % skinTones.length];
+      const top =
+        gender === 'M'
+          ? beachMaleTops[i % beachMaleTops.length]
+          : beachFemaleTops[i % beachFemaleTops.length];
+      const moveAng = ang + Math.PI * 0.5 + (rand() - 0.5) * 0.55;
+      pushPerson({
         kind: 'beach',
+        gender,
         x: px,
         y: py,
         z: pz,
         yaw: moveAng,
-        speed: 1.05 + rand() * 0.75,
+        speed: 1.0 + rand() * 0.72,
         phase: rand() * Math.PI * 2,
-        scale: 0.92 + rand() * 0.16,
-        bodyColorHex: beachOutfitColors[i % beachOutfitColors.length],
-        headColorHex: skinTones[i % skinTones.length],
+        scale: gender === 'F' ? 0.91 + rand() * 0.10 : 0.96 + rand() * 0.12,
+        torsoColorHex: top,
+        pantsColorHex: skin,
+        armColorHex: skin,
+        skinColorHex: skin,
+        hairColorHex: hairTones[(i + 2) % hairTones.length],
+        vestColorHex: 0,
+        hatColorHex: 0,
+        hasHeadset: false,
+        hasWinterHat: false,
+        hasBuoy: false,
         anchorX: px,
         anchorZ: pz,
         dirX: Math.sin(moveAng),
         dirZ: Math.cos(moveAng),
         walkT: (rand() - 0.5) * 2,
         walkSpan: 8 + rand() * 14,
+        padX: 0,
+        padZ: 0,
+        padRadius: 0,
+        retreatX: px,
+        retreatZ: pz,
+        seaDirX: Math.cos(ang),
+        seaDirZ: Math.sin(ang),
+        rescueDrillEnabled: false,
+        drillTimer: 0,
         swMinX: 0,
         swMaxX: 0,
         swMinZ: 0,
@@ -1445,9 +1882,71 @@ export class LivingWorldSystem {
       });
     }
 
-    // B. Costa do Sol Shallow Shoreline Waders (~120, strictly ankle-to-waist depth outside deep ocean)
+    // B. Uniformed Red Beach Lifeguards w/ Rescue Torpedo Buoys (~28 along Costa do Sol sand/shore)
+    let lgAdded = 0;
+    for (let i = 0; i < 64 && lgAdded < 28; i++) {
+      const ang = 0.60 + (i / 63) * (1.44 - 0.60);
+      const coastR = getIslandCoastRadius(ang);
+      const rr = coastR - (9 + rand() * 16);
+      const px = Math.cos(ang) * rr;
+      const pz = Math.sin(ang) * rr;
+      if (!isClearBeachActorSpot(px, pz)) continue;
+      const py = getTerrainHeight(px, pz);
+      if (py < 0.28 || py > 4.2) continue;
+      const gender: 'M' | 'F' = lgAdded % 3 === 1 ? 'F' : 'M';
+      const skin = skinTones[(lgAdded + 1) % skinTones.length];
+      const tanX = -Math.sin(ang);
+      const tanZ = Math.cos(ang);
+      const patrolSign = lgAdded % 2 === 0 ? 1 : -1;
+      pushPerson({
+        kind: 'lifeguard',
+        gender,
+        x: px,
+        y: py,
+        z: pz,
+        yaw: ang, // Watch ocean horizon by default
+        speed: 1.25 + rand() * 0.45,
+        phase: rand() * Math.PI * 2,
+        scale: gender === 'F' ? 0.94 + rand() * 0.08 : 0.99 + rand() * 0.09,
+        torsoColorHex: 0xdc2626, // Rescue Red top
+        pantsColorHex: 0x991b1b, // Red lifeguard trunks
+        armColorHex: skin,
+        skinColorHex: skin,
+        hairColorHex: hairTones[(lgAdded + 3) % hairTones.length],
+        vestColorHex: 0xdc2626, // Lifeguard uniform badge/vest
+        hatColorHex: 0,
+        hasHeadset: false,
+        hasWinterHat: false,
+        hasBuoy: true, // Carries rescue torpedo buoy
+        anchorX: px,
+        anchorZ: pz,
+        dirX: tanX * patrolSign,
+        dirZ: tanZ * patrolSign,
+        walkT: (rand() - 0.5) * 2,
+        walkSpan: 9 + rand() * 9,
+        padX: 0,
+        padZ: 0,
+        padRadius: 0,
+        retreatX: px,
+        retreatZ: pz,
+        seaDirX: Math.cos(ang),
+        seaDirZ: Math.sin(ang),
+        rescueDrillEnabled: lgAdded % 7 === 1, // 4 coastal lifeguards periodically swim drills out & back
+        drillTimer: 8 + (lgAdded % 7) * 9,
+        swMinX: 0,
+        swMaxX: 0,
+        swMinZ: 0,
+        swMaxZ: 0,
+        swEdge: 0,
+        swDir: 1,
+        useTerrainY: true,
+      });
+      lgAdded++;
+    }
+
+    // C. Costa do Sol Shallow Shoreline Waders (~105, ankle-to-waist depth)
     let waderCount = 0;
-    for (let i = 0; i < 260 && waderCount < 120; i++) {
+    for (let i = 0; i < 240 && waderCount < 105; i++) {
       const ang = 0.58 + rand() * (1.46 - 0.58);
       const coastR = getIslandCoastRadius(ang);
       const rr = coastR - (1 + rand() * 14);
@@ -1456,24 +1955,48 @@ export class LivingWorldSystem {
       if (!isClearBeachActorSpot(px, pz)) continue;
       const py = getTerrainHeight(px, pz);
       if (py < -0.72 || py > 0.48) continue;
+      const gender: 'M' | 'F' = i % 2 === 0 ? 'M' : 'F';
+      const skin = skinTones[(i + 1) % skinTones.length];
+      const top =
+        gender === 'M'
+          ? beachMaleTops[(i + 3) % beachMaleTops.length]
+          : beachFemaleTops[(i + 3) % beachFemaleTops.length];
       const yaw = ang + (rand() - 0.5) * 0.8;
-      this.people.push({
+      pushPerson({
         kind: 'wader',
+        gender,
         x: px,
         y: Math.max(py, OCEAN_LEVEL - 0.55),
         z: pz,
         yaw,
         speed: 0.55 + rand() * 0.45,
         phase: rand() * Math.PI * 2,
-        scale: 0.94 + rand() * 0.14,
-        bodyColorHex: beachOutfitColors[(i + 3) % beachOutfitColors.length],
-        headColorHex: skinTones[(i + 1) % skinTones.length],
+        scale: gender === 'F' ? 0.91 + rand() * 0.10 : 0.96 + rand() * 0.11,
+        torsoColorHex: top,
+        pantsColorHex: skin,
+        armColorHex: skin,
+        skinColorHex: skin,
+        hairColorHex: hairTones[(i + 4) % hairTones.length],
+        vestColorHex: 0,
+        hatColorHex: 0,
+        hasHeadset: false,
+        hasWinterHat: false,
+        hasBuoy: false,
         anchorX: px,
         anchorZ: pz,
         dirX: -Math.sin(ang),
         dirZ: Math.cos(ang),
         walkT: rand() * Math.PI * 2,
         walkSpan: 3.5 + rand() * 4.5,
+        padX: 0,
+        padZ: 0,
+        padRadius: 0,
+        retreatX: px,
+        retreatZ: pz,
+        seaDirX: Math.cos(ang),
+        seaDirZ: Math.sin(ang),
+        rescueDrillEnabled: false,
+        drillTimer: 0,
         swMinX: 0,
         swMaxX: 0,
         swMinZ: 0,
@@ -1485,9 +2008,9 @@ export class LivingWorldSystem {
       waderCount++;
     }
 
-    // C. Costa do Sol Boardwalk Strollers & Joggers (~140)
+    // D. Costa do Sol Boardwalk Strollers & Joggers (~135)
     let bwCount = 0;
-    for (let i = 0; i < 180 && bwCount < 140; i++) {
+    for (let i = 0; i < 180 && bwCount < 135; i++) {
       const ang = i < 150 ? 0.76 + (i / 149) * (1.43 - 0.76) : 0.575 + ((i - 150) / 29) * (0.65 - 0.575);
       const r = getIslandCoastRadius(ang) - 134 + (rand() - 0.5) * 3.2;
       const px = Math.cos(ang) * r;
@@ -1495,26 +2018,50 @@ export class LivingWorldSystem {
       if (getRiverSample(px, pz).dist < 42 || getHighwaySample(px, pz).dist < 14) continue;
       const py = getTerrainHeight(px, pz);
       if (py < 1.1 || py > 9.6) continue;
+      const gender: 'M' | 'F' = i % 2 === 0 ? 'M' : 'F';
+      const skin = skinTones[(i + 2) % skinTones.length];
+      const top =
+        gender === 'M'
+          ? beachMaleTops[(i + 2) % beachMaleTops.length]
+          : beachFemaleTops[(i + 2) % beachFemaleTops.length];
       const tanX = -Math.sin(ang);
       const tanZ = Math.cos(ang);
       const dirSign = i % 2 === 0 ? 1 : -1;
-      this.people.push({
+      pushPerson({
         kind: 'boardwalk',
+        gender,
         x: px,
         y: py + 0.22,
         z: pz,
         yaw: Math.atan2(tanX * dirSign, tanZ * dirSign),
         speed: i % 5 === 0 ? 2.4 + rand() * 0.8 : 1.2 + rand() * 0.55,
         phase: rand() * Math.PI * 2,
-        scale: 0.94 + rand() * 0.14,
-        bodyColorHex: beachOutfitColors[(i + 2) % beachOutfitColors.length],
-        headColorHex: skinTones[(i + 2) % skinTones.length],
+        scale: gender === 'F' ? 0.92 + rand() * 0.10 : 0.97 + rand() * 0.11,
+        torsoColorHex: top,
+        pantsColorHex: i % 3 === 0 ? skin : cityPantsColors[i % cityPantsColors.length],
+        armColorHex: skin,
+        skinColorHex: skin,
+        hairColorHex: hairTones[(i + 1) % hairTones.length],
+        vestColorHex: 0,
+        hatColorHex: 0,
+        hasHeadset: false,
+        hasWinterHat: false,
+        hasBuoy: false,
         anchorX: px,
         anchorZ: pz,
         dirX: tanX * dirSign,
         dirZ: tanZ * dirSign,
         walkT: (rand() - 0.5) * 2,
         walkSpan: 12 + rand() * 14,
+        padX: 0,
+        padZ: 0,
+        padRadius: 0,
+        retreatX: px,
+        retreatZ: pz,
+        seaDirX: Math.cos(ang),
+        seaDirZ: Math.sin(ang),
+        rescueDrillEnabled: false,
+        drillTimer: 0,
         swMinX: 0,
         swMaxX: 0,
         swMinZ: 0,
@@ -1526,15 +2073,14 @@ export class LivingWorldSystem {
       bwCount++;
     }
 
-    // D. Urban Sidewalk Pedestrians (~260 walking strictly on raised concrete sidewalks!)
+    // E. Urban Sidewalk Pedestrians (~250 walking strictly on raised concrete sidewalks)
     const swRects = URBAN_BLOCK_LAYOUT.sidewalkRects;
     const swInset = 1.65;
     const sidewalkY = URBAN_ROAD_SURFACE_Y + 0.25;
     let swAdded = 0;
-    for (let i = 0; i < swRects.length && swAdded < 260; i++) {
+    for (let i = 0; i < swRects.length && swAdded < 250; i++) {
       const sr = swRects[i];
       if (sr.maxX - sr.minX < 34 || sr.maxZ - sr.minZ < 34) continue;
-      // Skip sidewalks clipped closely by roundabouts
       let nearRb = false;
       for (const rb of URBAN_ROUNDABOUTS) {
         if (
@@ -1553,9 +2099,9 @@ export class LivingWorldSystem {
       const sMaxX = sr.maxX - swInset;
       const sMinZ = sr.minZ + swInset;
       const sMaxZ = sr.maxZ - swInset;
-      const perBlock = swAdded < 180 ? 2 : 1;
+      const perBlock = swAdded < 175 ? 2 : 1;
 
-      for (let p = 0; p < perBlock && swAdded < 260; p++) {
+      for (let p = 0; p < perBlock && swAdded < 250; p++) {
         const edge = (i + p * 2) % 4;
         const t = 0.15 + rand() * 0.7;
         let px = sMinX;
@@ -1574,7 +2120,6 @@ export class LivingWorldSystem {
           pz = THREE.MathUtils.lerp(sMaxZ, sMinZ, t);
         }
 
-        // Verify outside building footprints
         let blocked = false;
         for (let b = 0; b < BUILDING_SPECS.length; b++) {
           const bs = BUILDING_SPECS[b];
@@ -1586,23 +2131,46 @@ export class LivingWorldSystem {
         if (blocked) continue;
 
         const swDir: 1 | -1 = p % 2 === 0 ? 1 : -1;
-        this.people.push({
+        const gender: 'M' | 'F' = (swAdded + p) % 2 === 0 ? 'M' : 'F';
+        const top =
+          gender === 'M'
+            ? cityMaleTops[(swAdded + i) % cityMaleTops.length]
+            : cityFemaleTops[(swAdded + i) % cityFemaleTops.length];
+        pushPerson({
           kind: 'sidewalk',
+          gender,
           x: px,
           y: sidewalkY,
           z: pz,
           yaw: 0,
-          speed: 1.25 + rand() * 0.55,
+          speed: 1.2 + rand() * 0.55,
           phase: rand() * Math.PI * 2,
-          scale: 0.94 + rand() * 0.14,
-          bodyColorHex: cityOutfitColors[(swAdded + i) % cityOutfitColors.length],
-          headColorHex: skinTones[swAdded % skinTones.length],
+          scale: gender === 'F' ? 0.92 + rand() * 0.10 : 0.97 + rand() * 0.11,
+          torsoColorHex: top,
+          pantsColorHex: cityPantsColors[swAdded % cityPantsColors.length],
+          armColorHex: top,
+          skinColorHex: skinTones[swAdded % skinTones.length],
+          hairColorHex: hairTones[(swAdded + i) % hairTones.length],
+          vestColorHex: 0,
+          hatColorHex: 0,
+          hasHeadset: false,
+          hasWinterHat: false,
+          hasBuoy: false,
           anchorX: px,
           anchorZ: pz,
           dirX: 0,
           dirZ: 1,
           walkT: 0,
           walkSpan: 0,
+          padX: 0,
+          padZ: 0,
+          padRadius: 0,
+          retreatX: px,
+          retreatZ: pz,
+          seaDirX: 0,
+          seaDirZ: 1,
+          rescueDrillEnabled: false,
+          drillTimer: 0,
           swMinX: sMinX,
           swMaxX: sMaxX,
           swMinZ: sMinZ,
@@ -1615,10 +2183,10 @@ export class LivingWorldSystem {
       }
     }
 
-    // E. Urban Pocket Plazas + Grand Central Park + Airbase Apron Crew (~135)
+    // F. Urban Pocket Plazas + Grand Central Park (~115)
     const plazas = URBAN_BLOCK_LAYOUT.urbanPlazas;
     let plazaAdded = 0;
-    for (let i = 0; i < plazas.length && plazaAdded < 65; i++) {
+    for (let i = 0; i < plazas.length && plazaAdded < 60; i++) {
       const pl = plazas[i];
       const ang = rand() * Math.PI * 2;
       const rx = (rand() - 0.5) * Math.max(6, pl.width - 8);
@@ -1626,23 +2194,46 @@ export class LivingWorldSystem {
       const px = pl.x + rx;
       const pz = pl.z + rz;
       if (pl.hasFountain && Math.hypot(rx, rz) < 4.8) continue;
-      this.people.push({
+      const gender: 'M' | 'F' = plazaAdded % 2 === 0 ? 'M' : 'F';
+      const top =
+        gender === 'M'
+          ? cityMaleTops[(i + 3) % cityMaleTops.length]
+          : cityFemaleTops[(i + 3) % cityFemaleTops.length];
+      pushPerson({
         kind: 'plaza',
+        gender,
         x: px,
         y: sidewalkY,
         z: pz,
         yaw: ang,
-        speed: 0.95 + rand() * 0.5,
+        speed: 0.95 + rand() * 0.45,
         phase: rand() * Math.PI * 2,
-        scale: 0.94 + rand() * 0.14,
-        bodyColorHex: cityOutfitColors[(i + 3) % cityOutfitColors.length],
-        headColorHex: skinTones[(i + 1) % skinTones.length],
+        scale: gender === 'F' ? 0.92 + rand() * 0.10 : 0.97 + rand() * 0.11,
+        torsoColorHex: top,
+        pantsColorHex: cityPantsColors[(i + 2) % cityPantsColors.length],
+        armColorHex: top,
+        skinColorHex: skinTones[(i + 1) % skinTones.length],
+        hairColorHex: hairTones[(i + 2) % hairTones.length],
+        vestColorHex: 0,
+        hatColorHex: 0,
+        hasHeadset: false,
+        hasWinterHat: false,
+        hasBuoy: false,
         anchorX: px,
         anchorZ: pz,
         dirX: Math.sin(ang),
         dirZ: Math.cos(ang),
         walkT: (rand() - 0.5) * 2,
         walkSpan: 4.5 + rand() * 4.5,
+        padX: 0,
+        padZ: 0,
+        padRadius: 0,
+        retreatX: px,
+        retreatZ: pz,
+        seaDirX: 0,
+        seaDirZ: 1,
+        rescueDrillEnabled: false,
+        drillTimer: 0,
         swMinX: 0,
         swMaxX: 0,
         swMinZ: 0,
@@ -1654,7 +2245,6 @@ export class LivingWorldSystem {
       plazaAdded++;
     }
 
-    // Grand Central Park strollers (~55) & Airbase Apron crew (~18)
     let parkAdded = 0;
     for (let i = 0; i < 120 && parkAdded < 55; i++) {
       const px = THREE.MathUtils.lerp(PARK_RECT.minX + 18, PARK_RECT.maxX - 18, rand());
@@ -1665,23 +2255,46 @@ export class LivingWorldSystem {
       );
       if (pondNorm < 1.0) continue;
       const ang = rand() * Math.PI * 2;
-      this.people.push({
+      const gender: 'M' | 'F' = parkAdded % 2 === 0 ? 'M' : 'F';
+      const top =
+        gender === 'M'
+          ? cityMaleTops[(i + 5) % cityMaleTops.length]
+          : cityFemaleTops[(i + 5) % cityFemaleTops.length];
+      pushPerson({
         kind: 'park',
+        gender,
         x: px,
         y: 3.22,
         z: pz,
         yaw: ang,
-        speed: 1.05 + rand() * 0.55,
+        speed: 1.0 + rand() * 0.55,
         phase: rand() * Math.PI * 2,
-        scale: 0.94 + rand() * 0.14,
-        bodyColorHex: cityOutfitColors[(i + 5) % cityOutfitColors.length],
-        headColorHex: skinTones[(i + 2) % skinTones.length],
+        scale: gender === 'F' ? 0.92 + rand() * 0.10 : 0.97 + rand() * 0.11,
+        torsoColorHex: top,
+        pantsColorHex: cityPantsColors[(i + 4) % cityPantsColors.length],
+        armColorHex: top,
+        skinColorHex: skinTones[(i + 2) % skinTones.length],
+        hairColorHex: hairTones[(i + 3) % hairTones.length],
+        vestColorHex: 0,
+        hatColorHex: 0,
+        hasHeadset: false,
+        hasWinterHat: false,
+        hasBuoy: false,
         anchorX: px,
         anchorZ: pz,
         dirX: Math.sin(ang),
         dirZ: Math.cos(ang),
         walkT: (rand() - 0.5) * 2,
         walkSpan: 8 + rand() * 12,
+        padX: 0,
+        padZ: 0,
+        padRadius: 0,
+        retreatX: px,
+        retreatZ: pz,
+        seaDirX: 0,
+        seaDirZ: 1,
+        rescueDrillEnabled: false,
+        drillTimer: 0,
         swMinX: 0,
         swMaxX: 0,
         swMinZ: 0,
@@ -1692,30 +2305,70 @@ export class LivingWorldSystem {
       });
       parkAdded++;
     }
-    for (let i = 0; i < 18; i++) {
-      const a = (i / 18) * Math.PI * 2;
-      const r = 28 + (i % 3) * 14;
-      const px = AIRBASE_CENTER.x + Math.cos(a) * r;
-      const pz = AIRBASE_CENTER.z + Math.sin(a) * r;
-      if (Math.abs(px - RUNWAY_SPEC.x) < 35) continue;
-      const py = getTerrainHeight(px, pz);
-      this.people.push({
-        kind: 'park',
-        x: px,
+
+    // G. Role-Separated Aviation Ground Crew (Fixed Marshallers, Hangar/Fuel Mechanics, Linear Logistics)
+    let crewSerial = 0;
+    const spawnCrewMember = (opts: {
+      role: CrewRole;
+      x: number;
+      z: number;
+      yaw: number;
+      padX: number;
+      padZ: number;
+      padRadius: number;
+      retreatX?: number;
+      retreatZ?: number;
+      dirX?: number;
+      dirZ?: number;
+      walkSpan?: number;
+      walkT?: number;
+      winterUniform?: boolean;
+      baseCheck?: boolean;
+    }) => {
+      if (opts.baseCheck && !isClearAirbaseCrewSpot(opts.x, opts.z)) return;
+      const idx = crewSerial++;
+      const py = getTerrainHeight(opts.x, opts.z);
+      const gender: 'M' | 'F' = idx % 3 === 1 ? 'F' : 'M';
+      const vestColor =
+        opts.role === 'marshaller' ? 0xf97316 : opts.role === 'logistics' ? 0xcbef24 : 0x38bdf8;
+      const coverallColor = opts.winterUniform ? 0x0f172a : opts.role === 'mechanic' ? 0x334155 : 0x1e3a8a;
+      pushPerson({
+        kind: 'ground_crew',
+        crewRole: opts.role,
+        gender,
+        x: opts.x,
         y: py,
-        z: pz,
-        yaw: a + Math.PI * 0.5,
-        speed: 1.1 + rand() * 0.4,
+        z: opts.z,
+        yaw: opts.yaw,
+        stationYaw: opts.yaw,
+        speed: opts.role === 'logistics' ? 1.18 + (idx % 3) * 0.1 : 1.0,
         phase: rand() * Math.PI * 2,
-        scale: 0.96,
-        bodyColorHex: i % 2 === 0 ? 0xf59e0b : 0x1e3a8a,
-        headColorHex: 0xf8fafc,
-        anchorX: px,
-        anchorZ: pz,
-        dirX: -Math.sin(a),
-        dirZ: Math.cos(a),
-        walkT: (rand() - 0.5) * 2,
-        walkSpan: 7 + rand() * 7,
+        scale: gender === 'F' ? 0.94 + rand() * 0.06 : 0.99 + rand() * 0.08,
+        torsoColorHex: coverallColor,
+        pantsColorHex: 0x1e293b,
+        armColorHex: coverallColor,
+        skinColorHex: skinTones[idx % skinTones.length],
+        hairColorHex: hairTones[(idx + 2) % hairTones.length],
+        vestColorHex: vestColor,
+        hatColorHex: opts.role === 'marshaller' ? 0xfacc15 : 0xf97316,
+        hasHeadset: true,
+        hasWinterHat: false,
+        hasBuoy: false,
+        anchorX: opts.x,
+        anchorZ: opts.z,
+        dirX: opts.dirX ?? 0,
+        dirZ: opts.dirZ ?? 1,
+        walkT: opts.walkT ?? 0,
+        walkSpan: opts.walkSpan ?? 0,
+        padX: opts.padX,
+        padZ: opts.padZ,
+        padRadius: opts.padRadius,
+        retreatX: opts.retreatX ?? opts.x,
+        retreatZ: opts.retreatZ ?? opts.z,
+        seaDirX: 0,
+        seaDirZ: 1,
+        rescueDrillEnabled: false,
+        drillTimer: 0,
         swMinX: 0,
         swMaxX: 0,
         swMinZ: 0,
@@ -1724,13 +2377,265 @@ export class LivingWorldSystem {
         swDir: 1,
         useTerrainY: true,
       });
-    }
+    };
 
-    // F. Snow Biome Coherent People (~95): Ski Village Plaza, Outposts, Radar Peak & Gliding Skiers
+    const spawnPadMarshaller = (
+      padX: number,
+      padZ: number,
+      padRadius: number,
+      postAngle: number,
+      standoffR: number,
+      winterUniform = false,
+      baseCheck = false
+    ) => {
+      const mx = padX + Math.cos(postAngle) * standoffR;
+      const mz = padZ + Math.sin(postAngle) * standoffR;
+      const rx = padX + Math.cos(postAngle) * (standoffR + 5.5);
+      const rz = padZ + Math.sin(postAngle) * (standoffR + 5.5);
+      spawnCrewMember({
+        role: 'marshaller',
+        x: mx,
+        z: mz,
+        yaw: Math.atan2(padX - mx, padZ - mz),
+        padX,
+        padZ,
+        padRadius,
+        retreatX: baseCheck && !isClearAirbaseCrewSpot(rx, rz) ? mx : rx,
+        retreatZ: baseCheck && !isClearAirbaseCrewSpot(rx, rz) ? mz : rz,
+        winterUniform,
+        baseCheck,
+      });
+    };
+
+    // 1. Airbase HQ: Strictly 1 Marshaller per Active Pad/Ramp (Fixed Front Edge Post)
+    spawnPadMarshaller(AIRBASE_CENTER.x, AIRBASE_CENTER.z, 14.0, 0.04, 16.0, false, true); // Main HQ Pad
+    for (const wp of PARTNER_BASE_PADS) {
+      // 1 Marshaller per Wingman Pad (Eli 1 Mako & Eli 2 CH-47 Chinook), facing pad from safe outer margin
+      const isChinookPad = wp.partnerId === 'wingman_2';
+      const postAng = isChinookPad ? Math.PI : 0.0;
+      spawnPadMarshaller(
+        wp.x,
+        wp.z,
+        isChinookPad ? 12.6 : 11.2,
+        postAng,
+        isChinookPad ? 15.6 : 14.2,
+        false,
+        true
+      );
+    }
+    // 1 Jet Taxiway / Runway Ramp Marshaller south of taxiway mouth
+    spawnCrewMember({
+      role: 'marshaller',
+      x: AIRBASE_CENTER.x + 44,
+      z: AIRBASE_CENTER.z + 27,
+      yaw: Math.PI, // Facing north toward taxiway & runway apron
+      padX: AIRBASE_CENTER.x + 44,
+      padZ: RUNWAY_SPEC.taxiway.z,
+      padRadius: 12.0,
+      retreatX: AIRBASE_CENTER.x + 44,
+      retreatZ: AIRBASE_CENTER.z + 33,
+      baseCheck: true,
+    });
+
+    // 2. Airbase HQ: Hangar, Fuel Depot & Equipment Mechanics (Working at Fixed Support Stations)
+    // Hangar bay front maintenance techs (facing hangar doors, clear of Main Pad)
+    spawnCrewMember({
+      role: 'mechanic',
+      x: AIRBASE_CENTER.x - 18.8,
+      z: AIRBASE_CENTER.z - 14.0,
+      yaw: -Math.PI * 0.5,
+      padX: AIRBASE_CENTER.x,
+      padZ: AIRBASE_CENTER.z,
+      padRadius: 14.0,
+      baseCheck: true,
+    });
+    spawnCrewMember({
+      role: 'mechanic',
+      x: AIRBASE_CENTER.x - 18.8,
+      z: AIRBASE_CENTER.z - 6.0,
+      yaw: -Math.PI * 0.5,
+      padX: AIRBASE_CENTER.x,
+      padZ: AIRBASE_CENTER.z,
+      padRadius: 14.0,
+      baseCheck: true,
+    });
+    spawnCrewMember({
+      role: 'mechanic',
+      x: AIRBASE_CENTER.x - 21.5,
+      z: AIRBASE_CENTER.z - 26.5,
+      yaw: -Math.PI * 0.5,
+      padX: AIRBASE_CENTER.x,
+      padZ: AIRBASE_CENTER.z,
+      padRadius: 14.0,
+      baseCheck: true,
+    });
+    // Yellow Fuel Tank technicians
+    spawnCrewMember({
+      role: 'mechanic',
+      x: AIRBASE_CENTER.x - 21.8,
+      z: AIRBASE_CENTER.z + 12.0,
+      yaw: -Math.PI * 0.5,
+      padX: AIRBASE_CENTER.x,
+      padZ: AIRBASE_CENTER.z,
+      padRadius: 14.0,
+      baseCheck: true,
+    });
+    spawnCrewMember({
+      role: 'mechanic',
+      x: AIRBASE_CENTER.x - 21.8,
+      z: AIRBASE_CENTER.z + 18.5,
+      yaw: -Math.PI * 0.5,
+      padX: AIRBASE_CENTER.x,
+      padZ: AIRBASE_CENTER.z,
+      padRadius: 14.0,
+      baseCheck: true,
+    });
+    // Control Tower & Windsock support technicians
+    spawnCrewMember({
+      role: 'mechanic',
+      x: AIRBASE_CENTER.x + 21.0,
+      z: AIRBASE_CENTER.z - 14.0,
+      yaw: Math.PI,
+      padX: AIRBASE_CENTER.x,
+      padZ: AIRBASE_CENTER.z,
+      padRadius: 14.0,
+      baseCheck: true,
+    });
+    spawnCrewMember({
+      role: 'mechanic',
+      x: AIRBASE_CENTER.x + 25.8,
+      z: AIRBASE_CENTER.z + 32.0,
+      yaw: Math.PI * 0.5,
+      padX: AIRBASE_CENTER.x,
+      padZ: AIRBASE_CENTER.z,
+      padRadius: 14.0,
+      baseCheck: true,
+    });
+
+    // 3. Airbase HQ: Logistics / Transit Staff Walking Linear Service Lanes (Never Circling Pads)
+    // Lane A: North Ops–Eli 1 corridor (East-West, clear of Hangar 1 & Van 1)
+    for (const wt of [-0.6, 0.7]) {
+      spawnCrewMember({
+        role: 'logistics',
+        x: AIRBASE_CENTER.x - 12,
+        z: AIRBASE_CENTER.z - 35,
+        yaw: Math.PI * 0.5,
+        padX: AIRBASE_CENTER.x,
+        padZ: AIRBASE_CENTER.z,
+        padRadius: 14.0,
+        dirX: 1,
+        dirZ: 0,
+        walkSpan: 7.0,
+        walkT: wt,
+        baseCheck: true,
+      });
+    }
+    // Lane B: Hangar-to-Fuel-Depot North-South apron path
+    for (const wt of [-0.8, 0.45]) {
+      spawnCrewMember({
+        role: 'logistics',
+        x: AIRBASE_CENTER.x - 16.8,
+        z: AIRBASE_CENTER.z - 2,
+        yaw: 0,
+        padX: AIRBASE_CENTER.x,
+        padZ: AIRBASE_CENTER.z,
+        padRadius: 14.0,
+        dirX: 0,
+        dirZ: 1,
+        walkSpan: 14.5,
+        walkT: wt,
+        baseCheck: true,
+      });
+    }
+    // Lane C: South Apron Perimeter East-West service lane (clear of Fuel Truck 1 & Floor Sign)
+    for (const wt of [-0.5, 0.65]) {
+      spawnCrewMember({
+        role: 'logistics',
+        x: AIRBASE_CENTER.x + 2,
+        z: AIRBASE_CENTER.z + 25.5,
+        yaw: Math.PI * 0.5,
+        padX: AIRBASE_CENTER.x,
+        padZ: AIRBASE_CENTER.z,
+        padRadius: 14.0,
+        dirX: 1,
+        dirZ: 0,
+        walkSpan: 14.0,
+        walkT: wt,
+        baseCheck: true,
+      });
+    }
+    // Lane D: East Tower-to-Taxiway North-South walkway (west of taxiway mouth & Eli 2)
+    spawnCrewMember({
+      role: 'logistics',
+      x: AIRBASE_CENTER.x + 31.5,
+      z: AIRBASE_CENTER.z - 6.0,
+      yaw: 0,
+      padX: AIRBASE_CENTER.x,
+      padZ: AIRBASE_CENTER.z,
+      padRadius: 14.0,
+      dirX: 0,
+      dirZ: 1,
+      walkSpan: 9.0,
+      walkT: 0.2,
+      baseCheck: true,
+    });
+
+    // 4. Regional Auxiliary Helipads: Strictly 1 Marshaller at Outer Front Edge + Outpost Mechanics/Logistics
+    spawnPadMarshaller(BEACH_PAD_POS.x, BEACH_PAD_POS.z, 11.2, 1.08, 14.5, false);
+    spawnPadMarshaller(FOREST_PAD_POS.x, FOREST_PAD_POS.z, 11.2, 2.7, 14.5, false);
+    spawnCrewMember({
+      role: 'mechanic',
+      x: FOREST_PAD_POS.x + 12.5,
+      z: FOREST_PAD_POS.z - 4.0,
+      yaw: Math.PI * 0.5,
+      padX: FOREST_PAD_POS.x,
+      padZ: FOREST_PAD_POS.z,
+      padRadius: 11.2,
+    });
+    spawnPadMarshaller(FARM_PAD_POS.x, FARM_PAD_POS.z, 11.2, 1.2, 14.5, false);
+    spawnCrewMember({
+      role: 'logistics',
+      x: FARM_PAD_POS.x - 16.0,
+      z: FARM_PAD_POS.z - 16.0,
+      yaw: 0,
+      padX: FARM_PAD_POS.x,
+      padZ: FARM_PAD_POS.z,
+      padRadius: 11.2,
+      dirX: 1,
+      dirZ: 0,
+      walkSpan: 8.0,
+    });
+    spawnPadMarshaller(DAM_PAD_X, DAM_PAD_Z, 11.0, 3.3, 14.0, false);
+    spawnPadMarshaller(DESERT_PAD_POS.x, DESERT_PAD_POS.z, 11.2, 2.9, 14.5, false);
+    spawnCrewMember({
+      role: 'mechanic',
+      x: DESERT_PAD_POS.x + 13.5,
+      z: DESERT_PAD_POS.z - 2.0,
+      yaw: Math.PI * 0.5,
+      padX: DESERT_PAD_POS.x,
+      padZ: DESERT_PAD_POS.z,
+      padRadius: 11.2,
+    });
+    spawnPadMarshaller(SOLAR_PAD_POS.x, SOLAR_PAD_POS.z, 11.2, 3.1, 14.5, false);
+    spawnPadMarshaller(SKI_BASE_POS.x, SKI_BASE_POS.z, 11.5, 0.25, 14.6, true);
+    spawnCrewMember({
+      role: 'mechanic',
+      x: SKI_BASE_POS.x - 12.8,
+      z: SKI_BASE_POS.z + 1.0,
+      yaw: -Math.PI * 0.5,
+      padX: SKI_BASE_POS.x,
+      padZ: SKI_BASE_POS.z,
+      padRadius: 11.5,
+      winterUniform: true,
+    });
+    spawnPadMarshaller(SNOW_PLAINS_PAD_POS.x, SNOW_PLAINS_PAD_POS.z, 11.5, 0.9, 14.5, true);
+    spawnPadMarshaller(SNOW_PEAK_POS.x, SNOW_PEAK_POS.z, 11.2, 1.5, 14.5, true);
+
+    // H. Snow Biome Coherent People (~55 villagers in heavy winter parkas + knit beanies/earmuffs)
     const snowAnchors = [
-      { cx: SKI_BASE_POS.x + 8, cz: SKI_BASE_POS.z + 18, rMin: 14, rMax: 52, count: 28 },
-      { cx: SNOW_PLAINS_PAD_POS.x, cz: SNOW_PLAINS_PAD_POS.z, rMin: 18, rMax: 42, count: 14 },
-      { cx: SNOW_PEAK_POS.x, cz: SNOW_PEAK_POS.z, rMin: 18, rMax: 34, count: 7 },
+      { cx: SKI_BASE_POS.x + 8, cz: SKI_BASE_POS.z + 18, rMin: 16, rMax: 52, count: 28 },
+      { cx: SNOW_PLAINS_PAD_POS.x, cz: SNOW_PLAINS_PAD_POS.z, rMin: 20, rMax: 44, count: 14 },
+      { cx: SNOW_PEAK_POS.x, cz: SNOW_PEAK_POS.z, rMin: 20, rMax: 35, count: 7 },
       { cx: RADAR_PEAK_POS.x, cz: RADAR_PEAK_POS.z, rMin: 14, rMax: 26, count: 6 },
     ];
     for (const sa of snowAnchors) {
@@ -1742,23 +2647,43 @@ export class LivingWorldSystem {
         const py = getTerrainHeight(px, pz);
         if (py < 18) continue;
         const walkAng = rand() * Math.PI * 2;
-        this.people.push({
+        const gender: 'M' | 'F' = i % 2 === 0 ? 'M' : 'F';
+        const parka = winterParkaColors[i % winterParkaColors.length];
+        pushPerson({
           kind: 'snow_village',
+          gender,
           x: px,
           y: py,
           z: pz,
           yaw: walkAng,
           speed: 0.9 + rand() * 0.45,
           phase: rand() * Math.PI * 2,
-          scale: 0.96 + rand() * 0.12,
-          bodyColorHex: winterParkaColors[i % winterParkaColors.length],
-          headColorHex: skinTones[i % skinTones.length],
+          scale: gender === 'F' ? 0.94 + rand() * 0.09 : 0.99 + rand() * 0.11,
+          torsoColorHex: parka,
+          pantsColorHex: 0x0f172a,
+          armColorHex: parka,
+          skinColorHex: skinTones[i % skinTones.length],
+          hairColorHex: hairTones[(i + 2) % hairTones.length],
+          vestColorHex: 0,
+          hatColorHex: winterHatColors[i % winterHatColors.length],
+          hasHeadset: false,
+          hasWinterHat: true,
+          hasBuoy: false,
           anchorX: px,
           anchorZ: pz,
           dirX: Math.sin(walkAng),
           dirZ: Math.cos(walkAng),
           walkT: (rand() - 0.5) * 2,
           walkSpan: 5 + rand() * 8,
+          padX: 0,
+          padZ: 0,
+          padRadius: 0,
+          retreatX: px,
+          retreatZ: pz,
+          seaDirX: 0,
+          seaDirZ: 1,
+          rescueDrillEnabled: false,
+          drillTimer: 0,
           swMinX: 0,
           swMaxX: 0,
           swMinZ: 0,
@@ -1783,23 +2708,43 @@ export class LivingWorldSystem {
       const sx = THREE.MathUtils.lerp(SNOW_PEAK_POS.x, SKI_BASE_POS.x, t) + runNx * (laneOffset + sway);
       const sz = THREE.MathUtils.lerp(SNOW_PEAK_POS.z, SKI_BASE_POS.z, t) + runNz * (laneOffset + sway);
       const sy = getTerrainHeight(sx, sz);
-      this.people.push({
+      const gender: 'M' | 'F' = i % 2 === 0 ? 'M' : 'F';
+      const parka = winterParkaColors[i % winterParkaColors.length];
+      pushPerson({
         kind: 'skier',
+        gender,
         x: sx,
         y: sy,
         z: sz,
         yaw: Math.atan2(runDx, runDz),
         speed: 14 + rand() * 7,
         phase: i * 1.37,
-        scale: 0.98 + rand() * 0.12,
-        bodyColorHex: winterParkaColors[i % winterParkaColors.length],
-        headColorHex: 0x0f172a, // ski goggles/helmet contrast
+        scale: gender === 'F' ? 0.95 + rand() * 0.08 : 1.0 + rand() * 0.1,
+        torsoColorHex: parka,
+        pantsColorHex: 0x0f172a,
+        armColorHex: parka,
+        skinColorHex: skinTones[(i + 1) % skinTones.length],
+        hairColorHex: 0x171717,
+        vestColorHex: 0,
+        hatColorHex: 0x1e293b, // Ski helmet + goggles rim
+        hasHeadset: false,
+        hasWinterHat: true,
+        hasBuoy: false,
         anchorX: laneOffset,
         anchorZ: 0,
         dirX: runNx,
         dirZ: runNz,
         walkT: t,
         walkSpan: runLen,
+        padX: 0,
+        padZ: 0,
+        padRadius: 0,
+        retreatX: sx,
+        retreatZ: sz,
+        seaDirX: 0,
+        seaDirZ: 1,
+        rescueDrillEnabled: false,
+        drillTimer: 0,
         swMinX: 0,
         swMaxX: 0,
         swMinZ: 0,
@@ -2499,9 +3444,10 @@ export class LivingWorldSystem {
     duskFactor: number,
     weather: WeatherMode,
     cameraPos?: THREE.Vector3,
-    cameraFrustum?: THREE.Frustum
+    cameraFrustum?: THREE.Frustum,
+    dynamicCtx?: LivingWorldDynamicContext
   ): void {
-    const dt = Math.min(Math.max(rawDt, 0.001), 0.05);
+    const dt = Number.isFinite(rawDt) ? Math.min(Math.max(rawDt, 0.001), 0.05) : 0.016;
     const lightsFactor = THREE.MathUtils.clamp(
       Math.max(
         nightFactor,
@@ -2967,7 +3913,7 @@ export class LivingWorldSystem {
     }
 
     // 5. Update & Distance-Cull People, Animals & Underwater Fish (Zero GC)
-    this.updatePeople(elapsed, dt, cameraPos, cameraFrustum);
+    this.updatePeople(elapsed, dt, cameraPos, cameraFrustum, dynamicCtx);
     this.updateAnimals(elapsed, dt, cameraPos, cameraFrustum);
     this.updateFish(elapsed, dt, cameraPos, cameraFrustum);
   }
@@ -2976,24 +3922,535 @@ export class LivingWorldSystem {
     elapsed: number,
     dt: number,
     cameraPos?: THREE.Vector3,
-    cameraFrustum?: THREE.Frustum
+    cameraFrustum?: THREE.Frustum,
+    dynamicCtx?: LivingWorldDynamicContext
   ): void {
     const cullDistSqMax = this.maxPersonCullDist * this.maxPersonCullDist;
-    const terrainSampleSqMax = 290 * 290;
+    const terrainSampleSqMax = 320 * 320;
     const maxSlots = this.maxRenderedPeople;
     let nearCount = 0;
 
+    // Populate zero-GC active aircraft snapshot pool (Player + Wingman 1 + Wingman 2)
+    let aircraftCount = 0;
+    if (dynamicCtx?.player) {
+      const dst = _aircraftPool[aircraftCount++];
+      const src = dynamicCtx.player;
+      dst.x = src.x;
+      dst.y = src.y;
+      dst.z = src.z;
+      dst.vy = src.vy;
+      dst.speed = src.speed;
+      dst.rotorRpm = src.rotorRpm;
+      dst.engineStatus = src.engineStatus;
+      dst.isJet = src.isJet;
+    }
+    if (dynamicCtx?.partners) {
+      for (let k = 0; k < dynamicCtx.partners.length && aircraftCount < _aircraftPool.length; k++) {
+        const src = dynamicCtx.partners[k];
+        const dst = _aircraftPool[aircraftCount++];
+        dst.x = src.x;
+        dst.y = src.y;
+        dst.z = src.z;
+        dst.vy = src.vy;
+        dst.speed = src.speed;
+        dst.rotorRpm = src.rotorRpm;
+        dst.engineStatus = src.engineStatus;
+        dst.isJet = src.isJet;
+      }
+    }
+
+    const seaRescueActive = Boolean(dynamicCtx?.waterRescue?.active);
+    const seaRescueX = dynamicCtx?.waterRescue?.x ?? 0;
+    const seaRescueZ = dynamicCtx?.waterRescue?.z ?? 0;
+
+    const postureBlend = 1 - Math.exp(-6.5 * dt);
+    const yawBlend = 1 - Math.exp(-7.5 * dt);
+
     for (let i = 0; i < this.people.length; i++) {
       const p = this.people[i];
+      const preX = p.x;
+      const preZ = p.z;
+      if (p.avoidTimer > 0) p.avoidTimer = Math.max(0, p.avoidTimer - dt);
 
-      if (p.kind === 'sidewalk') {
+      let desiredBehavior: PersonBehavior = 'patrol';
+      let targetX = p.anchorX;
+      let targetZ = p.anchorZ;
+      let lookTargetX = p.x + Math.sin(p.yaw);
+      let lookTargetZ = p.z + Math.cos(p.yaw);
+      let desiredHeadPitch = 0;
+      let desiredHeadYawRel = Math.sin(elapsed * 0.65 + p.phase) * 0.14;
+      let desiredCrouch = 0;
+      let desiredWave = 0;
+      let desiredShield = 0;
+      let desiredMarshalHold = 0;
+      let desiredInspect = 0;
+      let desiredMoveSpeed = p.speed;
+      let swimMode = false;
+
+      // Determine closest aircraft near this NPC (Zero-GC linear scan over 1..3 aircraft)
+      let nearAcIdx = -1;
+      let nearAcDistHoriz = 9999;
+      let nearAcAgl = 999;
+      for (let a = 0; a < aircraftCount; a++) {
+        const ac = _aircraftPool[a];
+        const dx = ac.x - p.x;
+        const dz = ac.z - p.z;
+        const dH = Math.hypot(dx, dz);
+        if (dH < 170 && dH < nearAcDistHoriz) {
+          nearAcDistHoriz = dH;
+          nearAcIdx = a;
+          nearAcAgl = Math.max(0, ac.y - p.y);
+        }
+      }
+
+      if (p.kind === 'ground_crew') {
+        const role = p.crewRole ?? 'mechanic';
+        const inHqBase = isInsideAirbaseZone(p.anchorX, p.anchorZ);
+        const tryCrewStep = (sx: number, sz: number, stepLen: number): boolean => {
+          const dirLen = Math.hypot(sx, sz);
+          if (dirLen < 1e-4) return false;
+          const ux = sx / dirLen;
+          const uz = sz / dirLen;
+          // Primary direction, or tangential steering around rotor/obstacles when avoidTimer > 0
+          const tx = -uz * p.avoidSign;
+          const tz = ux * p.avoidSign;
+          const angleCount = p.avoidTimer > 0 ? 5 : 4;
+          for (let k = 0; k < angleCount; k++) {
+            let cxDir = ux;
+            let czDir = uz;
+            if (p.avoidTimer > 0) {
+              if (k === 0) {
+                cxDir = ux * 0.45 + tx * 0.89;
+                czDir = uz * 0.45 + tz * 0.89;
+              } else if (k === 1) {
+                cxDir = tx;
+                czDir = tz;
+              } else if (k === 2) {
+                cxDir = ux;
+                czDir = uz;
+              } else if (k === 3) {
+                cxDir = ux * 0.45 - tx * 0.89;
+                czDir = uz * 0.45 - tz * 0.89;
+              } else {
+                cxDir = -tx;
+                czDir = -tz;
+              }
+            } else {
+              if (k === 1) {
+                cxDir = ux * 0.55 + tx * 0.83;
+                czDir = uz * 0.55 + tz * 0.83;
+              } else if (k === 2) {
+                cxDir = ux * 0.55 - tx * 0.83;
+                czDir = uz * 0.55 - tz * 0.83;
+              } else if (k === 3) {
+                cxDir = tx;
+                czDir = tz;
+              }
+            }
+            const candX = p.x + cxDir * stepLen;
+            const candZ = p.z + czDir * stepLen;
+            if (inHqBase && !isClearAirbaseCrewSpot(candX, candZ)) continue;
+            if (findBlockingAircraft(candX, p.y, candZ, aircraftCount, 0.4) >= 0) continue;
+            p.x = candX;
+            p.z = candZ;
+            return true;
+          }
+          return false;
+        };
+
+        if (role === 'marshaller') {
+          // 1 Dedicated Marshaller per Helipad/Ramp — FIXED Outer Edge Post, NEVER circles aircraft
+          let padAcIdx = -1;
+          let padAcDist = 9999;
+          for (let a = 0; a < aircraftCount; a++) {
+            const ac = _aircraftPool[a];
+            const dp = Math.hypot(ac.x - p.padX, ac.z - p.padZ);
+            if (dp < 155 && dp < padAcDist) {
+              padAcDist = dp;
+              padAcIdx = a;
+            }
+          }
+
+          desiredMoveSpeed = 0;
+          targetX = p.anchorX;
+          targetZ = p.anchorZ;
+
+          if (padAcIdx >= 0) {
+            const ac = _aircraftPool[padAcIdx];
+            const acAgl = Math.max(0, ac.y - p.y);
+            const dAcCrew = Math.hypot(ac.x - p.x, ac.z - p.z);
+            const spoolingOrRunning =
+              ac.engineStatus === 'STARTING' ||
+              ac.engineStatus === 'RUNNING' ||
+              ac.engineStatus === 'STOPPING' ||
+              ac.rotorRpm > 0.08;
+
+            const highPowerDeparture =
+              ac.rotorRpm > 0.72 &&
+              padAcDist < 85 &&
+              acAgl < 42 &&
+              (ac.vy > 1.2 || ac.speed > 5.0);
+
+            const approachingArrival =
+              padAcDist > 12 &&
+              padAcDist < 145 &&
+              acAgl < 72 &&
+              (ac.vy < -0.35 || (ac.speed > 2.4 && acAgl > 2.2));
+
+            if (highPowerDeparture) {
+              desiredBehavior = 'takeoff_retreat';
+              targetX = p.retreatX;
+              targetZ = p.retreatZ;
+              desiredMarshalHold = 1.0;
+              desiredCrouch = dAcCrew < 22 ? 0.42 : 0.15;
+              desiredShield = dAcCrew < 20 ? 0.65 : 0;
+              lookTargetX = ac.x;
+              lookTargetZ = ac.z;
+            } else if (approachingArrival) {
+              desiredBehavior = 'signal_arrival';
+              desiredWave = 1.0;
+              lookTargetX = ac.x;
+              lookTargetZ = ac.z;
+              desiredHeadPitch = THREE.MathUtils.clamp(Math.atan2(acAgl, Math.max(4, dAcCrew)) * 0.72, 0, 0.65);
+            } else if (spoolingOrRunning && padAcDist < 55 && acAgl < 14) {
+              desiredBehavior = 'observe_ops';
+              desiredMarshalHold = 1.0;
+              desiredCrouch = ac.rotorRpm > 0.7 ? 0.16 : 0;
+              lookTargetX = ac.x;
+              lookTargetZ = ac.z;
+              desiredHeadPitch = THREE.MathUtils.clamp(Math.atan2(acAgl, Math.max(4, dAcCrew)) * 0.5, 0, 0.42);
+            } else {
+              p.targetYaw = p.stationYaw;
+            }
+          } else {
+            p.targetYaw = p.stationYaw;
+          }
+
+          // Step smoothly between post and retreat ONLY if target is clear of rotor exclusion
+          const dxP = targetX - p.x;
+          const dzP = targetZ - p.z;
+          const dP = Math.hypot(dxP, dzP);
+          if (dP > 0.25 && findBlockingAircraft(targetX, p.y, targetZ, aircraftCount, 0.35) < 0) {
+            const step = Math.min(dP, 2.2 * dt);
+            if (tryCrewStep(dxP, dzP, step)) {
+              desiredMoveSpeed = step / dt;
+            }
+          }
+          if (desiredBehavior !== 'patrol') {
+            p.targetYaw = Math.atan2(lookTargetX - p.x, lookTargetZ - p.z);
+            desiredHeadYawRel = THREE.MathUtils.clamp(
+              shortestAngleDiff(p.yaw, p.targetYaw),
+              -0.75,
+              0.75
+            );
+          } else {
+            desiredHeadYawRel = Math.sin(elapsed * 0.55 + p.phase) * 0.26;
+          }
+        } else if (role === 'mechanic') {
+          // Hangar / Fuel Depot / Equipment Mechanics: Clean dual-phase inspection & workstation check (NEVER freeze)
+          p.dwellTimer -= dt;
+          if (p.dwellTimer <= 0) {
+            p.dwellState = p.dwellState === 0 ? 1 : 0;
+            p.dwellTimer = p.dwellState === 0 ? 4.8 + (i % 4) * 1.4 : 2.2 + (i % 3) * 0.9;
+          }
+          const isInspecting = p.dwellState === 0;
+          desiredBehavior = isInspecting ? 'observe_ops' : 'idle_dwell';
+          desiredInspect = isInspecting ? 1.0 : 0.25;
+          desiredCrouch = isInspecting ? 0.14 : 0;
+          desiredMoveSpeed = 0;
+
+          // Subtle side-to-side workstation shift (~0.75m along station tangent) when clear
+          const tanX = Math.cos(p.stationYaw);
+          const tanZ = -Math.sin(p.stationYaw);
+          const stationShift = isInspecting ? 0 : Math.sin(p.phase + elapsed * 0.35) * 0.75;
+          const workX = p.anchorX + tanX * stationShift;
+          const workZ = p.anchorZ + tanZ * stationShift;
+          const finalWorkX = !inHqBase || isClearAirbaseCrewSpot(workX, workZ) ? workX : p.anchorX;
+          const finalWorkZ = !inHqBase || isClearAirbaseCrewSpot(workX, workZ) ? workZ : p.anchorZ;
+
+          const dxW = finalWorkX - p.x;
+          const dzW = finalWorkZ - p.z;
+          const dW = Math.hypot(dxW, dzW);
+          const anchorBlocked = findBlockingAircraft(finalWorkX, p.y, finalWorkZ, aircraftCount, 0.5) >= 0;
+          if (dW > 0.32 && !anchorBlocked) {
+            const step = Math.min(dW, 1.55 * dt);
+            if (tryCrewStep(dxW, dzW, step)) {
+              desiredMoveSpeed = step / dt;
+              p.targetYaw = Math.atan2(dxW, dzW);
+            } else {
+              p.targetYaw = p.stationYaw + Math.sin(elapsed * 0.5 + p.phase) * 0.22;
+            }
+          } else {
+            p.targetYaw = p.stationYaw + Math.sin(elapsed * 0.5 + p.phase) * 0.2;
+            desiredHeadYawRel = Math.sin(elapsed * 0.85 + p.phase) * 0.28;
+          }
+        } else {
+          // Logistics / Transit Staff: Clean dual-phase walk/pause along linear service lanes (NEVER locks permanently)
+          p.dwellTimer -= dt;
+          if (p.dwellTimer <= 0) {
+            if (p.dwellState === 0) {
+              p.dwellState = 1;
+              p.dwellTimer = 1.4 + (i % 3) * 0.65; // Brief natural pause/clipboard check
+            } else {
+              p.dwellState = 0;
+              p.dwellTimer = 4.6 + (i % 4) * 1.35; // Continuous walking segment
+              p.lastCheckX = p.x;
+              p.lastCheckZ = p.z;
+              p.stuckTimer = 0;
+            }
+          }
+
+          if (p.dwellState === 1) {
+            desiredBehavior = 'idle_dwell';
+            desiredInspect = 0.55;
+            desiredMoveSpeed = 0;
+            desiredHeadYawRel = Math.sin(elapsed * 1.1 + p.phase) * 0.32;
+          } else {
+            p.walkT += p.speed * 0.14 * p.walkSign * dt;
+            if (p.walkT > Math.PI * 2) p.walkT -= Math.PI * 2;
+            if (p.walkT < -Math.PI * 2) p.walkT += Math.PI * 2;
+            const s = Math.sin(p.walkT);
+            const travelSign = Math.cos(p.walkT) * p.walkSign >= 0 ? 1 : -1;
+            targetX = p.anchorX + p.dirX * s * p.walkSpan;
+            targetZ = p.anchorZ + p.dirZ * s * p.walkSpan;
+            const dxL = targetX - p.x;
+            const dzL = targetZ - p.z;
+            const dL = Math.hypot(dxL, dzL);
+
+            if (dL > 0.08) {
+              const step = Math.min(dL, p.speed * 1.12 * dt);
+              if (tryCrewStep(dxL, dzL, step)) {
+                desiredMoveSpeed = step / dt;
+                p.targetYaw = Math.atan2(p.dirX * travelSign, p.dirZ * travelSign);
+              } else {
+                // Path straight ahead blocked by aircraft exclusion or base building -> reverse lane or pause cleanly
+                p.walkSign = p.walkSign === 1 ? -1 : 1;
+                p.avoidSign = p.avoidSign === 1 ? -1 : 1;
+                p.avoidTimer = 0.9;
+                desiredBehavior = 'observe_ops';
+                desiredInspect = 0.4;
+                desiredMoveSpeed = 0;
+              }
+            } else {
+              desiredMoveSpeed = 0;
+              p.targetYaw = Math.atan2(p.dirX * travelSign, p.dirZ * travelSign);
+            }
+          }
+        }
+
+        // RIGID ROTOR & JET BLAST EXCLUSION ZONE: Push outside minSafeR along obstacle-clear escape directions
+        for (let a = 0; a < aircraftCount; a++) {
+          const ac = _aircraftPool[a];
+          const acAgl = ac.y - p.y;
+          if (acAgl > -2 && acAgl < 28) {
+            const minSafeR = ac.isJet ? 18.0 : ac.rotorRpm > 0.25 ? 16.5 : 13.8;
+            const exX = p.x - ac.x;
+            const exZ = p.z - ac.z;
+            const exDist = Math.hypot(exX, exZ);
+            if (exDist < minSafeR) {
+              const nx = exDist > 0.05 ? exX / exDist : Math.cos(p.phase);
+              const nz = exDist > 0.05 ? exZ / exDist : Math.sin(p.phase);
+              const tx = -nz * p.avoidSign;
+              const tz = nx * p.avoidSign;
+              const pushDist = Math.min(minSafeR - exDist + 0.45, 3.8 * dt + 0.35);
+              let pushed = false;
+              for (let k = 0; k < 5; k++) {
+                let pxDir = nx;
+                let pzDir = nz;
+                if (k === 1) {
+                  pxDir = nx * 0.707 + tx * 0.707;
+                  pzDir = nz * 0.707 + tz * 0.707;
+                } else if (k === 2) {
+                  pxDir = nx * 0.707 - tx * 0.707;
+                  pzDir = nz * 0.707 - tz * 0.707;
+                } else if (k === 3) {
+                  pxDir = tx;
+                  pzDir = tz;
+                } else if (k === 4) {
+                  pxDir = -tx;
+                  pzDir = -tz;
+                }
+                const candX = p.x + pxDir * pushDist;
+                const candZ = p.z + pzDir * pushDist;
+                if (!inHqBase || isClearAirbaseCrewSpot(candX, candZ)) {
+                  p.x = candX;
+                  p.z = candZ;
+                  pushed = true;
+                  break;
+                }
+              }
+              if (!pushed) {
+                p.x += nx * pushDist;
+                p.z += nz * pushDist;
+              }
+              desiredCrouch = Math.max(desiredCrouch, 0.45);
+              desiredShield = Math.max(desiredShield, 0.75);
+              desiredMoveSpeed = Math.max(desiredMoveSpeed, Math.min(2.6, pushDist / dt));
+            }
+          }
+        }
+      } else if (p.kind === 'lifeguard') {
+        // Beach Lifeguard: Responds to Active Sea Rescue Missions + Periodic Coastal Swims
+        const dMission = seaRescueActive ? Math.hypot(seaRescueX - p.x, seaRescueZ - p.z) : 9999;
+        const missionResponds = seaRescueActive && dMission < 1250;
+
+        if (!missionResponds && p.rescueDrillEnabled) {
+          p.drillTimer -= dt;
+          if (p.drillTimer < -22) p.drillTimer = 28 + (i % 5) * 7;
+        }
+        const drillActive = !missionResponds && p.rescueDrillEnabled && p.drillTimer < 0;
+
+        if (missionResponds || drillActive) {
+          p.flybyReactTimer = 0;
+          desiredBehavior = 'swim_rescue';
+          if (missionResponds) {
+            const dxM = seaRescueX - p.x;
+            const dzM = seaRescueZ - p.z;
+            const dM = Math.hypot(dxM, dzM) || 1;
+            const reachDist = Math.min(dM, 240);
+            targetX = p.x + (dxM / dM) * reachDist;
+            targetZ = p.z + (dzM / dM) * reachDist;
+          } else {
+            const outPhase = p.drillTimer > -12 ? 1.0 : 0.0;
+            targetX = p.anchorX + p.seaDirX * 52 * outPhase;
+            targetZ = p.anchorZ + p.seaDirZ * 52 * outPhase;
+          }
+          const dx = targetX - p.x;
+          const dz = targetZ - p.z;
+          const dist = Math.hypot(dx, dz);
+          const inWater = getTerrainHeight(p.x, p.z) < OCEAN_LEVEL - 0.35;
+          swimMode = inWater;
+          const swimOrRunSpeed = inWater ? 2.15 : 3.2;
+          if (dist > (missionResponds ? 16 : 1.5)) {
+            const step = Math.min(dist, swimOrRunSpeed * dt);
+            p.x += (dx / dist) * step;
+            p.z += (dz / dist) * step;
+            desiredMoveSpeed = step / dt;
+            p.targetYaw = Math.atan2(dx, dz);
+          } else {
+            desiredMoveSpeed = 0.4;
+            p.targetYaw = Math.atan2(p.seaDirX, p.seaDirZ);
+          }
+        } else if (nearAcIdx >= 0 && nearAcDistHoriz < 105 && nearAcAgl < 56) {
+          const ac = _aircraftPool[nearAcIdx];
+          p.flybyReactTimer += dt;
+          desiredBehavior = 'flyby_react';
+          p.targetYaw = Math.atan2(ac.x - p.x, ac.z - p.z);
+          desiredHeadPitch = THREE.MathUtils.clamp(Math.atan2(nearAcAgl, Math.max(4, nearAcDistHoriz)) * 0.72, 0.1, 0.65);
+          if (nearAcDistHoriz < 24 && nearAcAgl < 24) {
+            desiredShield = 0.85;
+            desiredCrouch = 0.32;
+            const awayX = p.x - ac.x;
+            const awayZ = p.z - ac.z;
+            const awayD = Math.hypot(awayX, awayZ) || 1;
+            const ux = awayX / awayD;
+            const uz = awayZ / awayD;
+            const tx = -uz * p.avoidSign;
+            const tz = ux * p.avoidSign;
+            const nx = p.x + ux * 2.1 * dt;
+            const nz = p.z + uz * 2.1 * dt;
+            const sx = p.x + (ux * 0.35 + tx * 0.93) * 2.1 * dt;
+            const sz = p.z + (uz * 0.35 + tz * 0.93) * 2.1 * dt;
+            if (getTerrainHeight(nx, nz) > 0.25) {
+              p.x = nx;
+              p.z = nz;
+              desiredMoveSpeed = 2.1;
+            } else if (getTerrainHeight(sx, sz) > 0.25) {
+              p.x = sx;
+              p.z = sz;
+              desiredMoveSpeed = 2.1;
+            } else {
+              desiredMoveSpeed = 0;
+            }
+          } else if (p.flybyReactTimer < 4.5) {
+            desiredMoveSpeed = 0;
+            desiredWave = 0.45;
+          } else {
+            // Aircraft parked/hovering nearby > 4.5s: resume shoreline patrol while glancing up at aircraft
+            p.walkT += p.speed * 0.14 * p.walkSign * dt;
+            if (p.walkT > Math.PI * 2) p.walkT -= Math.PI * 2;
+            if (p.walkT < -Math.PI * 2) p.walkT += Math.PI * 2;
+            const s = Math.sin(p.walkT);
+            const dirSign = Math.cos(p.walkT) * p.walkSign >= 0 ? 1 : -1;
+            const nextX = p.anchorX + p.dirX * s * p.walkSpan;
+            const nextZ = p.anchorZ + p.dirZ * s * p.walkSpan;
+            const dx = nextX - p.x;
+            const dz = nextZ - p.z;
+            const d = Math.hypot(dx, dz);
+            if (d > 0.05) {
+              const step = Math.min(d, p.speed * dt * 1.15);
+              const candX = p.x + (dx / d) * step;
+              const candZ = p.z + (dz / d) * step;
+              if (findBlockingAircraft(candX, p.y, candZ, aircraftCount, 0.25) < 0) {
+                p.x = candX;
+                p.z = candZ;
+                desiredMoveSpeed = step / dt;
+              } else {
+                desiredMoveSpeed = 0;
+              }
+            } else {
+              desiredMoveSpeed = 0;
+            }
+            p.targetYaw = Math.atan2(p.dirX * dirSign, p.dirZ * dirSign);
+            desiredHeadYawRel = THREE.MathUtils.clamp(
+              shortestAngleDiff(p.yaw, Math.atan2(ac.x - p.x, ac.z - p.z)),
+              -0.85,
+              0.85
+            );
+          }
+        } else {
+          p.flybyReactTimer = 0;
+          // Relaxed shoreline lifeguard patrol
+          p.walkT += p.speed * 0.14 * p.walkSign * dt;
+          if (p.walkT > Math.PI * 2) p.walkT -= Math.PI * 2;
+          if (p.walkT < -Math.PI * 2) p.walkT += Math.PI * 2;
+          const s = Math.sin(p.walkT);
+          const dirSign = Math.cos(p.walkT) * p.walkSign >= 0 ? 1 : -1;
+          const nextX = p.anchorX + p.dirX * s * p.walkSpan;
+          const nextZ = p.anchorZ + p.dirZ * s * p.walkSpan;
+          const dx = nextX - p.x;
+          const dz = nextZ - p.z;
+          const d = Math.hypot(dx, dz);
+          if (d > 0.05) {
+            const step = Math.min(d, p.speed * dt * 1.4);
+            const ux = dx / d;
+            const uz = dz / d;
+            const candX = p.x + ux * step;
+            const candZ = p.z + uz * step;
+            if (findBlockingAircraft(candX, p.y, candZ, aircraftCount, 0.2) < 0) {
+              p.x = candX;
+              p.z = candZ;
+              desiredMoveSpeed = step / dt;
+            } else {
+              const tx = -uz * p.avoidSign;
+              const tz = ux * p.avoidSign;
+              p.x += tx * step;
+              p.z += tz * step;
+              desiredMoveSpeed = step / dt;
+            }
+          } else {
+            desiredMoveSpeed = 0;
+          }
+          p.targetYaw = Math.atan2(p.dirX * dirSign, p.dirZ * dirSign);
+        }
+      } else if (p.kind === 'sidewalk') {
         const edgeDx = p.swEdge === 0 ? 1 : p.swEdge === 2 ? -1 : 0;
         const edgeDz = p.swEdge === 1 ? 1 : p.swEdge === 3 ? -1 : 0;
-        p.x += edgeDx * p.swDir * p.speed * dt;
-        p.z += edgeDz * p.swDir * p.speed * dt;
-        p.yaw = Math.atan2(edgeDx * p.swDir, edgeDz * p.swDir);
+        const stepLen = p.speed * dt;
+        const nextX = p.x + edgeDx * p.swDir * stepLen;
+        const nextZ = p.z + edgeDz * p.swDir * stepLen;
+        if (findBlockingAircraft(nextX, p.y, nextZ, aircraftCount, 0.2) >= 0) {
+          // Aircraft parked/hovering across this sidewalk corner -> turn around cleanly instead of walking into rotor
+          p.swDir = p.swDir === 1 ? -1 : 1;
+          desiredMoveSpeed = 0;
+          desiredBehavior = 'observe_ops';
+        } else {
+          p.x = nextX;
+          p.z = nextZ;
+          desiredMoveSpeed = p.speed;
+        }
+        p.targetYaw = Math.atan2(edgeDx * p.swDir, edgeDz * p.swDir);
 
-        // Turn cleanly onto next sidewalk edge at corners
         if (p.swEdge === 0 && ((p.swDir === 1 && p.x >= p.swMaxX) || (p.swDir === -1 && p.x <= p.swMinX))) {
           p.x = p.swDir === 1 ? p.swMaxX : p.swMinX;
           p.swEdge = p.swDir === 1 ? 1 : 3;
@@ -3014,38 +4471,248 @@ export class LivingWorldSystem {
         p.x = THREE.MathUtils.lerp(SNOW_PEAK_POS.x, SKI_BASE_POS.x, p.walkT) + p.dirX * (p.anchorX + sway);
         p.z = THREE.MathUtils.lerp(SNOW_PEAK_POS.z, SKI_BASE_POS.z, p.walkT) + p.dirZ * (p.anchorX + sway);
         const swaySlope = Math.cos(p.walkT * Math.PI * 9 + p.phase) * 0.32;
-        p.yaw = Math.atan2(SKI_BASE_POS.x - SNOW_PEAK_POS.x, SKI_BASE_POS.z - SNOW_PEAK_POS.z) + swaySlope;
+        p.targetYaw = Math.atan2(SKI_BASE_POS.x - SNOW_PEAK_POS.x, SKI_BASE_POS.z - SNOW_PEAK_POS.z) + swaySlope;
+        desiredCrouch = 0.25;
       } else if (p.kind === 'wader') {
-        p.walkT += p.speed * 0.35 * dt;
+        p.walkT = (p.walkT + p.speed * 0.35 * dt) % (Math.PI * 2);
         const off = Math.sin(p.walkT) * p.walkSpan;
         p.x = p.anchorX + p.dirX * off;
         p.z = p.anchorZ + p.dirZ * off;
+        if (nearAcIdx >= 0 && nearAcDistHoriz < 105 && nearAcAgl < 56) {
+          const ac = _aircraftPool[nearAcIdx];
+          p.targetYaw = Math.atan2(ac.x - p.x, ac.z - p.z);
+          desiredHeadPitch = THREE.MathUtils.clamp(Math.atan2(nearAcAgl, Math.max(4, nearAcDistHoriz)) * 0.72, 0.1, 0.65);
+          desiredMoveSpeed = 0.22;
+        } else {
+          p.targetYaw = Math.atan2(p.seaDirX, p.seaDirZ);
+          desiredMoveSpeed = Math.abs(Math.cos(p.walkT)) * p.speed;
+        }
       } else {
-        p.walkT += p.speed * 0.14 * dt;
-        const s = Math.sin(p.walkT);
-        const dirSign = Math.cos(p.walkT) >= 0 ? 1 : -1;
-        p.x = p.anchorX + p.dirX * s * p.walkSpan;
-        p.z = p.anchorZ + p.dirZ * s * p.walkSpan;
-        p.yaw = Math.atan2(p.dirX * dirSign, p.dirZ * dirSign);
+        // Beach walkers, boardwalk strollers/joggers, urban plazas, park & snow villagers
+        const canFlybyReact =
+          (p.kind === 'beach' || p.kind === 'boardwalk' || p.kind === 'snow_village' || p.kind === 'park') &&
+          nearAcIdx >= 0 &&
+          nearAcDistHoriz < 108 &&
+          nearAcAgl < 58;
+
+        if (canFlybyReact) {
+          const ac = _aircraftPool[nearAcIdx];
+          p.flybyReactTimer += dt;
+          desiredBehavior = 'flyby_react';
+          p.targetYaw = Math.atan2(ac.x - p.x, ac.z - p.z);
+          desiredHeadPitch = THREE.MathUtils.clamp(Math.atan2(nearAcAgl, Math.max(4, nearAcDistHoriz)) * 0.74, 0.12, 0.66);
+
+          if (p.kind === 'beach' && nearAcDistHoriz < 27 && nearAcAgl < 26) {
+            // Intense downwash cone right over beach sand: step back or tangentially along dry sand & shield eyes
+            desiredShield = 0.9;
+            desiredCrouch = 0.35;
+            const awayX = p.x - ac.x;
+            const awayZ = p.z - ac.z;
+            const awayD = Math.hypot(awayX, awayZ) || 1;
+            const ux = awayX / awayD;
+            const uz = awayZ / awayD;
+            const tx = -uz * p.avoidSign;
+            const tz = ux * p.avoidSign;
+            const stepX = p.x + ux * 2.2 * dt;
+            const stepZ = p.z + uz * 2.2 * dt;
+            const sideX = p.x + (ux * 0.3 + tx * 0.95) * 2.2 * dt;
+            const sideZ = p.z + (uz * 0.3 + tz * 0.95) * 2.2 * dt;
+            if (
+              Math.hypot(stepX - p.anchorX, stepZ - p.anchorZ) < p.walkSpan + 16 &&
+              getTerrainHeight(stepX, stepZ) > 0.35
+            ) {
+              p.x = stepX;
+              p.z = stepZ;
+              desiredMoveSpeed = 2.2;
+            } else if (
+              Math.hypot(sideX - p.anchorX, sideZ - p.anchorZ) < p.walkSpan + 16 &&
+              getTerrainHeight(sideX, sideZ) > 0.35
+            ) {
+              p.x = sideX;
+              p.z = sideZ;
+              desiredMoveSpeed = 2.2;
+            } else {
+              desiredMoveSpeed = 0;
+            }
+          } else if (p.flybyReactTimer < 3.6 + (i % 3) * 0.75) {
+            // Brief natural flyby reaction pause (~3.6..5.1s) before resuming relaxed walk
+            desiredMoveSpeed = 0;
+            desiredWave = (i & 3) === 0 ? 0.55 : 0;
+          } else {
+            // Aircraft hovering/parked nearby long-term: resume walking calmly while glancing at aircraft
+            p.walkT += p.speed * 0.14 * p.walkSign * dt;
+            if (p.walkT > Math.PI * 2) p.walkT -= Math.PI * 2;
+            if (p.walkT < -Math.PI * 2) p.walkT += Math.PI * 2;
+            const s = Math.sin(p.walkT);
+            const dirSign = Math.cos(p.walkT) * p.walkSign >= 0 ? 1 : -1;
+            const destX = p.anchorX + p.dirX * s * p.walkSpan;
+            const destZ = p.anchorZ + p.dirZ * s * p.walkSpan;
+            const dx = destX - p.x;
+            const dz = destZ - p.z;
+            const dist = Math.hypot(dx, dz);
+            if (dist > 0.05) {
+              const step = Math.min(dist, p.speed * 1.15 * dt);
+              const candX = p.x + (dx / dist) * step;
+              const candZ = p.z + (dz / dist) * step;
+              const clearDryBeach = p.kind !== 'beach' || getTerrainHeight(candX, candZ) > 0.35;
+              if (clearDryBeach && findBlockingAircraft(candX, p.y, candZ, aircraftCount, 0.3) < 0) {
+                p.x = candX;
+                p.z = candZ;
+                desiredMoveSpeed = step / dt;
+              } else {
+                desiredMoveSpeed = 0;
+              }
+            } else {
+              desiredMoveSpeed = 0;
+            }
+            p.targetYaw = Math.atan2(p.dirX * dirSign, p.dirZ * dirSign);
+            desiredHeadYawRel = THREE.MathUtils.clamp(
+              shortestAngleDiff(p.yaw, Math.atan2(ac.x - p.x, ac.z - p.z)),
+              -0.85,
+              0.85
+            );
+          }
+        } else {
+          p.flybyReactTimer = 0;
+          p.walkT += p.speed * 0.14 * p.walkSign * dt;
+          if (p.walkT > Math.PI * 2) p.walkT -= Math.PI * 2;
+          if (p.walkT < -Math.PI * 2) p.walkT += Math.PI * 2;
+          const s = Math.sin(p.walkT);
+          const dirSign = Math.cos(p.walkT) * p.walkSign >= 0 ? 1 : -1;
+          const destX = p.anchorX + p.dirX * s * p.walkSpan;
+          const destZ = p.anchorZ + p.dirZ * s * p.walkSpan;
+          const dx = destX - p.x;
+          const dz = destZ - p.z;
+          const dist = Math.hypot(dx, dz);
+          if (dist > 0.04) {
+            const step = Math.min(dist, p.speed * 1.45 * dt);
+            const ux = dx / dist;
+            const uz = dz / dist;
+            const tx = -uz * p.avoidSign;
+            const tz = ux * p.avoidSign;
+            const steerX = p.avoidTimer > 0 ? ux * 0.5 + tx * 0.866 : ux;
+            const steerZ = p.avoidTimer > 0 ? uz * 0.5 + tz * 0.866 : uz;
+            const candX = p.x + steerX * step;
+            const candZ = p.z + steerZ * step;
+            const clearDryBeach = p.kind !== 'beach' || getTerrainHeight(candX, candZ) > 0.35;
+            if (clearDryBeach && findBlockingAircraft(candX, p.y, candZ, aircraftCount, 0.25) < 0) {
+              p.x = candX;
+              p.z = candZ;
+              desiredMoveSpeed = step / dt;
+            } else {
+              const sidestepX = p.x + tx * step;
+              const sidestepZ = p.z + tz * step;
+              const clearSide = p.kind !== 'beach' || getTerrainHeight(sidestepX, sidestepZ) > 0.35;
+              if (clearSide && findBlockingAircraft(sidestepX, p.y, sidestepZ, aircraftCount, 0.25) < 0) {
+                p.x = sidestepX;
+                p.z = sidestepZ;
+                desiredMoveSpeed = step / dt;
+              } else {
+                p.walkSign = p.walkSign === 1 ? -1 : 1;
+                p.avoidSign = p.avoidSign === 1 ? -1 : 1;
+                desiredMoveSpeed = 0;
+              }
+            }
+          } else {
+            desiredMoveSpeed = 0;
+          }
+          p.targetYaw = Math.atan2(p.dirX * dirSign, p.dirZ * dirSign);
+        }
+      }
+
+      // Unified STUCK Monitor & Auto-Unblock: prevents any walking NPC from ever pinning or freezing in place
+      if (p.kind !== 'skier' && p.kind !== 'wader') {
+        const movedThisFrame = Math.hypot(p.x - preX, p.z - preZ);
+        if (desiredMoveSpeed > 0.25) {
+          p.stuckTimer += dt;
+          if (p.stuckTimer >= 0.65) {
+            const netMoved = Math.hypot(p.x - p.lastCheckX, p.z - p.lastCheckZ);
+            p.lastCheckX = p.x;
+            p.lastCheckZ = p.z;
+            p.stuckTimer = 0;
+            if (netMoved < 0.22) {
+              p.avoidSign = p.avoidSign === 1 ? -1 : 1;
+              p.avoidTimer = 1.15;
+              if (p.kind === 'ground_crew') {
+                if (p.crewRole === 'logistics') {
+                  p.walkSign = p.walkSign === 1 ? -1 : 1;
+                  p.walkT += p.walkSign * 0.65;
+                  p.dwellState = 1;
+                  p.dwellTimer = 1.15;
+                } else {
+                  p.dwellState = p.dwellState === 0 ? 1 : 0;
+                  p.dwellTimer = 2.6;
+                }
+              } else if (p.kind === 'sidewalk') {
+                p.swDir = p.swDir === 1 ? -1 : 1;
+              } else {
+                p.walkSign = p.walkSign === 1 ? -1 : 1;
+                p.walkT += p.walkSign * 0.75;
+              }
+              desiredMoveSpeed = 0;
+            }
+          }
+          if (movedThisFrame < 0.04 * dt) {
+            desiredMoveSpeed = 0;
+          }
+        } else {
+          p.stuckTimer = 0;
+          p.lastCheckX = p.x;
+          p.lastCheckZ = p.z;
+        }
+      }
+
+      p.behavior = desiredBehavior;
+      p.yaw += shortestAngleDiff(p.yaw, p.targetYaw) * yawBlend;
+      p.moveSpeedNow += (desiredMoveSpeed - p.moveSpeedNow) * postureBlend;
+      p.crouch01 += (desiredCrouch - p.crouch01) * postureBlend;
+      p.swim01 += ((swimMode ? 1 : 0) - p.swim01) * postureBlend;
+      p.wave01 += (desiredWave - p.wave01) * postureBlend;
+      p.shield01 += (desiredShield - p.shield01) * postureBlend;
+      p.marshalHold01 += (desiredMarshalHold - p.marshalHold01) * postureBlend;
+      p.inspect01 += (desiredInspect - p.inspect01) * postureBlend;
+      p.headPitch += (desiredHeadPitch - p.headPitch) * postureBlend;
+      p.headYawRel += (desiredHeadYawRel - p.headYawRel) * postureBlend;
+      if (p.moveSpeedNow > 0.08 || p.swim01 > 0.1) {
+        p.stridePhase += (1.9 + p.moveSpeedNow * 2.2) * dt;
+        if (p.stridePhase > 1000) p.stridePhase -= 1000;
       }
 
       let distSq = 0;
+      const apronYOffset =
+        p.kind === 'boardwalk'
+          ? 0.22
+          : p.kind === 'ground_crew' &&
+              p.x >= AIRBASE_CENTER.x - 49 &&
+              p.x <= AIRBASE_CENTER.x + 41 &&
+              p.z >= AIRBASE_CENTER.z - 36 &&
+              p.z <= AIRBASE_CENTER.z + 28
+            ? 0.21
+            : 0;
       if (cameraPos) {
         const dx = p.x - cameraPos.x;
         const dy = p.y - cameraPos.y;
         const dz = p.z - cameraPos.z;
         distSq = dx * dx + dy * dy + dz * dz;
         if (p.useTerrainY && distSq < terrainSampleSqMax) {
-          p.y = getTerrainHeight(p.x, p.z) + (p.kind === 'boardwalk' ? 0.22 : 0);
+          const groundY = getTerrainHeight(p.x, p.z) + apronYOffset;
+          p.y =
+            p.swim01 > 0.05
+              ? THREE.MathUtils.lerp(groundY, OCEAN_LEVEL - 0.30, p.swim01)
+              : groundY;
         }
         if (distSq > cullDistSqMax) continue;
       } else if (p.useTerrainY) {
-        p.y = getTerrainHeight(p.x, p.z) + (p.kind === 'boardwalk' ? 0.22 : 0);
+        const groundY = getTerrainHeight(p.x, p.z) + apronYOffset;
+        p.y =
+          p.swim01 > 0.05
+            ? THREE.MathUtils.lerp(groundY, OCEAN_LEVEL - 0.30, p.swim01)
+            : groundY;
       }
 
       if (cameraFrustum) {
         _cullSphere.center.set(p.x, p.y + 0.9, p.z);
-        _cullSphere.radius = 2.4;
+        _cullSphere.radius = 2.6;
         if (!cameraFrustum.intersectsSphere(_cullSphere)) continue;
       }
 
@@ -3072,49 +4739,287 @@ export class LivingWorldSystem {
     }
 
     if (nearCount === 0 && this.prevPersonCount === 0) {
-      this.personBodyInst.visible = false;
+      this.personMaleTorsoInst.visible = false;
+      this.personFemaleTorsoInst.visible = false;
+      this.personVestInst.visible = false;
+      this.personLegInst.visible = false;
+      this.personArmInst.visible = false;
       this.personHeadInst.visible = false;
+      this.personHairShortInst.visible = false;
+      this.personHairLongInst.visible = false;
+      this.personHeadsetInst.visible = false;
+      this.personWinterHatInst.visible = false;
+      this.personBuoyInst.visible = false;
       return;
     }
 
+    let maleIdx = 0;
+    let femaleIdx = 0;
+    let vestIdx = 0;
+    let legIdx = 0;
+    let armIdx = 0;
+    let hairShortIdx = 0;
+    let hairLongIdx = 0;
+    let headsetIdx = 0;
+    let winterHatIdx = 0;
+    let buoyIdx = 0;
+
     for (let slot = 0; slot < nearCount; slot++) {
       const p = this.people[this.personNearIndices[slot]];
-      const strideBob = p.kind === 'skier'
-        ? Math.sin(elapsed * 4.5 + p.phase) * 0.04
-        : Math.abs(Math.sin(elapsed * (3.6 + p.speed * 1.4) + p.phase)) * 0.11;
-      const swayRoll = p.kind === 'skier'
-        ? Math.sin(p.walkT * Math.PI * 9 + p.phase) * 0.18
-        : Math.sin(elapsed * (3.6 + p.speed * 1.4) + p.phase) * 0.05;
-      _dummy.position.set(p.x, p.y + strideBob, p.z);
-      _dummy.rotation.set(p.kind === 'skier' ? 0.22 : 0, p.yaw, swayRoll, 'YXZ');
+      const isSkier = p.kind === 'skier';
+      const walkAmp = isSkier ? 0 : Math.min(1, p.moveSpeedNow / 1.4);
+      const stride = Math.sin(p.stridePhase) * 0.56 * walkAmp;
+      const idleBreath = (1 - walkAmp) * (1 - p.swim01) * Math.sin(elapsed * 2.1 + p.phase) * 0.014;
+      const walkBob = isSkier
+        ? Math.sin(elapsed * 4.5 + p.phase) * 0.03
+        : Math.abs(Math.sin(p.stridePhase)) * 0.055 * walkAmp * (1 - p.swim01) + idleBreath;
+      const swimBob = p.swim01 * Math.sin(elapsed * 3.8 + p.phase) * 0.06;
+      const bodyPitch = isSkier
+        ? 0.25
+        : p.swim01 * 1.40 + p.crouch01 * 0.22;
+      const bodyRoll = isSkier
+        ? Math.sin(p.walkT * Math.PI * 9 + p.phase) * 0.20
+        : p.swim01 * Math.sin(p.stridePhase * 0.9) * 0.22;
+
+      _dummy.position.set(p.x, p.y + walkBob + swimBob, p.z);
+      _dummy.rotation.set(bodyPitch, p.yaw, bodyRoll, 'YXZ');
       _dummy.scale.setScalar(p.scale);
       _dummy.updateMatrix();
-      this.personBodyInst.setMatrixAt(slot, _dummy.matrix);
-      this.personHeadInst.setMatrixAt(slot, _dummy.matrix);
-      _tmpColor.setHex(p.bodyColorHex);
-      this.personBodyInst.setColorAt(slot, _tmpColor);
-      _tmpColor.setHex(p.headColorHex);
+      _personRootMat.copy(_dummy.matrix);
+
+      const hipY = 0.74 - p.crouch01 * 0.16;
+      const shoulderX = p.gender === 'F' ? 0.235 : 0.275;
+      const hipX = p.gender === 'F' ? 0.095 : 0.11;
+
+      // 1. Male or Female Torso
+      _childDummy.position.set(0, hipY, 0);
+      _childDummy.rotation.set(0, 0, 0, 'YXZ');
+      _childDummy.scale.set(1, 1, 1);
+      _childDummy.updateMatrix();
+      _personPartMat.multiplyMatrices(_personRootMat, _childDummy.matrix);
+      _tmpColor.setHex(p.torsoColorHex);
+      if (p.gender === 'M') {
+        this.personMaleTorsoInst.setMatrixAt(maleIdx, _personPartMat);
+        this.personMaleTorsoInst.setColorAt(maleIdx, _tmpColor);
+        maleIdx++;
+      } else {
+        this.personFemaleTorsoInst.setMatrixAt(femaleIdx, _personPartMat);
+        this.personFemaleTorsoInst.setColorAt(femaleIdx, _tmpColor);
+        femaleIdx++;
+      }
+
+      // 2. Operational Safety Vest / Red Lifeguard Shirt Overlay
+      if (p.vestColorHex !== 0) {
+        if (p.gender === 'F') {
+          _childDummy.scale.set(0.84, 0.96, 0.9);
+          _childDummy.updateMatrix();
+          _personPartMat.multiplyMatrices(_personRootMat, _childDummy.matrix);
+        }
+        this.personVestInst.setMatrixAt(vestIdx, _personPartMat);
+        _tmpColor.setHex(p.vestColorHex);
+        this.personVestInst.setColorAt(vestIdx, _tmpColor);
+        vestIdx++;
+      }
+
+      // 3. Articulated Left & Right Legs
+      const legKickL = Math.sin(p.stridePhase * 1.9) * 0.34;
+      const legRotXL = isSkier
+        ? -0.24
+        : p.swim01 > 0.15
+          ? THREE.MathUtils.lerp(-stride, 0.15 + legKickL, p.swim01)
+          : -stride - p.crouch01 * 0.22;
+      const legRotXR = isSkier
+        ? -0.24
+        : p.swim01 > 0.15
+          ? THREE.MathUtils.lerp(stride, 0.15 - legKickL, p.swim01)
+          : stride - p.crouch01 * 0.22;
+
+      _tmpColor.setHex(p.pantsColorHex);
+      _childDummy.scale.set(1, 1 - p.crouch01 * 0.18, 1);
+
+      _childDummy.position.set(-hipX, hipY, 0);
+      _childDummy.rotation.set(legRotXL, 0, 0, 'YXZ');
+      _childDummy.updateMatrix();
+      _personPartMat.multiplyMatrices(_personRootMat, _childDummy.matrix);
+      this.personLegInst.setMatrixAt(legIdx, _personPartMat);
+      this.personLegInst.setColorAt(legIdx, _tmpColor);
+      legIdx++;
+
+      _childDummy.position.set(hipX, hipY, 0);
+      _childDummy.rotation.set(legRotXR, 0, 0, 'YXZ');
+      _childDummy.updateMatrix();
+      _personPartMat.multiplyMatrices(_personRootMat, _childDummy.matrix);
+      this.personLegInst.setMatrixAt(legIdx, _personPartMat);
+      this.personLegInst.setColorAt(legIdx, _tmpColor);
+      legIdx++;
+
+      // 4. Articulated Left & Right Arms (Walk swing / Idle micro-sway / Arrival Wave / Rotor-Wash Shield / Freestyle Swim)
+      const waveSweepL = -2.42 + Math.sin(elapsed * 7.2 + p.phase) * 0.42;
+      const waveSweepR = 2.42 - Math.sin(elapsed * 7.2 + p.phase) * 0.42;
+      const swimStrokeL = -(elapsed * 6.8 + p.phase);
+      const swimStrokeR = -(elapsed * 6.8 + p.phase + Math.PI);
+      const idleArmMicro = (1 - walkAmp) * Math.sin(elapsed * 1.85 + p.phase) * 0.045;
+
+      let armLRotX = stride * 0.85 + idleArmMicro;
+      let armRRotX = -stride * 0.85 - idleArmMicro;
+      let armLRotZ = -0.07;
+      let armRRotZ = 0.07;
+
+      if (isSkier) {
+        armLRotX = -0.78;
+        armRRotX = -0.78;
+        armLRotZ = -0.22;
+        armRRotZ = 0.22;
+      } else {
+        if (p.inspect01 > 0.02) {
+          const toolWorkL = -0.78 + Math.sin(elapsed * 4.4 + p.phase) * 0.22;
+          const toolWorkR = -0.92 + Math.cos(elapsed * 5.0 + p.phase) * 0.26;
+          armLRotX = THREE.MathUtils.lerp(armLRotX, toolWorkL, p.inspect01);
+          armRRotX = THREE.MathUtils.lerp(armRRotX, toolWorkR, p.inspect01);
+          armLRotZ = THREE.MathUtils.lerp(armLRotZ, 0.14, p.inspect01);
+          armRRotZ = THREE.MathUtils.lerp(armRRotZ, -0.14, p.inspect01);
+        }
+        if (p.marshalHold01 > 0.02) {
+          const takeoffSignal = p.behavior === 'takeoff_retreat';
+          const rRotX = takeoffSignal ? -2.05 : -1.38;
+          const rRotZ = takeoffSignal ? 0.18 : 0.38;
+          armLRotX = THREE.MathUtils.lerp(armLRotX, 0.06, p.marshalHold01);
+          armRRotX = THREE.MathUtils.lerp(armRRotX, rRotX, p.marshalHold01);
+          armLRotZ = THREE.MathUtils.lerp(armLRotZ, -0.12, p.marshalHold01);
+          armRRotZ = THREE.MathUtils.lerp(armRRotZ, rRotZ, p.marshalHold01);
+        }
+        if (p.wave01 > 0.02) {
+          armLRotX = THREE.MathUtils.lerp(armLRotX, -0.35, p.wave01);
+          armRRotX = THREE.MathUtils.lerp(armRRotX, -0.35, p.wave01);
+          armLRotZ = THREE.MathUtils.lerp(armLRotZ, waveSweepL, p.wave01);
+          armRRotZ = THREE.MathUtils.lerp(armRRotZ, waveSweepR, p.wave01);
+        }
+        if (p.shield01 > 0.02) {
+          armLRotX = THREE.MathUtils.lerp(armLRotX, -1.72, p.shield01);
+          armRRotX = THREE.MathUtils.lerp(armRRotX, -1.45, p.shield01);
+          armLRotZ = THREE.MathUtils.lerp(armLRotZ, 0.36, p.shield01);
+          armRRotZ = THREE.MathUtils.lerp(armRRotZ, -0.32, p.shield01);
+        }
+        if (p.swim01 > 0.05) {
+          armLRotX = THREE.MathUtils.lerp(armLRotX, swimStrokeL, p.swim01);
+          armRRotX = THREE.MathUtils.lerp(armRRotX, swimStrokeR, p.swim01);
+          armLRotZ = THREE.MathUtils.lerp(armLRotZ, -0.18, p.swim01);
+          armRRotZ = THREE.MathUtils.lerp(armRRotZ, 0.18, p.swim01);
+        }
+      }
+
+      _tmpColor.setHex(p.armColorHex);
+      _childDummy.scale.set(1, 1, 1);
+
+      _childDummy.position.set(-shoulderX, hipY + 0.56, 0);
+      _childDummy.rotation.set(armLRotX, 0, armLRotZ, 'YXZ');
+      _childDummy.updateMatrix();
+      _personPartMat.multiplyMatrices(_personRootMat, _childDummy.matrix);
+      this.personArmInst.setMatrixAt(armIdx, _personPartMat);
+      this.personArmInst.setColorAt(armIdx, _tmpColor);
+      armIdx++;
+
+      _childDummy.position.set(shoulderX, hipY + 0.56, 0);
+      _childDummy.rotation.set(armRRotX, 0, armRRotZ, 'YXZ');
+      _childDummy.updateMatrix();
+      _personPartMat.multiplyMatrices(_personRootMat, _childDummy.matrix);
+      this.personArmInst.setMatrixAt(armIdx, _personPartMat);
+      this.personArmInst.setColorAt(armIdx, _tmpColor);
+      armIdx++;
+
+      // 5. Head (looks up toward aircraft or lifts above water while swimming)
+      const effectiveHeadPitch = -p.headPitch - p.swim01 * 0.78;
+      _childDummy.position.set(0, hipY + 0.65, 0);
+      _childDummy.rotation.set(effectiveHeadPitch, p.headYawRel, 0, 'YXZ');
+      _childDummy.scale.set(1, 1, 1);
+      _childDummy.updateMatrix();
+      _personHeadMat.multiplyMatrices(_personRootMat, _childDummy.matrix);
+      this.personHeadInst.setMatrixAt(slot, _personHeadMat);
+      _tmpColor.setHex(p.skinColorHex);
       this.personHeadInst.setColorAt(slot, _tmpColor);
+
+      // 6. Hair & Headgear attached seamlessly to Head Transform
+      if (p.hasWinterHat) {
+        this.personWinterHatInst.setMatrixAt(winterHatIdx, _personHeadMat);
+        _tmpColor.setHex(p.hatColorHex);
+        this.personWinterHatInst.setColorAt(winterHatIdx, _tmpColor);
+        winterHatIdx++;
+      } else if (p.gender === 'F') {
+        this.personHairLongInst.setMatrixAt(hairLongIdx, _personHeadMat);
+        _tmpColor.setHex(p.hairColorHex);
+        this.personHairLongInst.setColorAt(hairLongIdx, _tmpColor);
+        hairLongIdx++;
+      } else {
+        this.personHairShortInst.setMatrixAt(hairShortIdx, _personHeadMat);
+        _tmpColor.setHex(p.hairColorHex);
+        this.personHairShortInst.setColorAt(hairShortIdx, _tmpColor);
+        hairShortIdx++;
+      }
+
+      if (p.hasHeadset) {
+        this.personHeadsetInst.setMatrixAt(headsetIdx, _personHeadMat);
+        _tmpColor.setHex(p.hatColorHex || 0xfacc15);
+        this.personHeadsetInst.setColorAt(headsetIdx, _tmpColor);
+        headsetIdx++;
+      }
+
+      // 7. Lifeguard Rescue Torpedo Buoy (carried in hand on beach, towed beside swimmer in ocean)
+      if (p.hasBuoy && buoyIdx < 64) {
+        if (p.swim01 > 0.25) {
+          _childDummy.position.set(0.32, hipY + 0.15, -0.42);
+          _childDummy.rotation.set(-bodyPitch * 0.85, 0.15, 0, 'YXZ');
+        } else {
+          _childDummy.position.set(shoulderX + 0.06, hipY + 0.06, 0.04);
+          _childDummy.rotation.set(0.35 + armRRotX * 0.4, 0, 0.15, 'YXZ');
+        }
+        _childDummy.scale.set(1, 1, 1);
+        _childDummy.updateMatrix();
+        _personPartMat.multiplyMatrices(_personRootMat, _childDummy.matrix);
+        this.personBuoyInst.setMatrixAt(buoyIdx, _personPartMat);
+        _tmpColor.setHex(0xff4500);
+        this.personBuoyInst.setColorAt(buoyIdx, _tmpColor);
+        buoyIdx++;
+      }
     }
 
-    const clearEnd = Math.min(maxSlots, Math.max(nearCount, this.prevPersonCount));
-    for (let slot = nearCount; slot < clearEnd; slot++) {
-      this.personBodyInst.setMatrixAt(slot, _zeroScaleMat);
-      this.personHeadInst.setMatrixAt(slot, _zeroScaleMat);
-    }
+    // Clear trailing stale slots & sync InstancedMeshes cleanly
+    const clearSlots = (inst: THREE.InstancedMesh, activeCount: number, prevCount: number) => {
+      const cap = inst.instanceMatrix.count;
+      const clearEnd = Math.min(cap, Math.max(activeCount, prevCount));
+      for (let s = activeCount; s < clearEnd; s++) {
+        inst.setMatrixAt(s, _zeroScaleMat);
+      }
+      inst.count = activeCount;
+      inst.visible = activeCount > 0;
+      if (activeCount > 0 || prevCount > 0) {
+        inst.instanceMatrix.needsUpdate = true;
+      }
+      if (activeCount > 0 && inst.instanceColor) {
+        inst.instanceColor.needsUpdate = true;
+      }
+    };
 
-    const hasPeople = nearCount > 0;
-    this.personBodyInst.count = nearCount;
-    this.personHeadInst.count = nearCount;
-    this.personBodyInst.visible = hasPeople;
-    this.personHeadInst.visible = hasPeople;
-    this.personBodyInst.instanceMatrix.needsUpdate = true;
-    this.personHeadInst.instanceMatrix.needsUpdate = true;
-    if (hasPeople) {
-      if (this.personBodyInst.instanceColor) this.personBodyInst.instanceColor.needsUpdate = true;
-      if (this.personHeadInst.instanceColor) this.personHeadInst.instanceColor.needsUpdate = true;
-    }
+    clearSlots(this.personMaleTorsoInst, maleIdx, this.prevMaleTorsoCount);
+    clearSlots(this.personFemaleTorsoInst, femaleIdx, this.prevFemaleTorsoCount);
+    clearSlots(this.personVestInst, vestIdx, this.prevVestCount);
+    clearSlots(this.personLegInst, legIdx, this.prevPersonCount * 2);
+    clearSlots(this.personArmInst, armIdx, this.prevPersonCount * 2);
+    clearSlots(this.personHeadInst, nearCount, this.prevPersonCount);
+    clearSlots(this.personHairShortInst, hairShortIdx, this.prevHairShortCount);
+    clearSlots(this.personHairLongInst, hairLongIdx, this.prevHairLongCount);
+    clearSlots(this.personHeadsetInst, headsetIdx, this.prevHeadsetCount);
+    clearSlots(this.personWinterHatInst, winterHatIdx, this.prevWinterHatCount);
+    clearSlots(this.personBuoyInst, buoyIdx, this.prevBuoyCount);
+
     this.prevPersonCount = nearCount;
+    this.prevMaleTorsoCount = maleIdx;
+    this.prevFemaleTorsoCount = femaleIdx;
+    this.prevVestCount = vestIdx;
+    this.prevHairShortCount = hairShortIdx;
+    this.prevHairLongCount = hairLongIdx;
+    this.prevHeadsetCount = headsetIdx;
+    this.prevWinterHatCount = winterHatIdx;
+    this.prevBuoyCount = buoyIdx;
   }
 
   private updateAnimals(

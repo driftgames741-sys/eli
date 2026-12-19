@@ -228,9 +228,9 @@ export class AudioEngine {
       jetAfterburnerGain.connect(compressor);
       jetAbSrc.start();
 
-      // 2 Pre-allocated Spatial Partner Helicopter Channels (Eli 1 & Eli 2) with individual timbre & StereoPanner
+      // 2 Pre-allocated Spatial Partner Helicopter Channels (Eli 1 Mako & Eli 2 Heavy CH-47 Chinook)
       this.partnerChannels.length = 0;
-      const pitchScales = [0.96, 1.07];
+      const pitchScales = [0.96, 0.68];
       for (let i = 0; i < 2; i++) {
         const pitchScale = pitchScales[i];
         const pNoise = ctx.createBufferSource();
@@ -842,7 +842,9 @@ export class AudioEngine {
     rpmNorm: number,
     throttleLoad: number,
     active: boolean,
-    maxPowerNorm = 0
+    maxPowerNorm = 0,
+    isHeavyTandem = false,
+    pitchScale = 1.0
   ): void {
     this.silenceJetFlightSound();
     if (
@@ -859,38 +861,54 @@ export class AudioEngine {
     }
     const t = this.ctx.currentTime;
     const clampedRpm = Math.max(0, Math.min(1.25, rpmNorm));
+    const scale = isHeavyTandem ? 1.0 : Math.max(0.7, Math.min(1.4, pitchScale));
     if (clampedRpm <= 0.005 || !active) {
       this.rotorGain.gain.setTargetAtTime(0, t, 0.045);
       this.rotorLfoGain.gain.setTargetAtTime(0, t, 0.045);
       this.turbineGain.gain.setTargetAtTime(0, t, 0.045);
-      this.rotorLfo.frequency.setTargetAtTime(2.2, t, 0.08);
-      this.turbineOsc.frequency.setTargetAtTime(140, t, 0.08);
+      this.rotorLfo.frequency.setTargetAtTime(isHeavyTandem ? 1.6 : 2.2 * scale, t, 0.08);
+      this.turbineOsc.frequency.setTargetAtTime(isHeavyTandem ? 105 : 140 * scale, t, 0.08);
       return;
     }
 
     const power = Math.max(0, Math.min(1, maxPowerNorm));
     const rpmRamp = Math.min(1, clampedRpm / 0.35);
 
-    const chopFreq = 2.0 + clampedRpm * 15.8 + throttleLoad * 2.4 + power * 3.2;
+    const chopFreq = isHeavyTandem
+      ? 1.55 + clampedRpm * 10.9 + throttleLoad * 1.7 + power * 2.1
+      : (2.0 + clampedRpm * 15.8 + throttleLoad * 2.4 + power * 3.2) * scale;
     this.rotorLfo.frequency.setTargetAtTime(chopFreq, t, 0.07);
 
     const baseVol =
-      (0.02 + clampedRpm * 0.155 + throttleLoad * 0.07 + power * 0.028) * rpmRamp;
+      ((isHeavyTandem ? 0.026 : 0.02) +
+        clampedRpm * (isHeavyTandem ? 0.178 : 0.155) +
+        throttleLoad * (isHeavyTandem ? 0.078 : 0.07) +
+        power * 0.028) *
+      rpmRamp;
     this.rotorGain.gain.setTargetAtTime(baseVol, t, 0.07);
-    this.rotorLfoGain.gain.setTargetAtTime(baseVol * (0.82 - Math.min(0.18, clampedRpm * 0.14)), t, 0.07);
+    this.rotorLfoGain.gain.setTargetAtTime(
+      baseVol * ((isHeavyTandem ? 0.88 : 0.82) - Math.min(0.18, clampedRpm * 0.14)),
+      t,
+      0.07
+    );
 
     this.rotorFilter.frequency.setTargetAtTime(
-      85 + clampedRpm * 215 + throttleLoad * 115 + power * 95,
+      isHeavyTandem
+        ? 72 + clampedRpm * 155 + throttleLoad * 85 + power * 70
+        : (85 + clampedRpm * 215 + throttleLoad * 115 + power * 95) * (0.94 + scale * 0.06),
       t,
       0.07
     );
     this.turbineOsc.frequency.setTargetAtTime(
-      145 + clampedRpm * 365 + throttleLoad * 65 + power * 115,
+      isHeavyTandem
+        ? 104 + clampedRpm * 245 + throttleLoad * 45 + power * 80
+        : (145 + clampedRpm * 365 + throttleLoad * 65 + power * 115) * scale,
       t,
       0.07
     );
     this.turbineGain.gain.setTargetAtTime(
-      (0.004 + clampedRpm * 0.018 + power * 0.01) * rpmRamp,
+      ((isHeavyTandem ? 0.005 : 0.004) + clampedRpm * (isHeavyTandem ? 0.021 : 0.018) + power * 0.01) *
+        rpmRamp,
       t,
       0.07
     );
@@ -955,21 +973,35 @@ export class AudioEngine {
       const panVal = Math.max(-0.92, Math.min(0.92, rightDot * panReach));
       ch.panner.pan.setTargetAtTime(panVal, t, 0.06);
 
+      const isChinook = i === 1;
       const load = Math.max(0, Math.min(1, s.speedNorm));
       const chopFreq = (2.1 + rpm * 15.2 + load * 2.1) * ch.pitchScale;
       ch.rotorLfo.frequency.setTargetAtTime(chopFreq, t, 0.07);
 
-      // High frequencies gently roll off with distance for realistic acoustic air absorption
-      const airCutoff = Math.max(85, (95 + rpm * 195 + load * 60) * (1 - (dist / maxHearDist) * 0.42));
+      // High frequencies gently roll off with distance; Chinook carries deeper sub-bass tandem thump
+      const airCutoff = Math.max(
+        isChinook ? 72 : 85,
+        (isChinook ? 82 + rpm * 165 + load * 48 : 95 + rpm * 195 + load * 60) *
+          (1 - (dist / maxHearDist) * 0.42)
+      );
       ch.rotorFilter.frequency.setTargetAtTime(airCutoff, t, 0.07);
 
-      const rotorAmp = (0.022 + rpm * 0.145 + load * 0.04) * spatialVol;
+      const rotorAmp =
+        ((isChinook ? 0.028 : 0.022) + rpm * (isChinook ? 0.168 : 0.145) + load * 0.04) * spatialVol;
       ch.rotorGain.gain.setTargetAtTime(rotorAmp, t, 0.06);
-      ch.rotorLfoGain.gain.setTargetAtTime(rotorAmp * 0.78, t, 0.06);
+      ch.rotorLfoGain.gain.setTargetAtTime(rotorAmp * (isChinook ? 0.84 : 0.78), t, 0.06);
 
-      ch.turbineOsc.frequency.setTargetAtTime((152 + rpm * 340 + load * 48) * ch.pitchScale, t, 0.07);
+      ch.turbineOsc.frequency.setTargetAtTime(
+        (152 + rpm * 340 + load * 48) * ch.pitchScale,
+        t,
+        0.07
+      );
       ch.turbineFilter.frequency.setTargetAtTime(480 * ch.pitchScale, t, 0.08);
-      ch.turbineGain.gain.setTargetAtTime((0.004 + rpm * 0.015) * spatialVol, t, 0.06);
+      ch.turbineGain.gain.setTargetAtTime(
+        ((isChinook ? 0.005 : 0.004) + rpm * (isChinook ? 0.017 : 0.015)) * spatialVol,
+        t,
+        0.06
+      );
     }
   }
 

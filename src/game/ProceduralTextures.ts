@@ -413,17 +413,23 @@ export function createFacadeTextures(
 export function drawHangarSignCanvas(ctx: CanvasRenderingContext2D, companyName: string): void {
   const w = ctx.canvas.width;
   const h = ctx.canvas.height;
-  ctx.fillStyle = '#152236';
+  ctx.fillStyle = '#0f172a';
   ctx.fillRect(0, 0, w, h);
 
-  ctx.fillStyle = '#e63946';
-  ctx.fillRect(0, 0, w, 14);
-  ctx.fillRect(0, h - 14, w, 14);
+  // Full crisp red rectangular border framing the sign plate
+  ctx.strokeStyle = '#dc2626';
+  ctx.lineWidth = 14;
+  ctx.strokeRect(7, 7, w - 14, h - 14);
+
+  // Subtle thin inner highlight trim
+  ctx.strokeStyle = 'rgba(248, 250, 252, 0.14)';
+  ctx.lineWidth = 2;
+  ctx.strokeRect(18, 18, w - 36, h - 36);
 
   const label = (companyName || 'ROTOR OPS').trim().toUpperCase().slice(0, 22);
-  const fontSize = label.length > 16 ? 34 : label.length > 12 ? 42 : 52;
+  const fontSize = label.length > 16 ? 34 : label.length > 12 ? 42 : 54;
   ctx.fillStyle = '#f8fafc';
-  ctx.font = `700 ${fontSize}px "Chakra Petch", sans-serif`;
+  ctx.font = `800 ${fontSize}px "Chakra Petch", sans-serif`;
   ctx.textAlign = 'center';
   ctx.textBaseline = 'middle';
   ctx.fillText(label, w / 2, h / 2 + 2);
@@ -439,6 +445,248 @@ export function createHangarSignTexture(
   const [canvas, ctx] = makeCanvas(512, 128);
   drawHangarSignCanvas(ctx, companyName);
   return finalizeColorTexture(canvas, maxAnisotropy);
+}
+
+/**
+ * Corrugated steel cladding texture for realistic low-poly operational hangars.
+ */
+export function createHangarCorrugatedTexture(
+  maxAnisotropy: number,
+  baseHex = '#c5ced8',
+  repeatX = 6,
+  repeatY = 2
+): THREE.CanvasTexture {
+  const size = 256;
+  const [canvas, ctx] = makeCanvas(size, size);
+  ctx.fillStyle = baseHex;
+  ctx.fillRect(0, 0, size, size);
+
+  // Vertical corrugated sheet ribs
+  const ribW = 8;
+  for (let x = 0; x < size; x += ribW) {
+    ctx.fillStyle = 'rgba(255, 255, 255, 0.14)';
+    ctx.fillRect(x, 0, 2, size);
+    ctx.fillStyle = 'rgba(15, 23, 42, 0.12)';
+    ctx.fillRect(x + 4, 0, 3, size);
+  }
+
+  // Horizontal structural sheet panel seams
+  ctx.fillStyle = 'rgba(15, 23, 42, 0.18)';
+  ctx.fillRect(0, size * 0.5 - 1, size, 2);
+  ctx.fillStyle = 'rgba(255, 255, 255, 0.12)';
+  ctx.fillRect(0, size * 0.5 + 1, size, 1);
+
+  return finalizeColorTexture(canvas, maxAnisotropy, repeatX, repeatY);
+}
+
+/**
+ * Concrete hangar bay floor texture with slab joints, yellow safety perimeter and service bay lines.
+ */
+export function createHangarFloorTexture(maxAnisotropy: number): THREE.CanvasTexture {
+  const size = 512;
+  const [canvas, ctx] = makeCanvas(size, size);
+
+  ctx.fillStyle = '#535d68';
+  ctx.fillRect(0, 0, size, size);
+
+  // Subtle concrete aggregate & workshop tire wear
+  let seed = 4099;
+  const nextRand = () => {
+    seed = (seed * 1664525 + 1013904223) >>> 0;
+    return seed / 4294967296;
+  };
+  for (let i = 0; i < 3600; i++) {
+    const x = nextRand() * size;
+    const y = nextRand() * size;
+    const s = 1 + nextRand() * 2.5;
+    ctx.fillStyle = nextRand() > 0.5 ? 'rgba(255,255,255,0.035)' : 'rgba(15,23,42,0.055)';
+    ctx.fillRect(x, y, s, s);
+  }
+
+  // Concrete expansion grid
+  ctx.strokeStyle = 'rgba(15, 23, 42, 0.25)';
+  ctx.lineWidth = 2;
+  for (let g = 0; g <= size; g += 128) {
+    ctx.beginPath();
+    ctx.moveTo(g, 0);
+    ctx.lineTo(g, size);
+    ctx.stroke();
+    ctx.beginPath();
+    ctx.moveTo(0, g);
+    ctx.lineTo(size, g);
+    ctx.stroke();
+  }
+
+  // Yellow safety bay border & central nose-wheel guide line (+Y is front portal)
+  ctx.strokeStyle = '#facc15';
+  ctx.lineWidth = 8;
+  ctx.strokeRect(30, 30, size - 60, size - 60);
+
+  // Dashed yellow equipment clearance inner line
+  ctx.save();
+  ctx.setLineDash([16, 12]);
+  ctx.lineWidth = 4;
+  ctx.strokeStyle = 'rgba(250, 204, 21, 0.72)';
+  ctx.strokeRect(56, 56, size - 112, size - 112);
+  ctx.restore();
+
+  // Central lead-in taxi line from front portal toward rear maintenance zone
+  ctx.fillStyle = '#facc15';
+  ctx.fillRect(size / 2 - 4, 88, 8, size - 110);
+  ctx.fillRect(size / 2 - 46, 120, 92, 8);
+
+  // Threshold yellow/black hazard bar near front portal (bottom of UV = +Z front)
+  const barY = size - 22;
+  for (let x = 24; x < size - 24; x += 24) {
+    ctx.fillStyle = ((x / 24) | 0) % 2 === 0 ? '#facc15' : '#1e293b';
+    ctx.fillRect(x, barY, 24, 14);
+  }
+
+  return finalizeColorTexture(canvas, maxAnisotropy);
+}
+
+/**
+ * Tiled tactical aviation asphalt tarmac texture with subtle aggregate grain & expansion seams.
+ */
+export function createAirbaseApronTexture(
+  maxAnisotropy: number,
+  repeatX = 12,
+  repeatY = 10
+): THREE.CanvasTexture {
+  const size = 512;
+  const [canvas, ctx] = makeCanvas(size, size);
+
+  ctx.fillStyle = '#3d4550';
+  ctx.fillRect(0, 0, size, size);
+
+  // Subtle deterministic asphalt aggregate speckle
+  let seed = 1337;
+  const nextRand = () => {
+    seed = (seed * 1664525 + 1013904223) >>> 0;
+    return seed / 4294967296;
+  };
+  for (let i = 0; i < 4200; i++) {
+    const x = nextRand() * size;
+    const y = nextRand() * size;
+    const s = 1 + nextRand() * 2.2;
+    const bright = nextRand() > 0.5 ? 'rgba(255,255,255,0.035)' : 'rgba(10,15,24,0.065)';
+    ctx.fillStyle = bright;
+    ctx.fillRect(x, y, s, s);
+  }
+
+  // Subtle concrete/tarmac expansion slab grid
+  ctx.strokeStyle = 'rgba(18, 24, 34, 0.24)';
+  ctx.lineWidth = 2;
+  for (let g = 0; g < size; g += 128) {
+    ctx.beginPath();
+    ctx.moveTo(g, 0);
+    ctx.lineTo(g, size);
+    ctx.stroke();
+    ctx.beginPath();
+    ctx.moveTo(0, g);
+    ctx.lineTo(size, g);
+    ctx.stroke();
+  }
+
+  ctx.strokeStyle = 'rgba(255, 255, 255, 0.03)';
+  ctx.lineWidth = 1;
+  for (let g = 64; g < size; g += 128) {
+    ctx.beginPath();
+    ctx.moveTo(g, 0);
+    ctx.lineTo(g, size);
+    ctx.stroke();
+    ctx.beginPath();
+    ctx.moveTo(0, g);
+    ctx.lineTo(size, g);
+    ctx.stroke();
+  }
+
+  return finalizeColorTexture(canvas, maxAnisotropy, repeatX, repeatY);
+}
+
+/**
+ * Draws crisp high-contrast stencil lettering ("ROTOR OPS HQ") onto the main front tarmac decal.
+ */
+export function drawAirbaseFloorSignCanvas(
+  ctx: CanvasRenderingContext2D,
+  companyName = 'ROTOR OPS'
+): void {
+  const w = ctx.canvas.width;
+  const h = ctx.canvas.height;
+  ctx.clearRect(0, 0, w, h);
+
+  const cleanName = (companyName || 'ROTOR OPS').trim().toUpperCase();
+  const label = cleanName.endsWith('HQ') ? cleanName : `${cleanName.slice(0, 18)} HQ`;
+  const fontSize = label.length > 16 ? 78 : label.length > 12 ? 92 : 108;
+
+  ctx.save();
+  ctx.font = `800 ${fontSize}px "Chakra Petch", "Arial Black", sans-serif`;
+  ctx.textAlign = 'center';
+  ctx.textBaseline = 'middle';
+
+  // Subtle worn asphalt shadow outline for razor-sharp readability
+  ctx.lineWidth = 10;
+  ctx.strokeStyle = 'rgba(15, 23, 42, 0.35)';
+  ctx.strokeText(label, w / 2, h / 2);
+
+  ctx.fillStyle = 'rgba(248, 250, 252, 0.94)';
+  ctx.fillText(label, w / 2, h / 2);
+
+  // Crisp tactical yellow accent bars flanking the floor stencil
+  ctx.fillStyle = 'rgba(250, 204, 21, 0.88)';
+  ctx.fillRect(36, h - 22, w - 72, 8);
+  ctx.restore();
+}
+
+export function createAirbaseFloorSignTexture(
+  maxAnisotropy: number,
+  companyName = 'ROTOR OPS'
+): THREE.CanvasTexture {
+  const [canvas, ctx] = makeCanvas(1024, 256);
+  drawAirbaseFloorSignCanvas(ctx, companyName);
+  return finalizeColorTexture(canvas, maxAnisotropy);
+}
+
+/**
+ * Woven metallic chain-link fence texture (opaque wires on transparent background for alphaTest rendering).
+ */
+export function createChainLinkFenceTexture(
+  maxAnisotropy: number,
+  repeatX = 16,
+  repeatY = 4
+): THREE.CanvasTexture {
+  const size = 128;
+  const [canvas, ctx] = makeCanvas(size, size);
+  ctx.clearRect(0, 0, size, size);
+
+  ctx.strokeStyle = '#94a3b8';
+  ctx.lineWidth = 4.5;
+  ctx.lineCap = 'square';
+
+  const step = 32;
+  for (let offset = -size; offset <= size * 2; offset += step) {
+    ctx.beginPath();
+    ctx.moveTo(offset, 0);
+    ctx.lineTo(offset + size, size);
+    ctx.stroke();
+
+    ctx.beginPath();
+    ctx.moveTo(offset, size);
+    ctx.lineTo(offset + size, 0);
+    ctx.stroke();
+  }
+
+  // Highlight crossing wire glints
+  ctx.strokeStyle = 'rgba(226, 232, 240, 0.65)';
+  ctx.lineWidth = 1.6;
+  for (let offset = -size; offset <= size * 2; offset += step) {
+    ctx.beginPath();
+    ctx.moveTo(offset - 1, 0);
+    ctx.lineTo(offset + size - 1, size);
+    ctx.stroke();
+  }
+
+  return finalizeColorTexture(canvas, maxAnisotropy, repeatX, repeatY);
 }
 
 /**

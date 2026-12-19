@@ -1,6 +1,8 @@
 import * as THREE from 'three';
+import { createChinookRFSRig, createPlayerChinookRFSRig } from './ChinookRFSModel';
 import { createDauphinAS365Rig, mergeStaticGroupByMaterial } from './DauphinModel';
 import { createFighterJetRig } from './FighterJetModel';
+import { createLakotaRig } from './LakotaModel';
 import { createMakoDauphinRig } from './MakoDauphinModel';
 import { createLandingMarkerTexture, createRotorBlurTexture } from './ProceduralTextures';
 import type { HelicopterId } from './types';
@@ -170,6 +172,7 @@ export interface HelicopterRig extends AviationLightsRig {
   bellyNozzleAnchor: THREE.Object3D;
   winchAnchor?: THREE.Object3D;
   cockpitCamLocalPos: THREE.Vector3;
+  updateRotors?: (dt: number, rotorRpm: number) => void;
   updateLandingGear?: (dt: number, deployTarget: number) => void;
   updateJetEffects?: (
     dt: number,
@@ -304,6 +307,40 @@ const HELI_PALETTES: Record<HelicopterId, LiveryPalette> = {
     hasEmergencyBar: false,
     hasIntegratedTank: false,
   },
+  chinook: {
+    primary: 0xcf1420,
+    secondary: 0xf6f8fa,
+    accent: 0x12161d,
+    skid: 0x334155,
+    glass: 0x091624,
+    bladeCount: 3,
+    bladeLen: 5.45,
+    bodyWidth: 2.6,
+    bodyLength: 14.6,
+    tailLen: 5.75,
+    hasFenestron: false,
+    hasSidePods: true,
+    hasStubWings: false,
+    hasEmergencyBar: false,
+    hasIntegratedTank: false,
+  },
+  lakota: {
+    primary: 0x36393c,
+    secondary: 0x2e3134,
+    accent: 0xfacc15,
+    skid: 0x24282c,
+    glass: 0x1e2c3a,
+    bladeCount: 4,
+    bladeLen: 5.5,
+    bodyWidth: 1.98,
+    bodyLength: 4.5,
+    tailLen: 5.4,
+    hasFenestron: false,
+    hasSidePods: false,
+    hasStubWings: false,
+    hasEmergencyBar: false,
+    hasIntegratedTank: false,
+  },
   falcon: {
     primary: 0xb6c0cc,
     secondary: 0x768496,
@@ -337,6 +374,12 @@ export function createHelicopterRig(
   }
   if (helicopterId === 'mako') {
     return createMakoDauphinRig(maxAnisotropy);
+  }
+  if (helicopterId === 'chinook') {
+    return createPlayerChinookRFSRig(maxAnisotropy);
+  }
+  if (helicopterId === 'lakota') {
+    return createLakotaRig(maxAnisotropy);
   }
   if (helicopterId === 'falcon') {
     return createFighterJetRig(maxAnisotropy);
@@ -1938,7 +1981,7 @@ export function createAIHelicopterRig(
   };
 }
 
-export type PartnerHelicopterVariant = 'mako_eli1' | 'patrol_emerald' | 'patrol_amber';
+export type PartnerHelicopterVariant = 'mako_eli1' | 'chinook_rfs' | 'patrol_emerald' | 'patrol_amber';
 
 export interface PartnerHelicopterRig extends AviationLightsRig {
   variant: PartnerHelicopterVariant;
@@ -1962,6 +2005,7 @@ export interface PartnerHelicopterRig extends AviationLightsRig {
   searchlightBulbMat: THREE.MeshStandardMaterial;
   searchlightCone: THREE.Mesh;
   searchlightGroundPool: THREE.Mesh;
+  updateRotors?: (dt: number, rotorRpm: number) => void;
   updateLandingGear?: (dt: number, deployTarget: number) => void;
   dispose: () => void;
 }
@@ -1994,6 +2038,9 @@ export function createPartnerHelicopterRig(
   maxAnisotropy: number,
   variant: PartnerHelicopterVariant
 ): PartnerHelicopterRig {
+  if (variant === 'chinook_rfs') {
+    return createChinookRFSRig(maxAnisotropy);
+  }
   if (variant === 'mako_eli1') {
     const makoRig = createMakoDauphinRig(maxAnisotropy);
     makoRig.root.traverse((o) => {

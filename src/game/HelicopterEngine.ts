@@ -30,7 +30,12 @@ import {
   createHelicopterRig,
   type HelicopterRig,
 } from './HelicopterModel';
-import { LivingWorldSystem } from './LivingWorldSystem';
+import {
+  LivingWorldSystem,
+  type LivingWorldAircraftState,
+  type LivingWorldDynamicContext,
+  type LivingWorldWaterRescueState,
+} from './LivingWorldSystem';
 import { PartnerHelicopters } from './PartnerHelicopters';
 import { SlingLoadSystem } from './SlingLoadSystem';
 import { SpecialMissionsSystem } from './SpecialMissionsSystem';
@@ -369,6 +374,22 @@ export class HelicopterEngine {
   private specialMissions: SpecialMissionsSystem;
   private slingLoad: SlingLoadSystem;
   private livingWorld: LivingWorldSystem;
+  private readonly livingWorldPlayerState: LivingWorldAircraftState = {
+    x: 0,
+    y: 0,
+    z: 0,
+    vy: 0,
+    speed: 0,
+    rotorRpm: 0,
+    engineStatus: 'OFF',
+    isJet: false,
+  };
+  private readonly livingWorldWaterRescueState: LivingWorldWaterRescueState = {
+    active: false,
+    x: 0,
+    z: 0,
+  };
+  private readonly livingWorldContext: LivingWorldDynamicContext = {};
   private aiHelicopters: AITrafficHelicopters;
   private partnerHelicopters: PartnerHelicopters;
   private stormLightning: StormLightningSystem;
@@ -649,10 +670,11 @@ export class HelicopterEngine {
     this.renderer.toneMapping = THREE.ACESFilmicToneMapping;
     this.renderer.toneMappingExposure = 1.0;
     this.renderer.setPixelRatio(this.getTargetPixelRatio(this.graphicsQuality));
-    this.renderer.shadowMap.enabled = false;
-    this.renderer.shadowMap.type = THREE.PCFShadowMap;
-    this.renderer.shadowMap.autoUpdate = false;
-    this.renderer.shadowMap.needsUpdate = false;
+    const initShadows = !this.isSoftwareGl && this.graphicsQuality !== 'low';
+    this.renderer.shadowMap.enabled = initShadows;
+    this.renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+    this.renderer.shadowMap.autoUpdate = initShadows;
+    this.renderer.shadowMap.needsUpdate = initShadows;
     this.renderer.setSize(
       container.clientWidth || window.innerWidth,
       container.clientHeight || window.innerHeight
@@ -886,19 +908,27 @@ export class HelicopterEngine {
 
     const sunLight = new THREE.DirectionalLight(0xfff5e4, 1.75);
     sunLight.position.set(170, 135, 138);
-    sunLight.castShadow = false;
-    const initShadowRes = this.graphicsQuality === 'low' ? 512 : 1024;
+    sunLight.castShadow = !this.isSoftwareGl && this.graphicsQuality !== 'low';
+    const initShadowRes =
+      this.graphicsQuality === 'ultra'
+        ? 2048
+        : this.graphicsQuality === 'high'
+          ? 1536
+          : this.graphicsQuality === 'medium'
+            ? 1024
+            : 512;
     sunLight.shadow.mapSize.width = initShadowRes;
     sunLight.shadow.mapSize.height = initShadowRes;
-    const shadowBound = 65;
+    const shadowBound = 72;
     sunLight.shadow.camera.left = -shadowBound;
     sunLight.shadow.camera.right = shadowBound;
     sunLight.shadow.camera.top = shadowBound;
     sunLight.shadow.camera.bottom = -shadowBound;
     sunLight.shadow.camera.near = 20;
     sunLight.shadow.camera.far = 420;
-    sunLight.shadow.bias = -0.0004;
-    sunLight.shadow.normalBias = 0.04;
+    sunLight.shadow.bias = -0.00035;
+    sunLight.shadow.normalBias = 0.025;
+    sunLight.shadow.radius = 2.0;
     this.scene.add(sunLight);
     this.scene.add(sunLight.target);
     this.sunLight = sunLight;
@@ -1310,8 +1340,9 @@ export class HelicopterEngine {
     } catch {
       // Ignore storage errors in restricted iframes
     }
-    const useShadows = false;
-    const targetShadowRes = quality === 'low' ? 512 : 1024;
+    const useShadows = !this.isSoftwareGl && quality !== 'low';
+    const targetShadowRes =
+      quality === 'ultra' ? 2048 : quality === 'high' ? 1536 : quality === 'medium' ? 1024 : 512;
     if (this.sunLight.shadow.mapSize.width !== targetShadowRes) {
       this.sunLight.shadow.mapSize.set(targetShadowRes, targetShadowRes);
       if (this.sunLight.shadow.map) {
@@ -1321,6 +1352,7 @@ export class HelicopterEngine {
     }
     this.renderer.setPixelRatio(this.getTargetPixelRatio(quality));
     this.renderer.shadowMap.enabled = useShadows;
+    this.renderer.shadowMap.autoUpdate = useShadows;
     this.sunLight.castShadow = useShadows;
     this.renderer.shadowMap.needsUpdate = useShadows;
     this.world.setGraphicsQuality(quality);
@@ -2399,8 +2431,8 @@ export class HelicopterEngine {
     // 2. Smooth Exponential FogExp2 Density (Continental-range aerial perspective + soft tropical hill haze)
     const forestHazeBoost =
       getForestWeight(this.pos.x, this.pos.z) * 0.000036 * (1 - night * 0.55);
-    const baseClearDensity = THREE.MathUtils.lerp(0.000082, 0.000068, night) + forestHazeBoost;
-    const clearDensity = THREE.MathUtils.lerp(baseClearDensity, 0.000105 + forestHazeBoost * 0.6, dusk * 0.9);
+    const baseClearDensity = THREE.MathUtils.lerp(0.000108, 0.000085, night) + forestHazeBoost;
+    const clearDensity = THREE.MathUtils.lerp(baseClearDensity, 0.000124 + forestHazeBoost * 0.6, dusk * 0.9);
     const stormOrBlizDensity = THREE.MathUtils.lerp(
       THREE.MathUtils.lerp(clearDensity, 0.00175, this.blizzardFactor),
       0.00185,
@@ -2464,8 +2496,8 @@ export class HelicopterEngine {
     const sunXOff = _vecSunDir.x * lightOrbitDist;
     const sunElev = Math.max(24, _vecSunDir.y * lightOrbitDist);
     const sunZOff = _vecSunDir.z * lightOrbitDist;
-    // Snap shadow camera target to 2048px texel grid (~0.2m for 400m span) to prevent shadow swimming
-    const shadowSnap = 0.2;
+    // Snap shadow camera target to texel grid (144m span / mapSize) to prevent shadow swimming
+    const shadowSnap = 144 / Math.max(512, this.sunLight.shadow.mapSize.width);
     const snapX = Math.round(this.pos.x / shadowSnap) * shadowSnap;
     const snapZ = Math.round(this.pos.z / shadowSnap) * shadowSnap;
     this.sunLight.position.set(snapX + sunXOff, this.pos.y + sunElev, snapZ + sunZOff);
@@ -3786,8 +3818,8 @@ export class HelicopterEngine {
         if (this.vel.y > 0) this.vel.y = 0;
       }
 
-      const heliRadius = 2.6;
-      const heliHeight = 3.6;
+      const heliRadius = phys.collisionRadius ?? 2.6;
+      const heliHeight = phys.collisionHeight ?? 3.6;
       if (
         this.colliders.length > 0 &&
         this.pos.x > this.collidersMinX - heliRadius &&
@@ -4018,7 +4050,14 @@ export class HelicopterEngine {
               Math.abs(effectivePitch) * 0.35 +
               this.maxPowerBlend * 0.28
           );
-    this.audio.updateFlightSound(this.rotorRpm, load, true, this.maxPowerBlend);
+    this.audio.updateFlightSound(
+      this.rotorRpm,
+      load,
+      true,
+      this.maxPowerBlend,
+      phys.isHeavyTandem === true,
+      phys.audioPitchScale ?? 1.0
+    );
   }
 
   private stepJetFlightPhysics(dt: number): void {
@@ -4827,15 +4866,19 @@ export class HelicopterEngine {
     this.heli.root.rotation.order = 'YXZ';
     this.heli.root.rotation.set(this.pitch, this.yaw, this.roll);
 
-    const mainOmega = this.rotorRpm <= 0.002 ? 0 : this.rotorRpm * 28.5;
-    const tailOmega = this.rotorRpm <= 0.002 ? 0 : this.rotorRpm * 56.0;
-    this.heli.mainRotorGroup.rotation.y += mainOmega * dt;
-    this.heli.tailRotorGroup.rotation.x += tailOmega * dt;
+    if (this.heli.updateRotors) {
+      this.heli.updateRotors(dt, this.rotorRpm <= 0.002 ? 0 : this.rotorRpm);
+    } else {
+      const mainOmega = this.rotorRpm <= 0.002 ? 0 : this.rotorRpm * 28.5;
+      const tailOmega = this.rotorRpm <= 0.002 ? 0 : this.rotorRpm * 56.0;
+      this.heli.mainRotorGroup.rotation.y += mainOmega * dt;
+      this.heli.tailRotorGroup.rotation.x += tailOmega * dt;
 
-    const mainBlurMat = this.heli.mainRotorBlur.material as THREE.MeshBasicMaterial;
-    mainBlurMat.opacity = THREE.MathUtils.clamp((this.rotorRpm - 0.42) * 1.18, 0, 0.62);
-    const tailBlurMat = this.heli.tailRotorBlur.material as THREE.MeshBasicMaterial;
-    tailBlurMat.opacity = THREE.MathUtils.clamp((this.rotorRpm - 0.42) * 1.08, 0, 0.56);
+      const mainBlurMat = this.heli.mainRotorBlur.material as THREE.MeshBasicMaterial;
+      mainBlurMat.opacity = THREE.MathUtils.clamp((this.rotorRpm - 0.42) * 1.18, 0, 0.62);
+      const tailBlurMat = this.heli.tailRotorBlur.material as THREE.MeshBasicMaterial;
+      tailBlurMat.opacity = THREE.MathUtils.clamp((this.rotorRpm - 0.42) * 1.08, 0, 0.56);
+    }
 
     // Realistic 3-group aviation lights: steady navs, ~1 Hz pulsing red beacon, double-flash white strobes
     const weatherNavBoost = Math.max(this.stormFactor, this.blizzardFactor * 0.75);
@@ -4924,8 +4967,10 @@ export class HelicopterEngine {
       return;
     }
     const speedNorm = THREE.MathUtils.clamp(speed / 65, 0, 1);
-    const backDist = 19.6 + speedNorm * 6.4;
-    const heightOffset = 7.8;
+    const baseBack = this.activeSpec.physics.chaseBackOffset ?? 19.6;
+    const baseHeight = this.activeSpec.physics.chaseHeightOffset ?? 7.8;
+    const backDist = baseBack + speedNorm * 6.4;
+    const heightOffset = baseHeight;
 
     outPos.set(
       this.pos.x + sinY * backDist,
@@ -5261,7 +5306,7 @@ export class HelicopterEngine {
       );
 
       // Gentle horizontal rotor clearance guard (never modifies Y so vertical motion stays pure)
-      const minHorizDist = 13.5;
+      const minHorizDist = this.activeSpec.physics.isHeavyTandem ? 17.5 : 13.5;
       const dx = this.camPosCurrent.x - this.pos.x;
       const dz = this.camPosCurrent.z - this.pos.z;
       const horizDist = Math.hypot(dx, dz);
@@ -5985,7 +6030,14 @@ export class HelicopterEngine {
       } else {
         this.rotorRpm =
           this.phase === 'title' ? 0 : Math.max(0, this.rotorRpm - dt * 0.35);
-        this.audio.updateFlightSound(this.rotorRpm, 0, false);
+        this.audio.updateFlightSound(
+          this.rotorRpm,
+          0,
+          false,
+          0,
+          this.activeSpec.physics.isHeavyTandem === true,
+          this.activeSpec.physics.audioPitchScale ?? 1.0
+        );
         this.audio.silenceJetFlightSound();
         this.audio.updateWaterSound('none');
       }
@@ -6038,6 +6090,18 @@ export class HelicopterEngine {
         _vecCamForward
       );
       this.fireSystem.update(this.elapsedSec, dt, this.cameraFrustum, this.pos);
+      this.livingWorldPlayerState.x = this.pos.x;
+      this.livingWorldPlayerState.y = this.pos.y;
+      this.livingWorldPlayerState.z = this.pos.z;
+      this.livingWorldPlayerState.vy = this.vel.y;
+      this.livingWorldPlayerState.speed = Math.hypot(this.vel.x, this.vel.z);
+      this.livingWorldPlayerState.rotorRpm = this.rotorRpm;
+      this.livingWorldPlayerState.engineStatus = this.engineStatus;
+      this.livingWorldPlayerState.isJet = this.isJetActive();
+      this.specialMissions.writeActiveSeaRescueTarget(this.livingWorldWaterRescueState);
+      this.livingWorldContext.player = this.livingWorldPlayerState;
+      this.livingWorldContext.partners = this.partnerHelicopters.getLivingWorldSnapshots();
+      this.livingWorldContext.waterRescue = this.livingWorldWaterRescueState;
       this.livingWorld.update(
         this.elapsedSec,
         dt,
@@ -6045,7 +6109,8 @@ export class HelicopterEngine {
         duskFactor,
         this.weather,
         this.camera.position,
-        this.cameraFrustum
+        this.cameraFrustum,
+        this.livingWorldContext
       );
       this.aiHelicopters.update(
         this.elapsedSec,
@@ -6069,6 +6134,10 @@ export class HelicopterEngine {
         playerVel: this.vel,
         playerYaw: this.yaw,
         playerIsLanded: this.isLanded,
+        playerCollisionRadius: this.activeSpec.physics.collisionRadius
+          ? this.activeSpec.physics.collisionRadius + 0.4
+          : 3.7,
+        playerCollisionHeight: this.activeSpec.physics.collisionHeight ?? 3.6,
         phase: this.phase,
         cameraPos: this.camera.position,
         cameraFrustum: this.cameraFrustum,

@@ -266,6 +266,8 @@ export function HangarModal({
   const chipmunk = getHelicopterSpec('chipmunk');
   const firekite = getHelicopterSpec('firekite');
   const resolute = getHelicopterSpec('resolute');
+  const chinook = getHelicopterSpec('chinook');
+  const lakota = getHelicopterSpec('lakota');
   const falcon = getHelicopterSpec('falcon');
 
   const unlockedSet = new Set(telemetry.unlockedHelicopters);
@@ -420,15 +422,19 @@ export function HangarModal({
 
             {/* TIER 2: 3 SPECIALIZATION BRANCHES */}
             <div className="grid grid-cols-1 md:grid-cols-3 gap-4 items-start">
-              {/* Branch 1: Emergency */}
+              {/* Branch 1: Emergency & Tactical */}
               <div className="space-y-2.5">
                 <div className="border-b border-amber-500/40 pb-1.5 flex items-center justify-between">
                   <span className="font-display font-bold text-xs tracking-wider text-amber-300 uppercase">
-                    Ramo Emergência
+                    Ramo Emergência &amp; Tático
                   </span>
-                  <span className="text-[10px] font-mono-tech text-slate-500">RESGATE / NEVE</span>
+                  <span className="text-[10px] font-mono-tech text-slate-500">RESGATE / TÁTICO</span>
                 </div>
                 {renderCard(wren)}
+                <div className="flex justify-center" aria-hidden="true">
+                  <div className="w-px h-4 bg-amber-500/45" />
+                </div>
+                {renderCard(lakota)}
               </div>
 
               {/* Branch 2: Transport */}
@@ -480,6 +486,19 @@ export function HangarModal({
                 </span>
               </div>
               {renderCard(resolute, true)}
+            </div>
+
+            {/* HEAVY TANDEM-ROTOR FIREFIGHTER: BOEING CH-47D CHINOOK RFS */}
+            <div className="pt-2 border-t border-slate-800/80">
+              <div className="flex items-center justify-between mb-2">
+                <span className="text-[11px] font-mono-tech tracking-widest text-red-400 uppercase">
+                  Bombeiro Pesado · Rotores em Tandem (RFS)
+                </span>
+                <span className="text-[11px] font-mono-tech text-slate-400">
+                  Dois Rotores Contra-Rotativos · Carga Pesada &amp; Combate a Incêndios
+                </span>
+              </div>
+              {renderCard(chinook, true)}
             </div>
 
             {/* FIGHTER JET SQUADRON (RUNWAY 36/18) */}

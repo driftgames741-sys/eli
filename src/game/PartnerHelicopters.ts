@@ -132,10 +132,10 @@ const PARTNER_SPECS: ReadonlyArray<{
     id: 'wingman_2',
     callsign: 'ELI-2',
     label: 'Eli 2',
-    variant: 'patrol_amber',
+    variant: 'chinook_rfs',
     accentColor: '#f59e0b',
-    collisionRadius: 3.1,
-    collisionHeight: 3.2,
+    collisionRadius: 4.5,
+    collisionHeight: 4.6,
     groundPadOffset: 0.28,
     formationLateral: 36,
     formationBack: 34,
@@ -149,7 +149,7 @@ const PARTNER_SPECS: ReadonlyArray<{
 
 // Reusable scratch objects (zero per-frame GC allocations)
 const _upVec = new THREE.Vector3(0, 1, 0);
-const _cullSphere = new THREE.Sphere(new THREE.Vector3(), 18);
+const _cullSphere = new THREE.Sphere(new THREE.Vector3(), 24);
 const _lensWorld = new THREE.Vector3();
 const _beamDir = new THREE.Vector3();
 const _beamTarget = new THREE.Vector3();
@@ -181,6 +181,19 @@ export class PartnerHelicopters {
   private readonly audioSnapshots: PartnerSoundSample[] = [
     { posX: 0, posY: 0, posZ: 0, rotorRpm: 0, speedNorm: 0 },
     { posX: 0, posY: 0, posZ: 0, rotorRpm: 0, speedNorm: 0 },
+  ];
+  private readonly livingWorldSnapshots: Array<{
+    x: number;
+    y: number;
+    z: number;
+    vy: number;
+    speed: number;
+    rotorRpm: number;
+    engineStatus: EngineStatus;
+    isJet: boolean;
+  }> = [
+    { x: 0, y: 0, z: 0, vy: 0, speed: 0, rotorRpm: 0, engineStatus: 'OFF', isJet: false },
+    { x: 0, y: 0, z: 0, vy: 0, speed: 0, rotorRpm: 0, engineStatus: 'OFF', isJet: false },
   ];
   private playerHoverLoiterTimer = 0;
   private eli1Tuning: PartnerUnitFlightTuning = { ...DEFAULT_PARTNER_FLIGHT_TUNING };
@@ -828,6 +841,8 @@ export class PartnerHelicopters {
     playerVel: THREE.Vector3;
     playerYaw: number;
     playerIsLanded: boolean;
+    playerCollisionRadius?: number;
+    playerCollisionHeight?: number;
     phase: GamePhase;
     cameraPos: THREE.Vector3;
     cameraFrustum: THREE.Frustum;
@@ -845,6 +860,8 @@ export class PartnerHelicopters {
       playerVel,
       playerYaw,
       playerIsLanded,
+      playerCollisionRadius = 3.7,
+      playerCollisionHeight = 3.6,
       phase,
       cameraPos,
       cameraFrustum,
@@ -1513,8 +1530,8 @@ export class PartnerHelicopters {
     if (phase === 'playing') {
       for (let i = 0; i < this.units.length; i++) {
         const u = this.units[i];
-        const minPlayerSep = u.collisionRadius + 3.7;
-        const minPlayerHeight = u.collisionHeight + 0.6;
+        const minPlayerSep = u.collisionRadius + playerCollisionRadius;
+        const minPlayerHeight = Math.max(u.collisionHeight, playerCollisionHeight) + 0.6;
         const dx = u.pos.x - playerPos.x;
         const dy = u.pos.y - playerPos.y;
         const dz = u.pos.z - playerPos.z;
@@ -1628,6 +1645,15 @@ export class PartnerHelicopters {
       audioSnap.rotorRpm = u.rotorRpm;
       audioSnap.speedNorm = THREE.MathUtils.clamp(Math.hypot(u.vel.x, u.vel.z) / 58, 0, 1);
 
+      const lwSnap = this.livingWorldSnapshots[i];
+      lwSnap.x = u.pos.x;
+      lwSnap.y = u.pos.y;
+      lwSnap.z = u.pos.z;
+      lwSnap.vy = u.vel.y;
+      lwSnap.speed = Math.hypot(u.vel.x, u.vel.z);
+      lwSnap.rotorRpm = u.rotorRpm;
+      lwSnap.engineStatus = u.engineState;
+
       _cullSphere.center.copy(u.pos);
       const distSqCam = cameraPos.distanceToSquared(u.pos);
       const inView = distSqCam < 4400 * 4400 && cameraFrustum.intersectsSphere(_cullSphere);
@@ -1659,11 +1685,15 @@ export class PartnerHelicopters {
 
       if (!inView) continue;
 
-      rig.mainRotorGroup.rotation.y += u.rotorRpm * 28 * dt;
-      rig.tailRotorGroup.rotation.x += u.rotorRpm * 54 * dt;
-      const blurOp = THREE.MathUtils.clamp((u.rotorRpm - 0.42) * 1.15, 0, 0.56);
-      (rig.mainRotorBlur.material as THREE.MeshBasicMaterial).opacity = blurOp;
-      (rig.tailRotorBlur.material as THREE.MeshBasicMaterial).opacity = blurOp * 0.88;
+      if (rig.updateRotors) {
+        rig.updateRotors(dt, u.rotorRpm);
+      } else {
+        rig.mainRotorGroup.rotation.y += u.rotorRpm * 28 * dt;
+        rig.tailRotorGroup.rotation.x += u.rotorRpm * 54 * dt;
+        const blurOp = THREE.MathUtils.clamp((u.rotorRpm - 0.42) * 1.15, 0, 0.56);
+        (rig.mainRotorBlur.material as THREE.MeshBasicMaterial).opacity = blurOp;
+        (rig.tailRotorBlur.material as THREE.MeshBasicMaterial).opacity = blurOp * 0.88;
+      }
 
       animateAviationLights(rig, elapsedSec, u.lightPhaseOffset, twilightBoost, true, 1.65);
 
@@ -1768,6 +1798,10 @@ export class PartnerHelicopters {
 
   public getAudioSnapshots(): readonly PartnerSoundSample[] {
     return this.audioSnapshots;
+  }
+
+  public getLivingWorldSnapshots() {
+    return this.livingWorldSnapshots;
   }
 
   public getTelemetrySnapshots(): PartnerHelicopterTelemetry[] {

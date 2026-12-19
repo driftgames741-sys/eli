@@ -1712,6 +1712,21 @@ export class SpecialMissionsSystem {
     };
   }
 
+  public writeActiveSeaRescueTarget(out: { active: boolean; x: number; z: number }): void {
+    if (
+      this.winchActive &&
+      this.winchSite &&
+      this.winchSite.kind === 'sea' &&
+      this.winchStatus !== 'PATIENT_ONBOARD'
+    ) {
+      out.active = true;
+      out.x = this.winchTargetPos.x;
+      out.z = this.winchTargetPos.z;
+    } else {
+      out.active = false;
+    }
+  }
+
   public dispose(): void {
     for (const g of this.geometries) g.dispose();
     for (const m of this.materials) m.dispose();

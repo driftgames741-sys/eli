@@ -20,7 +20,16 @@ export type GraphicsQuality = 'ultra' | 'high' | 'medium' | 'low';
 
 export type AircraftKind = 'helicopter' | 'jet';
 
-export type HelicopterId = 'mayfly' | 'wren' | 'mako' | 'chipmunk' | 'firekite' | 'resolute' | 'falcon';
+export type HelicopterId =
+  | 'mayfly'
+  | 'wren'
+  | 'mako'
+  | 'chipmunk'
+  | 'firekite'
+  | 'resolute'
+  | 'chinook'
+  | 'lakota'
+  | 'falcon';
 
 export type FleetBranch = 'starter' | 'emergency' | 'transport' | 'utility' | 'flagship' | 'fighter';
 
@@ -148,6 +157,12 @@ export interface CareerStats {
 
 export interface HelicopterPhysicsConfig {
   aircraftKind?: AircraftKind;
+  isHeavyTandem?: boolean;
+  audioPitchScale?: number;
+  collisionRadius?: number;
+  collisionHeight?: number;
+  chaseBackOffset?: number;
+  chaseHeightOffset?: number;
   normalSpeed: number;
   maxSpeed: number;
   forwardAccel: number;
