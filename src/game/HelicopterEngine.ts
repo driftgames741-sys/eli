@@ -37,6 +37,12 @@ import {
   type LivingWorldWaterRescueState,
 } from './LivingWorldSystem';
 import { PartnerHelicopters } from './PartnerHelicopters';
+import {
+  clearFlightSession,
+  loadFlightSession,
+  saveFlightSession,
+  type SavedFlightSession,
+} from './SessionStorage';
 import { SlingLoadSystem } from './SlingLoadSystem';
 import { SpecialMissionsSystem } from './SpecialMissionsSystem';
 import { StormLightningSystem } from './StormLightningSystem';
@@ -662,8 +668,10 @@ export class HelicopterEngine {
   private onContextMenuBound: (e: MouseEvent) => void;
   private onBlurBound: () => void;
   private onVisibilityChangeBound: () => void;
+  private onPageHideBound: () => void;
   private onResizeBound: () => void;
   private onContextLostBound: (e: Event) => void;
+  private sessionSaveTimer = 0;
 
   constructor(container: HTMLElement, callbacks: EngineCallbacks) {
     this.container = container;
@@ -671,10 +679,16 @@ export class HelicopterEngine {
     this.audio = new AudioEngine();
     this.isSoftwareGl = detectSoftwareWebGL();
     this.isMobileDevice = detectMobileTouchDevice();
-    this.graphicsQuality = this.isMobileDevice ? 'medium' : 'high';
+    this.graphicsQuality = 'high';
     try {
       const savedQ = window.localStorage.getItem('rotor_ops_graphics_quality');
-      if (savedQ === 'ultra' || savedQ === 'high' || savedQ === 'medium' || savedQ === 'low') {
+      if (
+        savedQ === 'native' ||
+        savedQ === 'ultra' ||
+        savedQ === 'high' ||
+        savedQ === 'medium' ||
+        savedQ === 'low'
+      ) {
         this.graphicsQuality = savedQ;
       }
     } catch {
@@ -998,7 +1012,7 @@ export class HelicopterEngine {
     this.minimapData = meta.minimapData;
 
     const hwAniso = this.renderer.capabilities.getMaxAnisotropy();
-    this.maxAniso = Math.min(Math.max(4, Math.min(hwAniso, 8)), hwAniso);
+    this.maxAniso = Math.min(Math.max(4, hwAniso), 16);
     this.world = buildCoastalIslandWorld(this.helipads, this.maxAniso, this.companyName);
     this.world.setGraphicsQuality(this.graphicsQuality);
     this.scene.add(this.world.root);
@@ -1214,7 +1228,14 @@ export class HelicopterEngine {
 
     this.resetToBase(false);
 
-    if (!this.isSoftwareGl) {
+    // Restore suspended PWA / mobile flight session automatically if valid
+    const pendingSession = loadFlightSession();
+    if (pendingSession) {
+      this.applyFlightSession(pendingSession);
+    }
+
+    // Skip blocking synchronous full-scene shader precompile on mobile for faster initial load
+    if (!this.isSoftwareGl && !this.isMobileDevice) {
       this.renderer.compile(this.scene, this.camera);
     }
 
@@ -1228,8 +1249,13 @@ export class HelicopterEngine {
     this.onBlurBound = this.handleBlur.bind(this);
     this.onVisibilityChangeBound = () => {
       if (document.hidden) {
+        this.persistFlightSession();
         this.handleBlur();
       }
+    };
+    this.onPageHideBound = () => {
+      this.persistFlightSession();
+      this.persistProgress();
     };
     this.onResizeBound = this.handleResize.bind(this);
     this.onContextLostBound = (e: Event) => {
@@ -1245,8 +1271,19 @@ export class HelicopterEngine {
     window.addEventListener('mousemove', this.onMouseMoveBound);
     window.addEventListener('blur', this.onBlurBound);
     document.addEventListener('visibilitychange', this.onVisibilityChangeBound);
+    window.addEventListener('pagehide', this.onPageHideBound);
     window.addEventListener('resize', this.onResizeBound);
     this.renderer.domElement.addEventListener('webglcontextlost', this.onContextLostBound, false);
+
+    if (pendingSession && pendingSession.autoResume) {
+      this.phase = 'playing';
+      this.callbacks.onPhaseChange('playing');
+      this.pushNotification(
+        'Sessão Restaurada',
+        `Retomando ${this.activeSpec.name} exatamente onde você parou.`,
+        'success'
+      );
+    }
 
     this.emitTelemetry();
     this.lastTimeMs = performance.now();
@@ -1279,6 +1316,7 @@ export class HelicopterEngine {
   public returnToTitleMenu(): void {
     if (this.phase === 'title') return;
     this.persistProgress();
+    this.persistFlightSession(false);
     this.keys.clear();
     this.mouseDumpHeld = false;
     this.resetTouchInput();
@@ -1300,6 +1338,7 @@ export class HelicopterEngine {
 
   public resetCareer(): void {
     clearSavedProgress();
+    clearFlightSession();
     this.companyName = DEFAULT_COMPANY_NAME;
     this.world.setCompanyName(DEFAULT_COMPANY_NAME);
     this.money = 0;
@@ -1348,9 +1387,11 @@ export class HelicopterEngine {
   private getTargetPixelRatio(quality: GraphicsQuality): number {
     if (this.isSoftwareGl || quality === 'low') return 1.0;
     const dpr = window.devicePixelRatio || 1;
+    if (quality === 'native') return Math.max(1.0, Math.min(dpr, 2.5));
+    if (quality === 'ultra') return Math.max(1.0, Math.min(dpr, 2.0));
     if (this.isMobileDevice) {
-      if (quality === 'medium') return Math.max(1.0, Math.min(dpr, 1.2));
-      return Math.max(1.0, Math.min(dpr, 1.5));
+      if (quality === 'high') return Math.max(1.0, Math.min(dpr, 2.0));
+      return Math.max(1.0, Math.min(dpr, 1.25));
     }
     if (quality === 'medium') return Math.max(1.0, Math.min(dpr, 1.15));
     return Math.max(1.0, Math.min(dpr, 1.25));
@@ -1436,7 +1477,13 @@ export class HelicopterEngine {
     }
     const useShadows = !this.isSoftwareGl && quality !== 'low';
     const targetShadowRes =
-      quality === 'ultra' ? 2048 : quality === 'high' ? 1536 : quality === 'medium' ? 1024 : 512;
+      quality === 'native' || quality === 'ultra'
+        ? 2048
+        : quality === 'high'
+          ? 1536
+          : quality === 'medium'
+            ? 1024
+            : 512;
     if (this.sunLight.shadow.mapSize.width !== targetShadowRes) {
       this.sunLight.shadow.mapSize.set(targetShadowRes, targetShadowRes);
       if (this.sunLight.shadow.map) {
@@ -1537,6 +1584,96 @@ export class HelicopterEngine {
     };
     this.hasSavedCareer = computeHasSavedCareer(payload);
     saveProgress(payload);
+  }
+
+  private persistFlightSession(autoResumeOverride?: boolean): void {
+    const autoResume =
+      autoResumeOverride !== undefined
+        ? autoResumeOverride
+        : this.phase === 'playing' || this.phase === 'paused' || this.phase === 'hangar';
+    saveFlightSession({
+      version: 1,
+      autoResume,
+      activeHelicopterId: this.activeHelicopterId,
+      pos: { x: this.pos.x, y: this.pos.y, z: this.pos.z },
+      vel: { x: this.vel.x, y: this.vel.y, z: this.vel.z },
+      yaw: this.yaw,
+      pitch: this.pitch,
+      roll: this.roll,
+      isLanded: this.isLanded,
+      fuel: this.fuel,
+      hull: this.hull,
+      engineStatus: this.engineStatus,
+      rotorRpm: this.rotorRpm,
+      jetThrottle: this.jetThrottle,
+      landingGearTarget: this.landingGearTarget,
+      bucketDeployed: this.bucketDeployed,
+      bucketWater: this.bucketWater,
+      cameraMode: this.cameraMode,
+      dutyStatus: this.dutyStatus,
+      gameMinutes: this.gameMinutes,
+      weather: this.weather,
+      searchlightOn: this.searchlightOn,
+      searchlightMode: this.searchlightMode,
+      wingmenSpotlightOn: this.wingmenSpotlightOn,
+      activeDispatch: this.activeDispatch ? { ...this.activeDispatch } : null,
+      updatedAt: Date.now(),
+    });
+  }
+
+  private applyFlightSession(session: SavedFlightSession): void {
+    if (
+      session.activeHelicopterId !== this.activeHelicopterId &&
+      this.unlockedHelicopters.includes(session.activeHelicopterId)
+    ) {
+      this.equipHelicopter(session.activeHelicopterId, false);
+    }
+
+    const groundAtPos = getSurfaceHeightAt(session.pos.x, session.pos.z);
+    const minSafeY = Math.max(OCEAN_LEVEL + 1.2, groundAtPos + (session.isLanded ? 0 : 1.5));
+    this.pos.set(session.pos.x, Math.max(session.pos.y, minSafeY), session.pos.z);
+    this.vel.set(session.vel.x, session.vel.y, session.vel.z);
+    this.prevVel.copy(this.vel);
+    this.yaw = session.yaw;
+    this.pitch = session.pitch;
+    this.roll = session.roll;
+    this.isLanded = session.isLanded;
+    this.fuel = session.fuel;
+    this.hull = session.hull;
+    this.engineStatus = session.engineStatus;
+    this.rotorRpm = session.rotorRpm;
+    this.jetThrottle = session.jetThrottle;
+    this.landingGearTarget = session.landingGearTarget;
+    this.bucketDeployed = session.bucketDeployed;
+    this.bucketWater = session.bucketWater;
+    this.cameraMode = session.cameraMode;
+    this.heli.setCockpitView(this.cameraMode === 'cockpit');
+    this.dutyStatus = session.dutyStatus;
+    this.gameMinutes = session.gameMinutes;
+    this.weather = session.weather;
+    this.searchlightOn = session.searchlightOn;
+    this.searchlightMode = session.searchlightMode;
+    this.wingmenSpotlightOn = session.wingmenSpotlightOn;
+
+    if (session.activeDispatch) {
+      const targetPad = this.helipads.find((p) => p.id === session.activeDispatch!.targetPadId);
+      if (targetPad) {
+        this.activeDispatch = { ...session.activeDispatch };
+        this.world.setDispatchTarget(targetPad);
+      } else {
+        this.activeDispatch = null;
+        this.world.setDispatchTarget(null);
+      }
+    }
+
+    const initNight = this.computeNightFactor();
+    const initDusk = this.computeDuskFactor();
+    this.syncHelicopterTransform(0, initNight, initDusk);
+    this.computeChaseCamGoal(_vecCamTargetPos, _vecCamLookAt);
+    this.camPosCurrent.copy(_vecCamTargetPos);
+    this.camLookCurrent.copy(_vecCamLookAt);
+    this.camGroundFloorY = Math.max(OCEAN_LEVEL + 2.4, _vecCamTargetPos.y);
+    this.updateSearchlightGimbal(0, initNight);
   }
 
   private checkAchievements(): void {
@@ -2370,6 +2507,7 @@ export class HelicopterEngine {
     this.syncPartnerSearchlightsNow();
 
     if (notify) {
+      clearFlightSession();
       this.audio.playChime('radio');
       this.pushNotification(
         this.isJetActive() ? 'Reposicionado na Pista 36/18' : 'Reposicionado na Base',
@@ -6125,6 +6263,11 @@ export class HelicopterEngine {
       if (this.phase === 'playing') {
         // Continuous Day/Night clock: 1 game minute per 1 real second
         this.gameMinutes = (this.gameMinutes + dt * 1.0) % (24 * 60);
+        this.sessionSaveTimer += dt;
+        if (this.sessionSaveTimer >= 4.0) {
+          this.sessionSaveTimer = 0;
+          this.persistFlightSession(true);
+        }
       }
 
       const { night: nightFactor, dusk: duskFactor } = this.updateAtmosphereAndWeather(dt);
@@ -6450,6 +6593,7 @@ export class HelicopterEngine {
     window.removeEventListener('mousemove', this.onMouseMoveBound);
     window.removeEventListener('blur', this.onBlurBound);
     document.removeEventListener('visibilitychange', this.onVisibilityChangeBound);
+    window.removeEventListener('pagehide', this.onPageHideBound);
     window.removeEventListener('resize', this.onResizeBound);
     this.renderer.domElement.removeEventListener('webglcontextlost', this.onContextLostBound);
 

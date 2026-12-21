@@ -635,7 +635,7 @@ export function HUD({
         {/* TOP-CENTER: Compact Fire Emergency Tracker + Transient Radio Toast */}
         <div
           className={`flex-1 min-w-0 flex flex-col items-center gap-1.5 ${
-            touchControlsEnabled ? 'pt-[62px] pr-2' : 'pt-0.5'
+            touchControlsEnabled ? 'pt-[50px] pr-1' : 'pt-0.5'
           }`}
         >
           {telemetry.activeFire && (
@@ -912,6 +912,7 @@ export function HUD({
             staticData={minimapData}
             telemetry={telemetry}
             onOpenFullMap={onOpenFullMap}
+            compact={touchControlsEnabled}
           />
         </div>
       </div>

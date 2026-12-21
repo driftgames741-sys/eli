@@ -11799,10 +11799,31 @@ export function buildCoastalIslandWorld(
   const setGraphicsQuality = (quality: GraphicsQuality) => {
     currentQuality = quality;
     qualityParticleScale =
-      quality === 'ultra' ? 1.0 : quality === 'high' ? 0.92 : quality === 'medium' ? 0.68 : 0.45;
+      quality === 'native' || quality === 'ultra'
+        ? 1.0
+        : quality === 'high'
+          ? 0.92
+          : quality === 'medium'
+            ? 0.68
+            : 0.45;
     const cloudFrac = quality === 'low' ? 0.55 : quality === 'medium' ? 0.78 : 1.0;
     cloudBaseInst.count = Math.max(12, Math.floor(totalCloudBaseCount * cloudFrac));
     cloudTopInst.count = Math.max(12, Math.floor(totalCloudTopCount * cloudFrac));
+    const targetAniso =
+      quality === 'native'
+        ? maxAnisotropy
+        : quality === 'ultra' || quality === 'high'
+          ? Math.min(maxAnisotropy, 8)
+          : quality === 'medium'
+            ? Math.min(maxAnisotropy, 4)
+            : 1;
+    for (let i = 0; i < textures.length; i++) {
+      const t = textures[i];
+      if (t.anisotropy !== targetAniso) {
+        t.anisotropy = targetAniso;
+        t.needsUpdate = true;
+      }
+    }
     cityShadowCasters.forEach((m) => {
       m.castShadow = false;
     });

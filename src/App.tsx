@@ -329,6 +329,13 @@ export default function App() {
     engineRef.current?.setGraphicsQuality(quality);
   }, []);
 
+  const handleCycleGraphicsQuality = useCallback(() => {
+    const order: GraphicsQuality[] = ['low', 'medium', 'high', 'ultra', 'native'];
+    const idx = order.indexOf(telemetry.graphicsQuality);
+    const next = order[(idx + 1) % order.length];
+    engineRef.current?.setGraphicsQuality(next);
+  }, [telemetry.graphicsQuality]);
+
   const handleToggleInfiniteMoney = useCallback(() => {
     engineRef.current?.toggleInfiniteMoney();
   }, []);
@@ -496,6 +503,7 @@ export default function App() {
             onContextAction={handleContextAction}
             onTogglePause={handleTogglePause}
             onHideTouch={handleToggleTouchControls}
+            onCycleGraphicsQuality={handleCycleGraphicsQuality}
             isFullscreen={isFullscreen}
             fullscreenSupported={fullscreenSupported}
             onToggleFullscreen={toggleFullscreen}
@@ -589,37 +597,38 @@ export default function App() {
 
               <div className="pt-2 border-t border-slate-800/90 space-y-1.5">
                 <div className="flex items-center justify-between text-[11px] font-mono-tech">
-                  <span className="text-slate-300">Gráficos / LOD</span>
+                  <span className="text-slate-300">Gráficos / Nitidez</span>
                   <span className="text-[10px] text-slate-400">
-                    {isMobileDevice
-                      ? telemetry.graphicsQuality === 'ultra' || telemetry.graphicsQuality === 'high'
-                        ? '1.5x máx. mobile · Sem Sombras'
-                        : telemetry.graphicsQuality === 'medium'
-                          ? '1.2x mobile · Eco · Sem Sombras'
-                          : '1.0x mobile · Leve · Sem Sombras'
+                    {telemetry.graphicsQuality === 'native'
+                      ? '2.5x máx. · Aniso Máx. · 2048'
                       : telemetry.graphicsQuality === 'ultra'
-                        ? '1.25x · Máx. LOD · Sem Sombras'
+                        ? '2.0x máx. · Aniso 8x · 2048'
                         : telemetry.graphicsQuality === 'high'
-                          ? '1.25x · PBR · Sem Sombras'
+                          ? isMobileDevice
+                            ? '2.0x máx. · Aniso 8x · 1536'
+                            : '1.25x · Aniso 8x · 1536'
                           : telemetry.graphicsQuality === 'medium'
-                            ? '1.15x · Eco · Sem Sombras'
+                            ? isMobileDevice
+                              ? '1.25x · Eco · 1024'
+                              : '1.15x · Eco · 1024'
                             : '1.0x · Leve · Sem Sombras'}
                   </span>
                 </div>
-                <div className="grid grid-cols-4 gap-1 bg-slate-950/90 p-0.5 rounded-md border border-slate-800">
+                <div className="grid grid-cols-5 gap-0.5 bg-slate-950/90 p-0.5 rounded-md border border-slate-800">
                   {(
                     [
+                      { id: 'native', label: 'Nativo', activeCls: 'bg-emerald-500/25 text-emerald-200 border-emerald-400/50' },
                       { id: 'ultra', label: 'Ultra', activeCls: 'bg-violet-500/25 text-violet-200 border-violet-400/50' },
                       { id: 'high', label: 'Alto', activeCls: 'bg-sky-500/25 text-sky-200 border-sky-400/50' },
                       { id: 'medium', label: 'Médio', activeCls: 'bg-amber-500/25 text-amber-200 border-amber-400/50' },
-                      { id: 'low', label: 'Leve', activeCls: 'bg-emerald-500/25 text-emerald-200 border-emerald-400/50' },
+                      { id: 'low', label: 'Leve', activeCls: 'bg-slate-600/35 text-slate-200 border-slate-400/50' },
                     ] as const
                   ).map((opt) => (
                     <button
                       key={opt.id}
                       type="button"
                       onClick={() => handleGraphicsQualityChange(opt.id)}
-                      className={`px-1.5 py-1 rounded text-[11px] font-mono-tech font-bold transition-colors cursor-pointer border ${
+                      className={`px-1 py-1 rounded text-[10px] font-mono-tech font-bold transition-colors cursor-pointer border ${
                         telemetry.graphicsQuality === opt.id
                           ? opt.activeCls
                           : 'text-slate-400 hover:text-slate-200 border-transparent'
@@ -749,7 +758,7 @@ export default function App() {
                 className="w-full flex items-center justify-center gap-1.5 py-2 px-4 bg-slate-800 hover:bg-slate-700 text-slate-100 font-medium text-xs rounded-lg transition-colors cursor-pointer"
               >
                 <RotateCcw className="w-3.5 h-3.5" />
-                <span>Reposicionar na Base Aérea</span>
+                <span>Nova Partida / Resetar na Base</span>
               </button>
 
               <button

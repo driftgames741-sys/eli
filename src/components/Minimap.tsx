@@ -6,9 +6,10 @@ interface MinimapProps {
   staticData: MinimapStaticData | null;
   telemetry: TelemetryState;
   onOpenFullMap?: () => void;
+  compact?: boolean;
 }
 
-export function Minimap({ staticData, telemetry, onOpenFullMap }: MinimapProps) {
+export function Minimap({ staticData, telemetry, onOpenFullMap, compact = false }: MinimapProps) {
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const [blinkPhase, setBlinkPhase] = useState(true);
   const hasBlinkingTarget =
@@ -745,6 +746,32 @@ export function Minimap({ staticData, telemetry, onOpenFullMap }: MinimapProps) 
             ? { label: 'HOSPITAL', cls: 'text-emerald-400 font-bold' }
             : { label: 'GUINCHO', cls: 'text-orange-400 font-bold' }
           : { label: `${staticData?.helipads.length ?? 21} PADS`, cls: 'text-slate-400' };
+
+  if (compact) {
+    return (
+      <button
+        type="button"
+        onClick={onOpenFullMap}
+        tabIndex={-1}
+        title="Abrir Mapa Tático Completo"
+        className="group flex flex-col items-center bg-slate-950/78 border border-slate-600/55 hover:border-sky-400/70 rounded-lg p-1 shadow-md transition-colors cursor-pointer text-left touch-guard"
+      >
+        <div className="relative w-[76px] h-[76px]">
+          <canvas
+            ref={canvasRef}
+            className="w-full h-full block"
+            aria-label="Minimapa radar da ilha costeira"
+          />
+        </div>
+        <div className="mt-0.5 w-full flex items-center justify-between gap-1 px-0.5 text-[8px] font-mono-tech text-slate-300 leading-none whitespace-nowrap">
+          <span className="text-amber-300 font-bold">{headingStr}°</span>
+          <span className={radarBadge.cls}>
+            {radarBadge.label.replace(' PADS', 'P')}
+          </span>
+        </div>
+      </button>
+    );
+  }
 
   return (
     <button

@@ -16,7 +16,7 @@ export type RadioStation = 'OFF' | 'CHILLWAVE' | 'SYNTH_80S' | 'LOFI_NIGHTS';
 
 export type SearchlightMode = 'FRONTAL' | 'VERTICAL' | 'MANUAL';
 
-export type GraphicsQuality = 'ultra' | 'high' | 'medium' | 'low';
+export type GraphicsQuality = 'native' | 'ultra' | 'high' | 'medium' | 'low';
 
 export type AircraftKind = 'helicopter' | 'jet';
 
