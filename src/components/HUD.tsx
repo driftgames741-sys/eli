@@ -9,6 +9,8 @@ import {
   Droplets,
   Flame,
   Flashlight,
+  Maximize2,
+  Minimize2,
   Moon,
   Package,
   Pause,
@@ -67,6 +69,9 @@ interface HUDProps {
   onResetToBase: () => void;
   touchControlsEnabled: boolean;
   onToggleTouchControls: () => void;
+  isFullscreen: boolean;
+  fullscreenSupported: boolean;
+  onToggleFullscreen: () => void;
 }
 
 const RADIO_STATION_NAMES: Record<RadioStation, string> = {
@@ -136,6 +141,9 @@ export function HUD({
   onResetToBase,
   touchControlsEnabled,
   onToggleTouchControls,
+  isFullscreen,
+  fullscreenSupported,
+  onToggleFullscreen,
 }: HUDProps) {
   const [editingCompany, setEditingCompany] = useState(false);
   const [companyDraft, setCompanyDraft] = useState(telemetry.companyName);
@@ -1385,6 +1393,26 @@ export function HUD({
               >
                 <Smartphone className="w-3 h-3" />
               </button>
+
+              {fullscreenSupported && (
+                <button
+                  type="button"
+                  onClick={onToggleFullscreen}
+                  className={`p-1 rounded transition-colors cursor-pointer ${
+                    isFullscreen
+                      ? 'bg-emerald-500/25 text-emerald-300 border border-emerald-400/50'
+                      : 'bg-slate-800/85 hover:bg-slate-700 text-slate-300 hover:text-white'
+                  }`}
+                  title={isFullscreen ? 'Sair da Tela Cheia' : 'Tela Cheia'}
+                  aria-label={isFullscreen ? 'Sair da tela cheia' : 'Ativar tela cheia'}
+                >
+                  {isFullscreen ? (
+                    <Minimize2 className="w-3 h-3" />
+                  ) : (
+                    <Maximize2 className="w-3 h-3" />
+                  )}
+                </button>
+              )}
 
               <button
                 type="button"

@@ -6,6 +6,8 @@ import {
   EyeOff,
   Flashlight,
   Map as MapIcon,
+  Maximize2,
+  Minimize2,
   Pause,
   Power,
   Shield,
@@ -31,6 +33,9 @@ interface TouchControlsProps {
   onContextAction: () => void;
   onTogglePause: () => void;
   onHideTouch: () => void;
+  isFullscreen: boolean;
+  fullscreenSupported: boolean;
+  onToggleFullscreen: () => void;
 }
 
 interface AnalogJoystickProps {
@@ -206,6 +211,9 @@ export function TouchControls({
   onContextAction,
   onTogglePause,
   onHideTouch,
+  isFullscreen,
+  fullscreenSupported,
+  onToggleFullscreen,
 }: TouchControlsProps) {
   const [boostLocked, setBoostLocked] = useState(false);
   const [dumpHeld, setDumpHeld] = useState(false);
@@ -357,6 +365,26 @@ export function TouchControls({
               <Siren className="w-3.5 h-3.5" />
               <span>{isOnDuty ? 'EM SERVIÇO' : 'SERVIÇO'}</span>
             </button>
+
+            {fullscreenSupported && (
+              <button
+                type="button"
+                onClick={onToggleFullscreen}
+                className={`p-1.5 rounded-lg border cursor-pointer ${
+                  isFullscreen
+                    ? 'bg-emerald-500/28 active:bg-emerald-500/45 border-emerald-400/65 text-emerald-200'
+                    : 'bg-slate-800/80 active:bg-slate-700 border-slate-600/60 text-slate-200'
+                }`}
+                title={isFullscreen ? 'Sair da Tela Cheia' : 'Tela Cheia'}
+                aria-label={isFullscreen ? 'Sair da tela cheia' : 'Ativar tela cheia'}
+              >
+                {isFullscreen ? (
+                  <Minimize2 className="w-3.5 h-3.5" />
+                ) : (
+                  <Maximize2 className="w-3.5 h-3.5" />
+                )}
+              </button>
+            )}
 
             <button
               type="button"

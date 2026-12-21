@@ -17,10 +17,12 @@ import {
 import { FlightSettingsModal } from './components/FlightSettingsModal';
 import { HangarModal } from './components/HangarModal';
 import { HUD } from './components/HUD';
+import { PWAInstallButton } from './components/PWAInstallButton';
 import { StatsAchievementsModal } from './components/StatsAchievementsModal';
 import { TacticalMapModal } from './components/TacticalMapModal';
 import { TitleScreen } from './components/TitleScreen';
 import { TouchControls } from './components/TouchControls';
+import { useFullscreen } from './hooks/useFullscreen';
 import { createEmptyCareerStats } from './game/CareerStats';
 import { createDefaultUpgrades, DEFAULT_COMPANY_NAME } from './game/FleetData';
 import { DEFAULT_FLIGHT_TUNING } from './game/FlightTuning';
@@ -127,6 +129,7 @@ export default function App() {
   const [showFlightSettings, setShowFlightSettings] = useState<boolean>(false);
   const [notification, setNotification] = useState<HudNotification | null>(null);
   const [isMobileDevice] = useState<boolean>(() => detectMobileTouchDevice());
+  const { isFullscreen, isSupported: fullscreenSupported, toggleFullscreen } = useFullscreen();
   const [touchControlsEnabled, setTouchControlsEnabled] = useState<boolean>(() => {
     try {
       const saved = window.localStorage.getItem('rotor_ops_touch_controls');
@@ -421,7 +424,7 @@ export default function App() {
   }, []);
 
   return (
-    <main className="relative w-screen h-screen overflow-hidden bg-[#091428]">
+    <main className="relative w-screen h-dvh overflow-hidden bg-[#091428]">
       {/* Isolated WebGL Canvas Container — never re-rendered by HUD state */}
       <div ref={canvasMountRef} className="absolute inset-0 w-full h-full" />
 
@@ -465,6 +468,9 @@ export default function App() {
           onResetToBase={handleResetToBase}
           touchControlsEnabled={touchControlsEnabled}
           onToggleTouchControls={handleToggleTouchControls}
+          isFullscreen={isFullscreen}
+          fullscreenSupported={fullscreenSupported}
+          onToggleFullscreen={toggleFullscreen}
         />
       )}
 
@@ -490,6 +496,9 @@ export default function App() {
             onContextAction={handleContextAction}
             onTogglePause={handleTogglePause}
             onHideTouch={handleToggleTouchControls}
+            isFullscreen={isFullscreen}
+            fullscreenSupported={fullscreenSupported}
+            onToggleFullscreen={toggleFullscreen}
           />
         )}
 
@@ -522,7 +531,7 @@ export default function App() {
       {/* Pause Modal (Esc) with Audio/Radio Sliders, Flight Settings, Stats, Hangar & Return to Menu */}
       {phase === 'paused' && !showFlightSettings && (
         <div className="fixed inset-0 z-30 flex items-center justify-center bg-[#070d17]/72 backdrop-blur-[2px] p-4 select-none">
-          <div className="bg-[#0B121E]/95 border border-slate-700/80 rounded-xl p-5 sm:p-6 w-full max-w-sm shadow-2xl">
+          <div className="bg-[#0B121E]/95 border border-slate-700/80 rounded-xl p-5 sm:p-6 w-full max-w-sm max-h-[92dvh] overflow-y-auto shadow-2xl">
             <h2 className="font-display font-bold text-2xl text-white tracking-wide">
               SIMULAÇÃO PAUSADA
             </h2>
@@ -751,6 +760,8 @@ export default function App() {
                 <Home className="w-3.5 h-3.5" />
                 <span>Voltar ao Menu Inicial</span>
               </button>
+
+              <PWAInstallButton />
             </div>
           </div>
         </div>

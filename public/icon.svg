@@ -1,0 +1,24 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" role="img" aria-label="ROTOR OPS">
+  <defs>
+    <radialGradient id="bg" cx="50%" cy="50%" r="70%">
+      <stop offset="0%" stop-color="#16243a" />
+      <stop offset="100%" stop-color="#0b121e" />
+    </radialGradient>
+  </defs>
+  <rect width="512" height="512" fill="url(#bg)" />
+  <circle cx="256" cy="256" r="204" fill="#101a2a" stroke="#334155" stroke-width="8" />
+  <circle cx="256" cy="256" r="168" fill="none" stroke="#f5b420" stroke-width="28" />
+  <g stroke="#f8fafc" stroke-width="24" stroke-linecap="round">
+    <line x1="256" y1="62" x2="256" y2="146" />
+    <line x1="256" y1="366" x2="256" y2="450" />
+    <line x1="62" y1="256" x2="146" y2="256" />
+    <line x1="366" y1="256" x2="450" y2="256" />
+  </g>
+  <g fill="#f8fafc">
+    <rect x="192" y="186" width="28" height="140" rx="8" />
+    <rect x="292" y="186" width="28" height="140" rx="8" />
+    <rect x="206" y="242" width="100" height="28" rx="6" />
+  </g>
+  <circle cx="256" cy="256" r="28" fill="#0b121e" />
+  <circle cx="256" cy="256" r="18" fill="#ef4444" />
+</svg>

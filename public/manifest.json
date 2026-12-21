@@ -1,0 +1,35 @@
+{
+  "id": "/",
+  "name": "ROTOR OPS — Simulador 3D de Helicóptero",
+  "short_name": "ROTOR OPS",
+  "description": "Simulador arcade 3D low-poly de helicóptero e jato sobre uma ilha costeira com base aérea, missões e controles touch.",
+  "start_url": "/",
+  "scope": "/",
+  "display": "fullscreen",
+  "display_override": ["fullscreen", "standalone"],
+  "orientation": "landscape",
+  "lang": "pt-BR",
+  "theme_color": "#0b121e",
+  "background_color": "#0b121e",
+  "categories": ["games", "simulation"],
+  "icons": [
+    {
+      "src": "/pwa-192x192.png",
+      "sizes": "192x192",
+      "type": "image/png",
+      "purpose": "any"
+    },
+    {
+      "src": "/pwa-512x512.png",
+      "sizes": "512x512",
+      "type": "image/png",
+      "purpose": "any"
+    },
+    {
+      "src": "/pwa-maskable-512x512.png",
+      "sizes": "512x512",
+      "type": "image/png",
+      "purpose": "maskable"
+    }
+  ]
+}

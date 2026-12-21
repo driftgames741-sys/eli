@@ -2,6 +2,7 @@ import { useState, type FormEvent } from 'react';
 import { Check, Pencil, Play, RotateCcw, Trophy, X } from 'lucide-react';
 import { ACHIEVEMENT_CATALOG } from '../game/CareerStats';
 import type { TelemetryState } from '../game/types';
+import { PWAInstallButton } from './PWAInstallButton';
 
 interface TitleScreenProps {
   telemetry: TelemetryState;
@@ -165,6 +166,10 @@ export function TitleScreen({
               <Trophy className="w-3.5 h-3.5 text-amber-300" />
               <span>ESTATÍSTICAS &amp; CONQUISTAS</span>
             </button>
+          </div>
+
+          <div className="mt-2.5 empty:hidden">
+            <PWAInstallButton />
           </div>
 
           {/* Discreet Reset Career Row with Two-Step Confirmation */}
