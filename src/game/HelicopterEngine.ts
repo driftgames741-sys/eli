@@ -361,6 +361,8 @@ export class HelicopterEngine {
   private isSoftwareGl: boolean;
   private isMobileDevice: boolean;
   private graphicsQuality: GraphicsQuality;
+  private fullWorldMode = false;
+  private currentActiveInstances = 0;
   private renderer: THREE.WebGLRenderer;
   private scene: THREE.Scene;
   private fog: THREE.FogExp2;
@@ -694,6 +696,7 @@ export class HelicopterEngine {
     } catch {
       // Ignore storage errors in restricted iframes
     }
+    this.fullWorldMode = this.isFullWorldPreset(this.graphicsQuality);
 
     this.renderer = new THREE.WebGLRenderer({
       antialias: true,
@@ -722,6 +725,9 @@ export class HelicopterEngine {
     this.scene = new THREE.Scene();
     const initFogColor = _fogDay.clone();
     this.scene.background = initFogColor;
+    if (this.fullWorldMode) {
+      this.fogDensityCurrent = 0;
+    }
     this.fog = new THREE.FogExp2(initFogColor, this.fogDensityCurrent);
     this.scene.fog = this.fog;
 
@@ -858,6 +864,7 @@ export class HelicopterEngine {
     this.skyDome = new THREE.Mesh(this.skyDomeGeo, this.skyDomeMat);
     this.skyDome.renderOrder = -10;
     this.skyDome.frustumCulled = false;
+    if (this.fullWorldMode) this.skyDome.scale.setScalar(1.85);
     this.scene.add(this.skyDome);
 
     // Translucent AdditiveBlending Sun Glow & soft solar rays sprite placed along uSunDirection
@@ -933,7 +940,7 @@ export class HelicopterEngine {
     const aspect =
       (container.clientWidth || window.innerWidth) /
       Math.max(1, container.clientHeight || window.innerHeight);
-    this.camera = new THREE.PerspectiveCamera(58, aspect, 0.5, 48000);
+    this.camera = new THREE.PerspectiveCamera(58, aspect, 0.5, this.fullWorldMode ? 96000 : 48000);
 
     // Outdoor lighting rig dynamically driven by solar arc (Day/Dusk/Night) & Storm Lightning
     this.hemiLight = new THREE.HemisphereLight(0x87cefa, 0x4a5d4e, 0.65);
@@ -1066,6 +1073,13 @@ export class HelicopterEngine {
 
     this.stormLightning = new StormLightningSystem(this.colliders);
     this.scene.add(this.stormLightning.root);
+
+    // Apply initial Mapa Completo / Otimizado mode across all world, traffic, and wingman systems
+    this.world.setFullWorldMode(this.fullWorldMode);
+    this.livingWorld.setFullWorldMode(this.fullWorldMode);
+    this.aiHelicopters.setFullWorldMode(this.fullWorldMode);
+    this.partnerHelicopters.setFullWorldMode(this.fullWorldMode);
+    this.currentActiveInstances = this.world.getActiveInstanceCount();
 
     // Build active composite helicopter + Bambi Bucket / Ventral Tank + 360° Searchlight Gimbal
     this.heli = createHelicopterRig(this.maxAniso, this.activeHelicopterId);
@@ -1384,10 +1398,19 @@ export class HelicopterEngine {
     this.emitTelemetry();
   }
 
+  private isFullWorldPreset(quality: GraphicsQuality): boolean {
+    return quality === 'native' || quality === 'ultra' || quality === 'high';
+  }
+
   private getTargetPixelRatio(quality: GraphicsQuality): number {
-    if (this.isSoftwareGl || quality === 'low') return 1.0;
+    if (this.isSoftwareGl) return 1.0;
     const dpr = window.devicePixelRatio || 1;
     if (quality === 'native') return Math.max(1.0, Math.min(dpr, 2.5));
+    if (this.fullWorldMode) {
+      // Crisp high-res rendering capped at 2.0x DPR for smooth mobile & desktop thermals
+      return Math.max(1.0, Math.min(dpr, 2.0));
+    }
+    if (quality === 'low') return 1.0;
     if (quality === 'ultra') return Math.max(1.0, Math.min(dpr, 2.0));
     if (this.isMobileDevice) {
       if (quality === 'high') return Math.max(1.0, Math.min(dpr, 2.0));
@@ -1395,6 +1418,87 @@ export class HelicopterEngine {
     }
     if (quality === 'medium') return Math.max(1.0, Math.min(dpr, 1.15));
     return Math.max(1.0, Math.min(dpr, 1.25));
+  }
+
+  public toggleFullWorldMode(): void {
+    this.setFullWorldMode(!this.fullWorldMode, true);
+  }
+
+  public setFullWorldMode(enabled: boolean, notify = false): void {
+    if (this.fullWorldMode === enabled) return;
+    this.fullWorldMode = enabled;
+
+    if (enabled) {
+      this.camera.far = 96000;
+      this.camera.updateProjectionMatrix();
+      this.skyDome.scale.setScalar(1.85);
+      if (this.weather === 'CLEAR') {
+        this.fogDensityCurrent = 0;
+        this.fog.density = 0;
+      }
+      this.renderer.setPixelRatio(this.getTargetPixelRatio(this.graphicsQuality));
+      const useShadows = !this.isSoftwareGl && this.graphicsQuality !== 'low';
+      const targetShadowRes =
+        this.graphicsQuality === 'native' || this.graphicsQuality === 'ultra' ? 2048 : 1536;
+      if (this.sunLight.shadow.mapSize.width !== targetShadowRes) {
+        this.sunLight.shadow.mapSize.set(targetShadowRes, targetShadowRes);
+        if (this.sunLight.shadow.map) {
+          this.sunLight.shadow.map.dispose();
+          this.sunLight.shadow.map = null;
+        }
+      }
+      this.renderer.shadowMap.enabled = useShadows;
+      this.renderer.shadowMap.autoUpdate = useShadows;
+      this.sunLight.castShadow = useShadows;
+      this.renderer.shadowMap.needsUpdate = useShadows;
+      this.world.setFullWorldMode(true);
+      this.livingWorld.setFullWorldMode(true);
+      this.aiHelicopters.setFullWorldMode(true);
+      this.partnerHelicopters.setFullWorldMode(true);
+      if (notify) {
+        this.pushNotification(
+          'Mapa Completo (100% Renderizado): ATIVADO',
+          'Todos os biomas, prédios, praia, cactos e florestas visíveis sem cortes ou névoa.',
+          'info'
+        );
+      }
+    } else {
+      this.camera.far = 48000;
+      this.camera.updateProjectionMatrix();
+      this.skyDome.scale.setScalar(1.0);
+      this.world.setFullWorldMode(false);
+      this.livingWorld.setFullWorldMode(false);
+      this.aiHelicopters.setFullWorldMode(false);
+      this.partnerHelicopters.setFullWorldMode(false);
+      // Re-apply current graphics preset cleanly (DPR, shadows, anisotropy)
+      const q = this.graphicsQuality;
+      const useShadows = !this.isSoftwareGl && q !== 'low';
+      const targetShadowRes =
+        q === 'native' || q === 'ultra' ? 2048 : q === 'high' ? 1536 : q === 'medium' ? 1024 : 512;
+      if (this.sunLight.shadow.mapSize.width !== targetShadowRes) {
+        this.sunLight.shadow.mapSize.set(targetShadowRes, targetShadowRes);
+        if (this.sunLight.shadow.map) {
+          this.sunLight.shadow.map.dispose();
+          this.sunLight.shadow.map = null;
+        }
+      }
+      this.renderer.setPixelRatio(this.getTargetPixelRatio(q));
+      this.renderer.shadowMap.enabled = useShadows;
+      this.renderer.shadowMap.autoUpdate = useShadows;
+      this.sunLight.castShadow = useShadows;
+      this.renderer.shadowMap.needsUpdate = useShadows;
+      if (notify) {
+        this.pushNotification(
+          'Modo Otimizado: ATIVADO',
+          'Otimizações normais de culling por distância e névoa restauradas.',
+          'info'
+        );
+      }
+    }
+
+    this.currentActiveInstances = this.world.getActiveInstanceCount();
+    if (notify) this.audio.playChime('click');
+    this.emitTelemetry();
   }
 
   public setTouchInput(partial: Partial<TouchFlightInput>): void {
@@ -1497,6 +1601,10 @@ export class HelicopterEngine {
     this.sunLight.castShadow = useShadows;
     this.renderer.shadowMap.needsUpdate = useShadows;
     this.world.setGraphicsQuality(quality);
+    const shouldFullWorld = this.isFullWorldPreset(quality);
+    if (shouldFullWorld !== this.fullWorldMode) {
+      this.setFullWorldMode(shouldFullWorld, false);
+    }
     this.audio.playChime('click');
     this.emitTelemetry();
   }
@@ -2674,9 +2782,21 @@ export class HelicopterEngine {
       0.00185,
       this.stormFactor
     );
-    const targetDensity = this.weather === 'FOG' ? 0.0038 : stormOrBlizDensity;
+    const targetDensity = this.fullWorldMode
+      ? this.weather === 'FOG'
+        ? 0.00018
+        : this.weather === 'CLEAR'
+          ? 0.0
+          : stormOrBlizDensity * 0.14
+      : this.weather === 'FOG'
+        ? 0.0038
+        : stormOrBlizDensity;
 
-    this.fogDensityCurrent = THREE.MathUtils.damp(this.fogDensityCurrent, targetDensity, 2.5, dt);
+    if (this.fullWorldMode && this.weather === 'CLEAR') {
+      this.fogDensityCurrent = 0;
+    } else {
+      this.fogDensityCurrent = THREE.MathUtils.damp(this.fogDensityCurrent, targetDensity, 2.5, dt);
+    }
     this.fog.density = this.fogDensityCurrent;
 
     // 3. Directional Sun / Moon Light (Warm #fff5e4 1.75 in Clear Day; muted cool overcast in Storm/Blizzard)
@@ -6213,6 +6333,7 @@ export class HelicopterEngine {
       masterVolume: this.audio.getMasterVolume(),
       radioVolume: this.audio.getRadioVolume(),
       graphicsQuality: this.graphicsQuality,
+      fullWorldMode: this.fullWorldMode,
       flightTuning: {
         player: { ...this.flightTuning.player },
         partnersSync: this.flightTuning.partnersSync,
@@ -6222,6 +6343,7 @@ export class HelicopterEngine {
       fps: this.currentFps,
       drawCalls: this.currentDrawCalls,
       triangles: this.currentTriangles,
+      activeInstances: this.currentActiveInstances,
       frameTimeMs: this.currentFrameTimeMs,
     });
   }
@@ -6558,6 +6680,7 @@ export class HelicopterEngine {
     const frameDeltaMs = rawDt * 1000;
     this.currentDrawCalls = this.renderer.info.render.calls;
     this.currentTriangles = this.renderer.info.render.triangles;
+    this.currentActiveInstances = this.world.getActiveInstanceCount();
     this.fpsFrameCount++;
     this.frameTimeAccumMs += frameDeltaMs;
     this.cpuTimeAccumMs += cpuMs;

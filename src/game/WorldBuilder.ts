@@ -119,6 +119,8 @@ export interface WorldHandles {
   setDispatchTarget: (pad: HelipadData | null) => void;
   setCompanyName: (companyName: string) => void;
   setGraphicsQuality: (quality: GraphicsQuality) => void;
+  setFullWorldMode: (enabled: boolean) => void;
+  getActiveInstanceCount: () => number;
   dispose: () => void;
 }
 
@@ -589,7 +591,7 @@ export function buildCoastalIslandWorld(
     uCoastDataTex: { value: coastDataTex },
     uOceanMapSpan: { value: terrainTotalSpan },
   };
-  const oceanSpan = 64000;
+  const oceanSpan = 96000;
   const oceanSegs = 104;
   const oceanSnap = oceanSpan / oceanSegs;
   const oceanGeo = trackGeo(new THREE.PlaneGeometry(oceanSpan, oceanSpan, oceanSegs, oceanSegs));
@@ -11594,7 +11596,8 @@ export function buildCoastalIslandWorld(
     amazonMistMat.color.copy(tmpAmazonMistColor);
     const mistWeatherBoost = weather === 'FOG' ? 0.14 : weather === 'STORM' ? 0.08 : 0.0;
     const mistBaseOp = THREE.MathUtils.lerp(0.17, 0.09, nightFactor) + mistWeatherBoost;
-    amazonMistMat.opacity = mistBaseOp + Math.sin(elapsed * 0.32) * 0.018;
+    const mistModeScale = isFullWorldMode ? 0.25 : 1.0;
+    amazonMistMat.opacity = (mistBaseOp + Math.sin(elapsed * 0.32) * 0.018) * mistModeScale;
     amazonMistInst.position.y = Math.sin(elapsed * 0.22) * 1.8;
 
     // Dense high-speed wind-slanted 3D rain streaks around camera/helicopter (frustum-trimmed behind camera!)
@@ -11796,21 +11799,24 @@ export function buildCoastalIslandWorld(
     }
   };
 
+  let isFullWorldMode = false;
+
   const setGraphicsQuality = (quality: GraphicsQuality) => {
     currentQuality = quality;
     qualityParticleScale =
-      quality === 'native' || quality === 'ultra'
+      isFullWorldMode || quality === 'native' || quality === 'ultra'
         ? 1.0
         : quality === 'high'
           ? 0.92
           : quality === 'medium'
             ? 0.68
             : 0.45;
-    const cloudFrac = quality === 'low' ? 0.55 : quality === 'medium' ? 0.78 : 1.0;
+    const cloudFrac =
+      isFullWorldMode ? 1.0 : quality === 'low' ? 0.55 : quality === 'medium' ? 0.78 : 1.0;
     cloudBaseInst.count = Math.max(12, Math.floor(totalCloudBaseCount * cloudFrac));
     cloudTopInst.count = Math.max(12, Math.floor(totalCloudTopCount * cloudFrac));
     const targetAniso =
-      quality === 'native'
+      isFullWorldMode || quality === 'native'
         ? maxAnisotropy
         : quality === 'ultra' || quality === 'high'
           ? Math.min(maxAnisotropy, 8)
@@ -11829,6 +11835,54 @@ export function buildCoastalIslandWorld(
     });
   };
 
+  // Cache original frustumCulled states & InstancedMesh list for zero-allocation full-world toggles
+  const cullStateCache: Array<{ obj: THREE.Object3D; orig: boolean }> = [];
+  const instancedMeshes: THREE.InstancedMesh[] = [];
+  root.traverse((obj) => {
+    const asMesh = obj as THREE.Mesh;
+    if (asMesh.isMesh) {
+      cullStateCache.push({ obj, orig: obj.frustumCulled });
+    }
+    const asInst = obj as THREE.InstancedMesh;
+    if (asInst.isInstancedMesh) {
+      instancedMeshes.push(asInst);
+    }
+  });
+
+  const setFullWorldMode = (enabled: boolean) => {
+    isFullWorldMode = enabled;
+    spatialLOD.setFullWorldMode(enabled);
+    if (enabled) {
+      for (let i = 0; i < cullStateCache.length; i++) {
+        cullStateCache[i].obj.frustumCulled = false;
+      }
+      cloudBaseInst.count = totalCloudBaseCount;
+      cloudTopInst.count = totalCloudTopCount;
+      qualityParticleScale = 1.0;
+      for (let i = 0; i < textures.length; i++) {
+        const t = textures[i];
+        if (t.anisotropy !== maxAnisotropy) {
+          t.anisotropy = maxAnisotropy;
+          t.needsUpdate = true;
+        }
+      }
+    } else {
+      for (let i = 0; i < cullStateCache.length; i++) {
+        cullStateCache[i].obj.frustumCulled = cullStateCache[i].orig;
+      }
+      setGraphicsQuality(currentQuality);
+    }
+  };
+
+  const getActiveInstanceCount = (): number => {
+    let total = 0;
+    for (let i = 0; i < instancedMeshes.length; i++) {
+      const im = instancedMeshes[i];
+      if (im.visible) total += im.count;
+    }
+    return total;
+  };
+
   return {
     root,
     raycastTargets,
@@ -11842,6 +11896,8 @@ export function buildCoastalIslandWorld(
     setDispatchTarget,
     setCompanyName,
     setGraphicsQuality,
+    setFullWorldMode,
+    getActiveInstanceCount,
     dispose: () => {
       geometries.forEach((g) => g.dispose());
       materials.forEach((m) => m.dispose());

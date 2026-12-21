@@ -51,6 +51,17 @@ interface AIAgent {
 export class AITrafficHelicopters {
   public readonly root = new THREE.Group();
 
+  private fullWorldMode = false;
+
+  public setFullWorldMode(enabled: boolean): void {
+    this.fullWorldMode = enabled;
+    if (enabled) {
+      for (let i = 0; i < this.agents.length; i++) {
+        this.agents[i].rig.root.visible = true;
+      }
+    }
+  }
+
   private agents: AIAgent[] = [];
   private padPool: HelipadData[];
   private padMap = new Map<string, HelipadData>();
@@ -266,7 +277,7 @@ export class AITrafficHelicopters {
 
       // O CONE: Always keep flight simulation & radar telemetry running, but pause visual rotor/strobe updates outside camera cone
       let inView = true;
-      if (cameraFrustum) {
+      if (!this.fullWorldMode && cameraFrustum) {
         _aiCullSphere.center.copy(a.pos);
         _aiCullSphere.radius = 18;
         inView =

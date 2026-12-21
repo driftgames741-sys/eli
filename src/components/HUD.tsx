@@ -9,6 +9,7 @@ import {
   Droplets,
   Flame,
   Flashlight,
+  Layers,
   Maximize2,
   Minimize2,
   Moon,
@@ -72,6 +73,7 @@ interface HUDProps {
   isFullscreen: boolean;
   fullscreenSupported: boolean;
   onToggleFullscreen: () => void;
+  onToggleFullWorldMode: () => void;
 }
 
 const RADIO_STATION_NAMES: Record<RadioStation, string> = {
@@ -144,6 +146,7 @@ export function HUD({
   isFullscreen,
   fullscreenSupported,
   onToggleFullscreen,
+  onToggleFullWorldMode,
 }: HUDProps) {
   const [editingCompany, setEditingCompany] = useState(false);
   const [companyDraft, setCompanyDraft] = useState(telemetry.companyName);
@@ -1441,7 +1444,7 @@ export function HUD({
 
         {/* BOTTOM-RIGHT: Discreet FPS / Draw Calls Meter + Collapsible Controls Reference Card */}
         <div className="pointer-events-auto shrink-0 flex flex-col items-end gap-1.5">
-          <div className="pointer-events-none bg-slate-950/80 border border-slate-700/50 rounded px-2 py-0.5 text-[10px] font-mono-tech tabular-nums shadow">
+          <div className="flex items-center gap-1.5 bg-slate-950/82 border border-slate-700/55 rounded px-2 py-0.5 text-[10px] font-mono-tech tabular-nums shadow">
             <span
               className={
                 telemetry.fps >= 50
@@ -1453,12 +1456,34 @@ export function HUD({
             >
               {telemetry.fps} FPS
             </span>
-            <span className="text-slate-500 mx-1">|</span>
+            <span className="text-slate-500">|</span>
             <span className="text-slate-200">{telemetry.frameTimeMs.toFixed(1)} ms</span>
-            <span className="text-slate-500 mx-1">|</span>
+            <span className="text-slate-500">|</span>
             <span className="text-sky-300 font-semibold">{telemetry.drawCalls} calls</span>
-            <span className="text-slate-500 mx-1">|</span>
+            <span className="text-slate-500">|</span>
             <span className="text-violet-300">{Math.round(telemetry.triangles / 1000)}k tris</span>
+            <span className="text-slate-500">|</span>
+            <span className="text-amber-200">
+              {Math.round(telemetry.activeInstances / 1000)}k inst
+            </span>
+            <span className="text-slate-600">|</span>
+            <button
+              type="button"
+              onClick={onToggleFullWorldMode}
+              className={`flex items-center gap-1 px-1.5 py-[1px] rounded border transition-colors cursor-pointer font-bold ${
+                telemetry.fullWorldMode
+                  ? 'bg-sky-500/25 border-sky-400/70 text-sky-200 hover:bg-sky-500/40'
+                  : 'bg-slate-800/85 border-slate-600/60 text-slate-300 hover:text-white hover:border-emerald-400/60'
+              }`}
+              title={
+                telemetry.fullWorldMode
+                  ? 'Mapa Completo ativo (sem cortes/névoa). Clique para alternar para Otimizado.'
+                  : 'Modo Otimizado ativo. Clique para exibir o Mapa Completo 100%.'
+              }
+            >
+              <Layers className="w-2.5 h-2.5" />
+              <span>{telemetry.fullWorldMode ? 'MAPA 100%' : 'OTIM.'}</span>
+            </button>
           </div>
           {showControls ? (
             <div className="bg-slate-950/82 border border-slate-700/60 rounded-lg p-2 sm:p-2.5 shadow-md w-[206px] sm:w-[224px] max-w-[44vw]">

@@ -432,10 +432,12 @@ export interface TelemetryState {
   masterVolume: number;
   radioVolume: number;
   graphicsQuality: GraphicsQuality;
+  fullWorldMode: boolean;
   flightTuning: FlightTuningSettings;
   fps: number;
   drawCalls: number;
   triangles: number;
+  activeInstances: number;
   frameTimeMs: number;
 }
 

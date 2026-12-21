@@ -487,6 +487,7 @@ export class LivingWorldSystem {
   private readonly highwayCarCount = 40;
   private readonly maxRenderedCars = 48;
   private readonly maxCarCullDist = 265;
+  private fullWorldMode = false;
   private readonly nearIndices = new Int32Array(48);
   private readonly nearDistSqs = new Float32Array(48);
   private prevNearCount = 0;
@@ -3229,7 +3230,9 @@ export class LivingWorldSystem {
     cameraPos?: THREE.Vector3,
     cameraFrustum?: THREE.Frustum
   ): void {
-    const cullDistSqMax = this.maxCarCullDist * this.maxCarCullDist;
+    const cullDistSqMax = this.fullWorldMode
+      ? Infinity
+      : this.maxCarCullDist * this.maxCarCullDist;
     const showBeams = lightsFactor > 0.08;
     const maxSlots = this.maxRenderedCars;
 
@@ -3248,7 +3251,7 @@ export class LivingWorldSystem {
         if (distSq > cullDistSqMax) continue;
       }
 
-      if (cameraFrustum) {
+      if (!this.fullWorldMode && cameraFrustum) {
         _cullSphere.center.set(c.x, roadY + 0.9, c.z);
         _cullSphere.radius = c.isTruck ? 6.5 : 5.5;
         if (!cameraFrustum.intersectsSphere(_cullSphere)) continue;
@@ -3730,7 +3733,7 @@ export class LivingWorldSystem {
         const dz = s.z - cameraPos.z;
         shipDistSq = dx * dx + dz * dz;
       }
-      if (cameraFrustum) {
+      if (!this.fullWorldMode && cameraFrustum) {
         _cullSphere.center.set(s.x, OCEAN_LEVEL + 2, s.z);
         _cullSphere.radius = s.isCargo ? 58 : 34;
         shipInView = cameraFrustum.intersectsSphere(_cullSphere);
@@ -3768,8 +3771,8 @@ export class LivingWorldSystem {
         boatVisIdx++;
       }
 
-      // Wake plane (only within 680m)
-      if (!cameraPos || shipDistSq < 680 * 680) {
+      // Wake plane (only within 680m unless fullWorldMode is active)
+      if (this.fullWorldMode || !cameraPos || shipDistSq < 680 * 680) {
         const wakePulse = 0.92 + Math.sin(elapsed * 3.6 + s.bobPhase) * 0.14;
         const wakeLenPulse = 0.94 + Math.cos(elapsed * 2.8 + s.bobPhase) * 0.1;
         _childDummy.position.set(0, 0.18, -s.hullLen * 1.28);
@@ -5308,6 +5311,10 @@ export class LivingWorldSystem {
       }
     }
     return _shipVantageCache;
+  }
+
+  public setFullWorldMode(enabled: boolean): void {
+    this.fullWorldMode = enabled;
   }
 
   public dispose(): void {

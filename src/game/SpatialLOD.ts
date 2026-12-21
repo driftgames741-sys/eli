@@ -59,6 +59,7 @@ export class SpatialLODManager {
   private lastWeather: WeatherMode | null = null;
   private lastLightsActive = false;
   private updateTick = 0;
+  private fullWorldMode = false;
 
   public addFoliageChunk(
     sphere: THREE.Sphere,
@@ -94,6 +95,36 @@ export class SpatialLODManager {
     });
   }
 
+  public setFullWorldMode(enabled: boolean): void {
+    this.fullWorldMode = enabled;
+    // Force immediate refresh on the next update when returning to optimized mode
+    this.lastCamPos.set(1e9, 1e9, 1e9);
+    this.lastQuality = null;
+
+    if (enabled) {
+      for (let i = 0; i < this.foliageChunks.length; i++) {
+        const ch = this.foliageChunks[i];
+        ch.group.frustumCulled = false;
+        ch.group.visible = true;
+        ch.isVisible = true;
+      }
+      for (let i = 0; i < this.detailLayers.length; i++) {
+        const layer = this.detailLayers[i];
+        layer.object.frustumCulled = false;
+        const show = layer.requireLightsOn ? this.lastLightsActive : true;
+        layer.object.visible = show;
+        layer.isVisible = show;
+      }
+    } else {
+      for (let i = 0; i < this.foliageChunks.length; i++) {
+        this.foliageChunks[i].group.frustumCulled = true;
+      }
+      for (let i = 0; i < this.detailLayers.length; i++) {
+        this.detailLayers[i].object.frustumCulled = true;
+      }
+    }
+  }
+
   public update(
     cameraPos: THREE.Vector3,
     frustum: THREE.Frustum,
@@ -103,6 +134,35 @@ export class SpatialLODManager {
     camForward?: THREE.Vector3
   ): void {
     const lightsActive = lightsOnFactor > 0.04;
+
+    if (this.fullWorldMode) {
+      const lightsChanged = lightsActive !== this.lastLightsActive;
+      this.lastLightsActive = lightsActive;
+      this.lastQuality = quality;
+      this.lastWeather = weather;
+      this.lastCamPos.copy(cameraPos);
+      if (camForward) this.lastCamFwd.copy(camForward);
+
+      for (let i = 0; i < this.foliageChunks.length; i++) {
+        const ch = this.foliageChunks[i];
+        if (!ch.isVisible) {
+          ch.group.visible = true;
+          ch.isVisible = true;
+        }
+      }
+      if (lightsChanged) {
+        for (let i = 0; i < this.detailLayers.length; i++) {
+          const layer = this.detailLayers[i];
+          const show = layer.requireLightsOn ? lightsActive : true;
+          if (show !== layer.isVisible) {
+            layer.object.visible = show;
+            layer.isVisible = show;
+          }
+        }
+      }
+      return;
+    }
+
     this.updateTick = (this.updateTick + 1) & 255;
 
     const movedFar = cameraPos.distanceToSquared(this.lastCamPos) > 16; // > 4m

@@ -108,10 +108,12 @@ const INITIAL_TELEMETRY: TelemetryState = {
   masterVolume: 0.85,
   radioVolume: 0.72,
   graphicsQuality: 'high',
+  fullWorldMode: true,
   flightTuning: DEFAULT_FLIGHT_TUNING,
   fps: 60,
   drawCalls: 0,
   triangles: 0,
+  activeInstances: 0,
   frameTimeMs: 16.7,
 };
 
@@ -336,6 +338,10 @@ export default function App() {
     engineRef.current?.setGraphicsQuality(next);
   }, [telemetry.graphicsQuality]);
 
+  const handleToggleFullWorldMode = useCallback(() => {
+    engineRef.current?.toggleFullWorldMode();
+  }, []);
+
   const handleToggleInfiniteMoney = useCallback(() => {
     engineRef.current?.toggleInfiniteMoney();
   }, []);
@@ -478,6 +484,7 @@ export default function App() {
           isFullscreen={isFullscreen}
           fullscreenSupported={fullscreenSupported}
           onToggleFullscreen={toggleFullscreen}
+          onToggleFullWorldMode={handleToggleFullWorldMode}
         />
       )}
 
@@ -504,6 +511,7 @@ export default function App() {
             onTogglePause={handleTogglePause}
             onHideTouch={handleToggleTouchControls}
             onCycleGraphicsQuality={handleCycleGraphicsQuality}
+            onToggleFullWorldMode={handleToggleFullWorldMode}
             isFullscreen={isFullscreen}
             fullscreenSupported={fullscreenSupported}
             onToggleFullscreen={toggleFullscreen}
@@ -637,6 +645,53 @@ export default function App() {
                       {opt.label}
                     </button>
                   ))}
+                </div>
+
+                {/* Mapa 100% Renderizado / Otimizado Toggle */}
+                <div className="pt-2 border-t border-slate-800/80 space-y-1">
+                  <div className="flex items-center justify-between gap-2 text-[11px] font-mono-tech">
+                    <span className="text-slate-300">
+                      Visão do Mapa{' '}
+                      <span className="text-slate-500">
+                        ({telemetry.fullWorldMode ? '100%' : 'Otim.'})
+                      </span>
+                    </span>
+                    <div className="grid grid-cols-2 gap-1 bg-slate-950/90 p-0.5 rounded-md border border-slate-800 shrink-0">
+                      <button
+                        type="button"
+                        onClick={() => {
+                          if (!telemetry.fullWorldMode) handleToggleFullWorldMode();
+                        }}
+                        className={`px-2 py-0.5 rounded text-[10px] font-bold transition-colors cursor-pointer border ${
+                          telemetry.fullWorldMode
+                            ? 'bg-sky-500/25 text-sky-200 border-sky-400/60'
+                            : 'text-slate-400 hover:text-slate-200 border-transparent'
+                        }`}
+                      >
+                        Mapa Completo
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          if (telemetry.fullWorldMode) handleToggleFullWorldMode();
+                        }}
+                        className={`px-2 py-0.5 rounded text-[10px] font-bold transition-colors cursor-pointer border ${
+                          !telemetry.fullWorldMode
+                            ? 'bg-emerald-500/25 text-emerald-300 border-emerald-400/50'
+                            : 'text-slate-400 hover:text-slate-200 border-transparent'
+                        }`}
+                      >
+                        Otimizado
+                      </button>
+                    </div>
+                  </div>
+                  <div className="flex items-center justify-between text-[9px] font-mono-tech text-slate-400 tabular-nums">
+                    <span>{telemetry.fps} FPS · {telemetry.frameTimeMs.toFixed(1)} ms</span>
+                    <span>
+                      {telemetry.drawCalls} calls · {Math.round(telemetry.triangles / 1000)}k tris ·{' '}
+                      {Math.round(telemetry.activeInstances / 1000)}k inst
+                    </span>
+                  </div>
                 </div>
               </div>
 

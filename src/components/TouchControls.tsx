@@ -13,6 +13,7 @@ import {
   Droplets,
   EyeOff,
   Flashlight,
+  Layers,
   Map as MapIcon,
   Maximize2,
   Minimize2,
@@ -42,6 +43,7 @@ type TouchSlotKind =
   | 'btn_map'
   | 'btn_duty'
   | 'btn_quality'
+  | 'btn_full'
   | 'btn_fs'
   | 'btn_pause'
   | 'btn_hide';
@@ -69,6 +71,7 @@ interface TouchControlsProps {
   onTogglePause: () => void;
   onHideTouch: () => void;
   onCycleGraphicsQuality: () => void;
+  onToggleFullWorldMode: () => void;
   isFullscreen: boolean;
   fullscreenSupported: boolean;
   onToggleFullscreen: () => void;
@@ -365,6 +368,7 @@ export function TouchControls({
   onTogglePause,
   onHideTouch,
   onCycleGraphicsQuality,
+  onToggleFullWorldMode,
   isFullscreen,
   fullscreenSupported,
   onToggleFullscreen,
@@ -565,6 +569,25 @@ export function TouchControls({
               <span>{QUALITY_SHORT_LABELS[telemetry.graphicsQuality]}</span>
             </MultiTouchButton>
 
+            <MultiTouchButton
+              slotKind="btn_full"
+              activePointersRef={activePointersRef}
+              onPress={onToggleFullWorldMode}
+              className={`flex items-center gap-0.5 px-1.5 py-1 rounded border font-mono-tech font-bold text-[8.5px] whitespace-nowrap cursor-pointer ${
+                telemetry.fullWorldMode
+                  ? 'bg-sky-500/30 border-sky-300/80 text-sky-100'
+                  : 'bg-slate-800/80 border-slate-600/60 text-slate-300'
+              }`}
+              title={
+                telemetry.fullWorldMode
+                  ? 'Alternar para Modo Otimizado'
+                  : 'Ativar Mapa Completo (100% Renderizado)'
+              }
+            >
+              <Layers className="w-2.5 h-2.5" />
+              <span>{telemetry.fullWorldMode ? '100%' : 'OTIM'}</span>
+            </MultiTouchButton>
+
             {fullscreenSupported && (
               <MultiTouchButton
                 slotKind="btn_fs"
@@ -656,6 +679,28 @@ export function TouchControls({
               {telemetry.fps}FPS
             </span>
           </div>
+
+          {telemetry.fullWorldMode && (
+            <div className="pointer-events-auto mt-0.5 flex items-center gap-1.5 bg-slate-950/68 border border-sky-400/45 rounded px-2 py-[1px] text-[8px] font-mono-tech tabular-nums text-sky-100 shadow whitespace-nowrap">
+              <span className="font-bold text-amber-300">{telemetry.frameTimeMs.toFixed(1)}ms</span>
+              <span className="text-slate-600">·</span>
+              <span className="text-sky-200">{telemetry.drawCalls}c</span>
+              <span className="text-slate-600">·</span>
+              <span className="text-violet-200">{Math.round(telemetry.triangles / 1000)}kt</span>
+              <span className="text-slate-600">·</span>
+              <span className="text-amber-200">
+                {Math.round(telemetry.activeInstances / 1000)}ki
+              </span>
+              <MultiTouchButton
+                slotKind="btn_full"
+                activePointersRef={activePointersRef}
+                onPress={onToggleFullWorldMode}
+                className="ml-0.5 px-1 rounded bg-sky-500/35 border border-sky-300/70 text-[7.5px] font-bold text-white cursor-pointer"
+              >
+                OTIM.
+              </MultiTouchButton>
+            </div>
+          )}
         </div>
 
         {/* BOTTOM LEFT & RIGHT COMPACT MULTI-TOUCH THUMB CLUSTERS */}

@@ -166,6 +166,17 @@ function gridCellKey(cx: number, cz: number): number {
 export class PartnerHelicopters {
   public readonly root = new THREE.Group();
 
+  private fullWorldMode = false;
+
+  public setFullWorldMode(enabled: boolean): void {
+    this.fullWorldMode = enabled;
+    if (enabled) {
+      for (let i = 0; i < this.units.length; i++) {
+        this.units[i].rig.root.visible = true;
+      }
+    }
+  }
+
   private readonly units: PartnerUnit[] = [];
   private readonly colliders: BuildingCollider[];
   private readonly treeColliders: TreeCollider[];
@@ -1656,7 +1667,9 @@ export class PartnerHelicopters {
 
       _cullSphere.center.copy(u.pos);
       const distSqCam = cameraPos.distanceToSquared(u.pos);
-      const inView = distSqCam < 4400 * 4400 && cameraFrustum.intersectsSphere(_cullSphere);
+      const inView =
+        this.fullWorldMode ||
+        (distSqCam < 4400 * 4400 && cameraFrustum.intersectsSphere(_cullSphere));
       rig.root.visible = inView;
 
       if (!u.spotlightOn) {
