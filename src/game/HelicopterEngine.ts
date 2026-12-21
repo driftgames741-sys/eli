@@ -1401,7 +1401,7 @@ export class HelicopterEngine {
     const clampAxis = (v: number): number => {
       if (!Number.isFinite(v)) return 0;
       const clamped = Math.max(-1, Math.min(1, v));
-      return Math.abs(clamped) < 0.06 ? 0 : clamped;
+      return Math.abs(clamped) < 0.05 ? 0 : clamped;
     };
     if (partial.collective !== undefined) this.touchInput.collective = clampAxis(partial.collective);
     if (partial.strafe !== undefined) this.touchInput.strafe = clampAxis(partial.strafe);
@@ -3749,12 +3749,13 @@ export class HelicopterEngine {
     // 1. Ctrl / ArrowDown / left touch stick down -> smooth steady descent toward ground/water
     // 2. Shift alone (without W) / Space / ArrowUp / left touch stick up -> smooth steady climb
     // 3. W + Shift (or forward + Boost toggle) -> forward max power cruise with stabilized level altitude (vy -> 0)
-    const descendHeld = ctrlHeld || this.keys.has('ArrowDown');
+    const kbDescendHeld = ctrlHeld || this.keys.has('ArrowDown');
     const kbClimbHeld =
-      !descendHeld && (this.keys.has('Space') || this.keys.has('ArrowUp') || (shiftHeld && !wHeld));
-    const kbClimb = (kbClimbHeld ? 1 : 0) - (descendHeld ? 1 : 0);
+      !kbDescendHeld && (this.keys.has('Space') || this.keys.has('ArrowUp') || (shiftHeld && !wHeld));
+    const kbClimb = (kbClimbHeld ? 1 : 0) - (kbDescendHeld ? 1 : 0);
     const climbIn = THREE.MathUtils.clamp(kbClimb + this.touchInput.collective, -1, 1);
-    const climbHeld = climbIn > 0.12;
+    const climbHeld = climbIn > 0.08;
+    const descendHeld = climbIn < -0.05;
 
     const hasFuel = this.fuel > 0.05;
     if (!hasFuel && (this.engineStatus === 'RUNNING' || this.engineStatus === 'STARTING')) {
@@ -4034,13 +4035,19 @@ export class HelicopterEngine {
         targetVy = -4.6;
         vyDampLambda = 2.8;
       } else if (descendHeld) {
-        targetVy = carryingHeavy ? -9.4 : -8.2;
-        vyDampLambda = 5.5;
+        // Proportional smooth descent from unified collective (Ctrl / ArrowDown / left joystick down)
+        // Always takes priority over Flight Assist hover & W+Shift cruise level lock
+        const maxSink = carryingHeavy ? 9.4 : 8.2;
+        const sinkFactor = Math.max(0.28, Math.min(1, -climbIn));
+        targetVy = -maxSink * sinkFactor;
+        vyDampLambda = 6.0;
       } else if (climbHeld) {
-        targetVy = effClimbSpeed;
+        // Proportional smooth climb from unified collective
+        const climbFactor = Math.max(0.28, Math.min(1, climbIn));
+        targetVy = effClimbSpeed * climbFactor;
         vyDampLambda = 5.5;
       } else if (maxPowerRequested) {
-        // W + Shift stabilizes altitude smoothly at 0 vertical velocity
+        // W + Shift stabilizes altitude smoothly at 0 vertical velocity when collective is neutral
         targetVy = 0;
         vyDampLambda = 7.5;
       } else {
@@ -4319,12 +4326,12 @@ export class HelicopterEngine {
     const pitchUpHeld =
       this.keys.has('Space') ||
       this.keys.has('ArrowUp') ||
-      this.touchInput.collective > 0.2 ||
+      this.touchInput.collective > 0.1 ||
       (!this.isLanded &&
         !this.jetRollingOnGround &&
         (this.keys.has('ShiftLeft') || this.keys.has('ShiftRight')) &&
         !wHeld);
-    const pitchDownHeld = this.keys.has('ArrowDown') || this.touchInput.collective < -0.2;
+    const pitchDownHeld = this.keys.has('ArrowDown') || this.touchInput.collective < -0.1;
     const kbSteer =
       (this.keys.has('KeyA') || this.keys.has('ArrowLeft') || this.keys.has('KeyQ') || this.keys.has('KeyZ') ? 1 : 0) -
       (this.keys.has('KeyD') || this.keys.has('ArrowRight') || this.keys.has('KeyX') ? 1 : 0);
