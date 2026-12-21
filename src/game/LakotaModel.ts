@@ -9,8 +9,8 @@ import {
 import { createLandingMarkerTexture, createRotorBlurTexture } from './ProceduralTextures';
 
 // Planar side-projection bounds for exact Port (-X) / Starboard (+X) symmetry
-// Nose points to -Z (-4.28), Tail fin trailing edge points to +Z (+7.85)
-const HULL_Z_MIN = -4.35;
+// Nose points to -Z (-4.08), Tail fin trailing edge points to +Z (+7.78)
+const HULL_Z_MIN = -4.15;
 const HULL_Z_MAX = 7.90;
 const HULL_Y_MIN = 0.55;
 const HULL_Y_MAX = 4.05;
@@ -206,9 +206,260 @@ function buildProfileSidePart(
 }
 
 /**
- * Draws the matte tactical charcoal UH-72A Lakota livery symmetrically for Port (-X) and
- * Starboard (+X), keeping U.S. ARMY readable left-to-right on both sides and rendering
- * windows, doors, crossed cavalry sabers, red battalion crest, and vertical fin shield identically.
+ * Shared glazed cabin window polygons in (z, y) coordinates so albedo color,
+ * per-pixel roughness, and metalness maps align perfectly with zero seams or z-fighting.
+ */
+const LAKOTA_WINDOWS: Array<{
+  pts: Array<[number, number]>;
+  isWindshield?: boolean;
+  isChin?: boolean;
+  reflectionOffset?: number;
+}> = [
+  // Front panoramic curved wrap-around windshield (wraps seamlessly across rounded nose!)
+  {
+    isWindshield: true,
+    reflectionOffset: -42,
+    pts: [
+      [-4.02, 1.40],
+      [-3.82, 1.72],
+      [-3.52, 1.98],
+      [-3.12, 2.16],
+      [-2.92, 2.16],
+      [-2.92, 1.50],
+      [-3.48, 1.40],
+      [-3.90, 1.32],
+    ],
+  },
+  // Lower front chin observation window (subtle compact glass beneath nose eyebrow)
+  {
+    isChin: true,
+    reflectionOffset: -18,
+    pts: [
+      [-3.80, 1.24],
+      [-3.28, 1.26],
+      [-3.24, 1.00],
+      [-3.72, 1.02],
+    ],
+  },
+  // Pilot/Copilot door main rectangular window
+  {
+    reflectionOffset: -36,
+    pts: [
+      [-2.78, 2.06],
+      [-1.42, 2.06],
+      [-1.42, 1.50],
+      [-2.76, 1.50],
+    ],
+  },
+  // Sliding cabin door middle rectangular window
+  {
+    reflectionOffset: -26,
+    pts: [
+      [-1.12, 2.04],
+      [-0.10, 2.04],
+      [-0.10, 1.54],
+      [-1.12, 1.54],
+    ],
+  },
+  // Rear aft cabin trapezoidal window (matching UH-72A reference silhouette)
+  {
+    reflectionOffset: -22,
+    pts: [
+      [0.16, 2.04],
+      [1.04, 2.04],
+      [0.86, 1.56],
+      [0.16, 1.56],
+    ],
+  },
+];
+
+function drawWindowPath(
+  ctx: CanvasRenderingContext2D,
+  pts: Array<[number, number]>,
+  pxZ: (z: number) => number,
+  pyY: (y: number) => number
+): void {
+  ctx.beginPath();
+  for (let i = 0; i < pts.length; i++) {
+    const [z, y] = pts[i];
+    if (i === 0) ctx.moveTo(pxZ(z), pyY(y));
+    else ctx.lineTo(pxZ(z), pyY(y));
+  }
+  ctx.closePath();
+}
+
+/**
+ * Generates aligned linear PBR roughness & metalness maps so the fuselage stays
+ * medium matte military graphite (roughness 0.65, metalness 0.25) while the curved
+ * panoramic windshield and side windows shine smoothly like aircraft glass.
+ */
+function createLakotaPbrMaps(
+  side: 'starboard' | 'port',
+  maxAnisotropy: number
+): { roughnessMap: THREE.CanvasTexture; metalnessMap: THREE.CanvasTexture } {
+  const W = 1024;
+  const H = 512;
+  const pxZ = (z: number): number => {
+    const [u] = projectSideUV(z, HULL_Y_MIN, side);
+    return u * W;
+  };
+  const pyY = (y: number): number => {
+    const [, v] = projectSideUV(0, y, side);
+    return (1 - v) * H;
+  };
+
+  // Roughness: fuselage 0.65 (166), glass 0.08 (20)
+  const rCanvas = document.createElement('canvas');
+  rCanvas.width = W;
+  rCanvas.height = H;
+  const rCtx = rCanvas.getContext('2d')!;
+  rCtx.fillStyle = 'rgb(166,166,166)';
+  rCtx.fillRect(0, 0, W, H);
+  for (const win of LAKOTA_WINDOWS) {
+    drawWindowPath(rCtx, win.pts, pxZ, pyY);
+    rCtx.fillStyle = 'rgb(20,20,20)';
+    rCtx.fill();
+  }
+
+  // Metalness: fuselage 0.25 (64), reflective tinted aircraft glass 0.56 (143)
+  const mCanvas = document.createElement('canvas');
+  mCanvas.width = W;
+  mCanvas.height = H;
+  const mCtx = mCanvas.getContext('2d')!;
+  mCtx.fillStyle = 'rgb(64,64,64)';
+  mCtx.fillRect(0, 0, W, H);
+  for (const win of LAKOTA_WINDOWS) {
+    drawWindowPath(mCtx, win.pts, pxZ, pyY);
+    mCtx.fillStyle = 'rgb(143,143,143)';
+    mCtx.fill();
+  }
+
+  const roughnessMap = new THREE.CanvasTexture(rCanvas);
+  roughnessMap.colorSpace = THREE.NoColorSpace;
+  roughnessMap.anisotropy = Math.min(8, Math.max(1, maxAnisotropy));
+  roughnessMap.needsUpdate = true;
+
+  const metalnessMap = new THREE.CanvasTexture(mCanvas);
+  metalnessMap.colorSpace = THREE.NoColorSpace;
+  metalnessMap.anisotropy = Math.min(8, Math.max(1, maxAnisotropy));
+  metalnessMap.needsUpdate = true;
+
+  return { roughnessMap, metalnessMap };
+}
+
+/**
+ * Draws a crisp, bold, filled U.S. Army Cavalry crossed-sabers emblem
+ * with dark outer contrast border so it reads clearly on both flanks.
+ */
+function drawCrossedSabersEmblem(
+  ctx: CanvasRenderingContext2D,
+  cx: number,
+  cy: number
+): void {
+  ctx.save();
+  ctx.translate(cx, cy);
+  ctx.lineJoin = 'round';
+  ctx.lineCap = 'round';
+
+  const drawSingleSaberShape = () => {
+    ctx.beginPath();
+    // Curved tapered saber blade body (tip to guard)
+    ctx.moveTo(58, -8);
+    ctx.quadraticCurveTo(10, -2, -32, 9);
+    ctx.lineTo(-34, 1);
+    ctx.quadraticCurveTo(8, -11, 56, -11);
+    ctx.closePath();
+  };
+
+  // Pass 1: Thick dark charcoal backing outline for sharp silhouette separation
+  for (const sSign of [-1, 1]) {
+    ctx.save();
+    ctx.rotate(sSign * 0.34);
+    drawSingleSaberShape();
+    ctx.strokeStyle = '#181b1a';
+    ctx.lineWidth = 8.5;
+    ctx.stroke();
+
+    // Hilt & basket guard backing
+    ctx.beginPath();
+    ctx.moveTo(-34, -8);
+    ctx.lineTo(-32, 16);
+    ctx.lineTo(-56, 12);
+    ctx.lineTo(-56, 2);
+    ctx.closePath();
+    ctx.stroke();
+    ctx.restore();
+  }
+
+  // Pass 2: Bright filled U.S. Army yellow blades + warm gold bevel highlights
+  for (const sSign of [-1, 1]) {
+    ctx.save();
+    ctx.rotate(sSign * 0.34);
+
+    // Filled blade
+    drawSingleSaberShape();
+    const bladeGrad = ctx.createLinearGradient(-34, -12, 58, 8);
+    bladeGrad.addColorStop(0, '#facc15');
+    bladeGrad.addColorStop(0.55, '#fde047');
+    bladeGrad.addColorStop(1, '#f59e0b');
+    ctx.fillStyle = bladeGrad;
+    ctx.fill();
+    ctx.strokeStyle = '#713f12';
+    ctx.lineWidth = 1.6;
+    ctx.stroke();
+
+    // Crisp fuller highlight streak along spine
+    ctx.beginPath();
+    ctx.moveTo(-26, 4);
+    ctx.quadraticCurveTo(10, -5, 48, -9);
+    ctx.strokeStyle = '#fef9c3';
+    ctx.lineWidth = 2.0;
+    ctx.stroke();
+
+    // Crossguard + curved knuckle bow + pommel
+    ctx.fillStyle = '#eab308';
+    ctx.strokeStyle = '#713f12';
+    ctx.lineWidth = 1.6;
+    ctx.beginPath();
+    ctx.roundRect(-36, -6, 7, 20, 3);
+    ctx.fill();
+    ctx.stroke();
+
+    // Grip handle
+    ctx.fillStyle = '#facc15';
+    ctx.beginPath();
+    ctx.roundRect(-55, 2, 20, 7, 3);
+    ctx.fill();
+    ctx.stroke();
+
+    // Curved knuckle bow guard
+    ctx.strokeStyle = '#facc15';
+    ctx.lineWidth = 3.2;
+    ctx.beginPath();
+    ctx.moveTo(-34, 13);
+    ctx.quadraticCurveTo(-46, 20, -55, 9);
+    ctx.stroke();
+
+    // Pommel cap
+    ctx.fillStyle = '#fde047';
+    ctx.beginPath();
+    ctx.arc(-56, 5.5, 4.5, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.strokeStyle = '#713f12';
+    ctx.lineWidth = 1.4;
+    ctx.stroke();
+
+    ctx.restore();
+  }
+
+  ctx.restore();
+}
+
+/**
+ * Draws the matte medium military graphite UH-72A Lakota livery symmetrically for Port (-X)
+ * and Starboard (+X), keeping U.S. ARMY readable left-to-right on both sides and rendering
+ * smooth #9AB0C0 reflective windows, doors, bold crossed cavalry sabers, red battalion crest,
+ * and red/white vertical fin shield identically.
  */
 function createLakotaLiveryTexture(
   side: 'starboard' | 'port',
@@ -231,216 +482,196 @@ function createLakotaLiveryTexture(
   };
   const dir = side === 'starboard' ? 1 : -1; // +1 means nose (-Z) is to the right
 
-  // 1. Matte Military Charcoal/Graphite Base (#36393C / #2E3134)
-  const baseGrad = ctx.createLinearGradient(0, pyY(3.4), 0, pyY(0.7));
-  baseGrad.addColorStop(0, '#3a3d40');
-  baseGrad.addColorStop(0.55, '#35383b');
-  baseGrad.addColorStop(1, '#2b2e31');
+  // 1. Medium Matte Military Graphite Base (#525654 / #4B4F4D) so volume & sunlit curves pop clearly
+  const baseGrad = ctx.createLinearGradient(0, pyY(3.45), 0, pyY(0.68));
+  baseGrad.addColorStop(0.0, '#626764');
+  baseGrad.addColorStop(0.38, '#555957');
+  baseGrad.addColorStop(0.72, '#4b4f4d');
+  baseGrad.addColorStop(1.0, '#3e4240');
   ctx.fillStyle = baseGrad;
   ctx.fillRect(0, 0, W, H);
 
-  // Subtle matte panel seams, door outlines & sliding door track rail (identical both sides)
-  ctx.strokeStyle = 'rgba(14, 16, 18, 0.58)';
-  ctx.lineWidth = 3;
+  // Subtle dorsal/engine cowling tonal accent panel for authentic sculpted contrast
+  ctx.fillStyle = 'rgba(28, 31, 30, 0.16)';
+  const cowlLeft = Math.min(pxZ(-1.65), pxZ(2.15));
+  ctx.fillRect(cowlLeft, pyY(2.96), Math.abs(pxZ(2.15) - pxZ(-1.65)), pyY(2.28) - pyY(2.96));
 
-  // Pilot door outline (z = -3.05 to -1.38)
-  const pilotLeft = Math.min(pxZ(-3.05), pxZ(-1.38));
-  const pilotW = Math.abs(pxZ(-1.38) - pxZ(-3.05));
+  // Subtle matte panel seams, door outlines & sliding door track rail (identical both sides)
+  ctx.strokeStyle = 'rgba(22, 25, 24, 0.56)';
+  ctx.lineWidth = 3.2;
+
+  // Pilot door outline (z = -2.86 to -1.32)
+  const pilotLeft = Math.min(pxZ(-2.86), pxZ(-1.32));
+  const pilotW = Math.abs(pxZ(-1.32) - pxZ(-2.86));
   ctx.beginPath();
-  ctx.roundRect(pilotLeft, pyY(2.08), pilotW, pyY(0.95) - pyY(2.08), 12);
+  ctx.roundRect(pilotLeft, pyY(2.10), pilotW, pyY(0.95) - pyY(2.10), 12);
   ctx.stroke();
 
-  // Rear sliding cabin door outline (z = -1.25 to +0.62)
-  const slideLeft = Math.min(pxZ(-1.25), pxZ(0.62));
-  const slideW = Math.abs(pxZ(0.62) - pxZ(-1.25));
+  // Rear sliding cabin door outline (z = -1.22 to +0.62)
+  const slideLeft = Math.min(pxZ(-1.22), pxZ(0.62));
+  const slideW = Math.abs(pxZ(0.62) - pxZ(-1.22));
   ctx.beginPath();
-  ctx.roundRect(slideLeft, pyY(2.08), slideW, pyY(0.95) - pyY(2.08), 8);
+  ctx.roundRect(slideLeft, pyY(2.10), slideW, pyY(0.95) - pyY(2.10), 8);
   ctx.stroke();
 
   // Raised sliding door guide rail along mid-aft flank
-  ctx.fillStyle = '#232629';
-  const railLeft = Math.min(pxZ(-0.2), pxZ(1.95));
-  ctx.fillRect(railLeft, pyY(1.48), Math.abs(pxZ(1.95) - pxZ(-0.2)), 10);
+  ctx.fillStyle = '#333735';
+  const railLeft = Math.min(pxZ(-0.2), pxZ(1.98));
+  ctx.fillRect(railLeft, pyY(1.48), Math.abs(pxZ(1.98) - pxZ(-0.2)), 10);
+  ctx.strokeStyle = 'rgba(130, 138, 134, 0.35)';
+  ctx.lineWidth = 1.5;
+  ctx.strokeRect(railLeft, pyY(1.48), Math.abs(pxZ(1.98) - pxZ(-0.2)), 10);
 
   // Subtle door handles
-  ctx.fillStyle = '#181a1c';
-  ctx.fillRect(pxZ(-1.58) - 10, pyY(1.42), 20, 7);
-  ctx.fillRect(pxZ(-1.05) - 10, pyY(1.42), 20, 7);
+  ctx.fillStyle = '#202422';
+  ctx.fillRect(pxZ(-1.52) - 10, pyY(1.42), 20, 7);
+  ctx.fillRect(pxZ(-1.04) - 10, pyY(1.42), 20, 7);
 
   // Tailboom panel lines
-  ctx.strokeStyle = 'rgba(15, 17, 20, 0.4)';
+  ctx.strokeStyle = 'rgba(24, 27, 26, 0.42)';
   ctx.lineWidth = 2;
   for (const sz of [2.6, 3.6, 5.1, 6.2]) {
     ctx.beginPath();
-    ctx.moveTo(pxZ(sz), pyY(2.38));
-    ctx.lineTo(pxZ(sz), pyY(1.85));
+    ctx.moveTo(pxZ(sz), pyY(2.40));
+    ctx.lineTo(pxZ(sz), pyY(1.86));
     ctx.stroke();
   }
 
-  // Helper to paint recessed smoked dark tactical windows
-  const drawTintedWindow = (
-    polyPts: Array<[number, number]>,
-    radius = 8
-  ) => {
-    ctx.save();
-    ctx.beginPath();
-    for (let i = 0; i < polyPts.length; i++) {
-      const [z, y] = polyPts[i];
-      if (i === 0) ctx.moveTo(pxZ(z), pyY(y));
-      else ctx.lineTo(pxZ(z), pyY(y));
-    }
-    ctx.closePath();
+  // Turbine cooling vent louvers on upper engine cowling
+  ctx.fillStyle = '#2a2e2d';
+  const ventLeft = Math.min(pxZ(-0.55), pxZ(0.32));
+  const ventW = Math.abs(pxZ(0.32) - pxZ(-0.55));
+  ctx.beginPath();
+  ctx.roundRect(ventLeft, pyY(2.68), ventW, pyY(2.44) - pyY(2.68), 6);
+  ctx.fill();
 
-    // Rubber gasket bezel
-    ctx.strokeStyle = '#14171a';
-    ctx.lineWidth = 10;
+  // 2. Smooth Curved Glazed Cabin Windows (#9AB0C0 sky-tinted glass with subtle interior depth)
+  for (const win of LAKOTA_WINDOWS) {
+    ctx.save();
+    drawWindowPath(ctx, win.pts, pxZ, pyY);
+
+    // Sleek dark graphite rubber gasket bezel
+    ctx.strokeStyle = '#222625';
+    ctx.lineWidth = win.isWindshield ? 10 : 8;
     ctx.lineJoin = 'round';
     ctx.stroke();
 
-    const minY = Math.min(...polyPts.map(([, y]) => pyY(y)));
-    const maxY = Math.max(...polyPts.map(([, y]) => pyY(y)));
+    const minY = Math.min(...win.pts.map(([, y]) => pyY(y)));
+    const maxY = Math.max(...win.pts.map(([, y]) => pyY(y)));
+    const avgX = win.pts.reduce((acc, [z]) => acc + pxZ(z), 0) / win.pts.length;
+
+    // Light blue-gray reflective sky tint (#9AB0C0) with subtle cabin translucency read
     const glassGrad = ctx.createLinearGradient(0, minY, 0, maxY);
-    glassGrad.addColorStop(0, '#4f6275');
-    glassGrad.addColorStop(0.28, '#1e2c3a');
-    glassGrad.addColorStop(1, '#091119');
+    if (win.isWindshield) {
+      glassGrad.addColorStop(0.0, '#cfe0eb');
+      glassGrad.addColorStop(0.28, '#9ab0c0');
+      glassGrad.addColorStop(0.62, '#698193');
+      glassGrad.addColorStop(1.0, '#3a4d5c');
+    } else if (win.isChin) {
+      glassGrad.addColorStop(0.0, '#9ab0c0');
+      glassGrad.addColorStop(0.55, '#597080');
+      glassGrad.addColorStop(1.0, '#2c3c48');
+    } else {
+      glassGrad.addColorStop(0.0, '#c2d4e1');
+      glassGrad.addColorStop(0.32, '#9ab0c0');
+      glassGrad.addColorStop(0.70, '#5e7688');
+      glassGrad.addColorStop(1.0, '#31424f');
+    }
     ctx.fillStyle = glassGrad;
     ctx.fill();
 
-    // Subtle specular reflection streak
+    // Subtle interior cabin silhouettes + diagonal specular sky reflection
     ctx.clip();
-    ctx.fillStyle = 'rgba(215, 232, 248, 0.22)';
-    const avgX = polyPts.reduce((acc, [z]) => acc + pxZ(z), 0) / polyPts.length;
-    ctx.fillRect(avgX - 55, minY + 4, 48 + radius, (maxY - minY) * 0.42);
-    ctx.restore();
-  };
+    if (!win.isChin) {
+      // Soft dark cabin interior seat/headrest read so glass feels subtly translucent
+      ctx.fillStyle = 'rgba(20, 29, 38, 0.34)';
+      ctx.fillRect(avgX - 110, maxY - (maxY - minY) * 0.44, 220, (maxY - minY) * 0.5);
+    }
 
-  // 2. Glazed Cabin Windows Sequence (Identical on BOTH Left & Right sides)
-  // 2a. Front panoramic curved wrap-around quarter windshield
-  drawTintedWindow([
-    [-4.12, 1.38],
-    [-3.72, 1.88],
-    [-3.18, 2.12],
-    [-3.18, 1.54],
-    [-3.75, 1.34],
-  ]);
-
-  // 2b. Pilot/Copilot door main rectangular window
-  drawTintedWindow([
-    [-3.02, 2.04],
-    [-1.50, 2.04],
-    [-1.50, 1.50],
-    [-2.94, 1.50],
-  ]);
-
-  // 2c. Sliding cabin door middle rectangular window
-  drawTintedWindow([
-    [-1.12, 2.02],
-    [-0.12, 2.02],
-    [-0.12, 1.54],
-    [-1.12, 1.54],
-  ]);
-
-  // 2d. Rear aft cabin trapezoidal window (matching photo!)
-  drawTintedWindow([
-    [0.14, 2.02],
-    [0.98, 2.02],
-    [0.82, 1.56],
-    [0.14, 1.56],
-  ]);
-
-  // 2e. Small lower chin observation window (below front door windshield)
-  drawTintedWindow([
-    [-3.75, 1.24],
-    [-3.32, 1.26],
-    [-3.32, 1.02],
-    [-3.82, 1.06],
-  ]);
-
-  // 3. INSIGNIA 1: Yellow Crossed Cavalry Sabers (forward lower flank under cockpit window, BOTH sides)
-  ctx.save();
-  const saberX = pxZ(-2.55);
-  const saberY = pyY(1.26);
-  ctx.translate(saberX, saberY);
-  ctx.strokeStyle = '#facc15';
-  ctx.fillStyle = '#facc15';
-  ctx.lineCap = 'round';
-  for (const sSign of [-1, 1]) {
+    // Crisp angled sky reflection band
     ctx.save();
-    ctx.rotate(sSign * 0.34);
-    // Curved saber blade
-    ctx.lineWidth = 4.5;
-    ctx.beginPath();
-    ctx.moveTo(-48, 4);
-    ctx.quadraticCurveTo(0, -10, 48, 2);
+    ctx.translate(avgX + (win.reflectionOffset ?? -24), minY + (maxY - minY) * 0.5);
+    ctx.rotate(dir * 0.32);
+    const reflGrad = ctx.createLinearGradient(-40, 0, 40, 0);
+    reflGrad.addColorStop(0, 'rgba(235, 245, 252, 0.0)');
+    reflGrad.addColorStop(0.45, 'rgba(235, 245, 252, 0.38)');
+    reflGrad.addColorStop(0.65, 'rgba(235, 245, 252, 0.14)');
+    reflGrad.addColorStop(1, 'rgba(235, 245, 252, 0.0)');
+    ctx.fillStyle = reflGrad;
+    ctx.fillRect(-44, -(maxY - minY), 88, (maxY - minY) * 2);
+    ctx.restore();
+
+    // Thin inner bezel rim highlight
+    drawWindowPath(ctx, win.pts, pxZ, pyY);
+    ctx.strokeStyle = 'rgba(220, 234, 244, 0.32)';
+    ctx.lineWidth = 2.5;
     ctx.stroke();
-    // Hilt guard & pommel
-    ctx.lineWidth = 3.5;
-    ctx.beginPath();
-    ctx.moveTo(-36, -6);
-    ctx.lineTo(-34, 12);
-    ctx.stroke();
-    ctx.beginPath();
-    ctx.arc(-44, 4, 3.5, 0, Math.PI * 2);
-    ctx.fill();
+
     ctx.restore();
   }
-  ctx.restore();
 
-  // 4. INSIGNIA 2: Small Circular Red/Dark Battalion Crest (center side fuselage, BOTH sides)
+  // 3. INSIGNIA 1: Bold Filled Yellow Crossed Cavalry Sabers (forward lower flank, BOTH sides)
+  drawCrossedSabersEmblem(ctx, pxZ(-2.36), pyY(1.24));
+
+  // 4. INSIGNIA 2: Crisp Circular Red/Dark Battalion Crest (center side fuselage, BOTH sides)
   const crestX = pxZ(-0.62);
   const crestY = pyY(1.28);
   ctx.save();
-  ctx.fillStyle = '#7f1d1d';
+  ctx.fillStyle = '#181b1a';
+  ctx.beginPath();
+  ctx.arc(crestX, crestY, 19, 0, Math.PI * 2);
+  ctx.fill();
+  ctx.fillStyle = '#991b1b';
   ctx.beginPath();
   ctx.arc(crestX, crestY, 15, 0, Math.PI * 2);
   ctx.fill();
-  ctx.strokeStyle = '#181a1d';
-  ctx.lineWidth = 3;
-  ctx.stroke();
   ctx.fillStyle = '#dc2626';
   ctx.beginPath();
-  ctx.arc(crestX, crestY, 8, 0, Math.PI * 2);
+  ctx.arc(crestX, crestY, 9, 0, Math.PI * 2);
   ctx.fill();
   ctx.fillStyle = '#f8fafc';
   ctx.beginPath();
-  ctx.arc(crestX, crestY, 3, 0, Math.PI * 2);
+  ctx.arc(crestX, crestY, 3.5, 0, Math.PI * 2);
   ctx.fill();
   ctx.restore();
 
-  // 5. INSIGNIA 3: Discrete Dark Charcoal/Black "U.S. ARMY" along Tail Boom (BOTH sides, unmirrored!)
+  // 5. INSIGNIA 3: Crisp High-Contrast Dark "U.S. ARMY" along Tail Boom (BOTH sides, unmirrored!)
   ctx.save();
-  ctx.fillStyle = '#14171a';
   ctx.textAlign = 'center';
   ctx.textBaseline = 'middle';
-  ctx.font = '800 32px "Arial Narrow", "Helvetica Neue", sans-serif';
+  ctx.font = '800 34px "Arial Narrow", "Helvetica Neue", sans-serif';
+  ctx.strokeStyle = 'rgba(130, 138, 134, 0.25)';
+  ctx.lineWidth = 2;
+  ctx.strokeText('U.S. ARMY', pxZ(4.42), pyY(2.14));
+  ctx.fillStyle = '#141716';
   ctx.fillText('U.S. ARMY', pxZ(4.42), pyY(2.14));
   ctx.restore();
 
-  // 6. INSIGNIA 4: Red & White Triangular Shield/Emblem on Swept Vertical Tail Fin (BOTH sides)
+  // 6. INSIGNIA 4: Bold Red & White Triangular Shield/Emblem on Swept Vertical Tail Fin (BOTH sides)
   ctx.save();
   const finShieldX = pxZ(6.88);
   const finShieldY = pyY(3.14);
   ctx.translate(finShieldX, finShieldY);
   // Outer shield outline
   ctx.beginPath();
-  ctx.moveTo(dir * -24, -26);
-  ctx.lineTo(dir * 26, -26);
-  ctx.lineTo(dir * 22, 6);
-  ctx.lineTo(0, 30);
-  ctx.lineTo(dir * -20, 6);
+  ctx.moveTo(dir * -26, -28);
+  ctx.lineTo(dir * 28, -28);
+  ctx.lineTo(dir * 23, 7);
+  ctx.lineTo(0, 32);
+  ctx.lineTo(dir * -21, 7);
   ctx.closePath();
-  ctx.fillStyle = '#b91c1c';
+  ctx.fillStyle = '#c81e1e';
   ctx.fill();
-  ctx.strokeStyle = '#111827';
-  ctx.lineWidth = 3;
+  ctx.strokeStyle = '#121514';
+  ctx.lineWidth = 4;
   ctx.stroke();
 
   // Diagonal crisp white lower-half triangle matching reference badge
   ctx.beginPath();
-  ctx.moveTo(dir * 22, 6);
-  ctx.lineTo(0, 30);
-  ctx.lineTo(dir * -16, 10);
-  ctx.lineTo(dir * 12, -10);
+  ctx.moveTo(dir * 23, 7);
+  ctx.lineTo(0, 32);
+  ctx.lineTo(dir * -17, 11);
+  ctx.lineTo(dir * 13, -11);
   ctx.closePath();
   ctx.fillStyle = '#f8fafc';
   ctx.fill();
@@ -466,7 +697,7 @@ function createTailRotorBladeTexture(maxAnisotropy: number): THREE.CanvasTexture
   const ctx = canvas.getContext('2d')!;
 
   // Matte graphite blade body
-  ctx.fillStyle = '#26292d';
+  ctx.fillStyle = '#373c3a';
   ctx.fillRect(0, 0, W, H);
 
   // Symmetrical tip stripes at BOTH ends (0..115 and W-115..W) for a 2-blade beam
@@ -564,76 +795,101 @@ export function createLakotaRig(maxAnisotropy: number): HelicopterRig {
   // === MATERIALS ===
   const stbdTex = createLakotaLiveryTexture('starboard', maxAnisotropy);
   const portTex = createLakotaLiveryTexture('port', maxAnisotropy);
+  const stbdPbr = createLakotaPbrMaps('starboard', maxAnisotropy);
+  const portPbr = createLakotaPbrMaps('port', maxAnisotropy);
   const tailBladeTex = createTailRotorBladeTexture(maxAnisotropy);
   const tailBlurTex = createTailRotorBlurTexture(maxAnisotropy);
   const mainBlurTex = createRotorBlurTexture(maxAnisotropy);
   const markerTex = createLandingMarkerTexture(maxAnisotropy);
   const glowTex = createGlowTexture();
-  textures.push(stbdTex, portTex, tailBladeTex, tailBlurTex, mainBlurTex, markerTex, glowTex);
+  textures.push(
+    stbdTex,
+    portTex,
+    stbdPbr.roughnessMap,
+    stbdPbr.metalnessMap,
+    portPbr.roughnessMap,
+    portPbr.metalnessMap,
+    tailBladeTex,
+    tailBlurTex,
+    mainBlurTex,
+    markerTex,
+    glowTex
+  );
 
+  // Per-pixel PBR maps: matte military graphite (#525654, r=0.65, m=0.25) + smooth glossy glass (r=0.08, m=0.56)
   const stbdMat = trackMat(
     new THREE.MeshStandardMaterial({
       map: stbdTex,
-      roughness: 0.72,
-      metalness: 0.14,
+      roughness: 1.0,
+      roughnessMap: stbdPbr.roughnessMap,
+      metalness: 1.0,
+      metalnessMap: stbdPbr.metalnessMap,
+      envMapIntensity: 0.9,
     })
   );
   const portMat = trackMat(
     new THREE.MeshStandardMaterial({
       map: portTex,
-      roughness: 0.72,
-      metalness: 0.14,
+      roughness: 1.0,
+      roughnessMap: portPbr.roughnessMap,
+      metalness: 1.0,
+      metalnessMap: portPbr.metalnessMap,
+      envMapIntensity: 0.9,
     })
   );
   const charcoalMat = trackMat(
     new THREE.MeshStandardMaterial({
-      color: 0x36393c,
-      roughness: 0.74,
-      metalness: 0.16,
+      color: 0x525654,
+      roughness: 0.65,
+      metalness: 0.25,
     })
   );
   const darkCharcoalMat = trackMat(
     new THREE.MeshStandardMaterial({
-      color: 0x24272a,
-      roughness: 0.76,
-      metalness: 0.22,
+      color: 0x343837,
+      roughness: 0.64,
+      metalness: 0.28,
     })
   );
   const skidMat = trackMat(
     new THREE.MeshStandardMaterial({
-      color: 0x16181b,
-      roughness: 0.58,
-      metalness: 0.42,
+      color: 0x222628,
+      roughness: 0.52,
+      metalness: 0.46,
     })
   );
   const titaniumMat = trackMat(
     new THREE.MeshStandardMaterial({
-      color: 0x4b5563,
-      roughness: 0.36,
-      metalness: 0.75,
+      color: 0x626c76,
+      roughness: 0.34,
+      metalness: 0.78,
     })
   );
   const glassMat = trackMat(
     new THREE.MeshStandardMaterial({
-      color: 0x0b1a28,
+      color: 0x9ab0c0,
       roughness: 0.08,
-      metalness: 0.86,
+      metalness: 0.42,
       transparent: true,
-      opacity: 0.84,
+      opacity: 0.34,
+      depthWrite: false,
+      polygonOffset: true,
+      polygonOffsetFactor: -1,
+      polygonOffsetUnits: -1,
     })
   );
   const mainBladeMat = trackMat(
     new THREE.MeshStandardMaterial({
-      color: 0x26292e,
-      roughness: 0.52,
-      metalness: 0.26,
+      color: 0x383c3b,
+      roughness: 0.50,
+      metalness: 0.28,
     })
   );
   const tailBladeMat = trackMat(
     new THREE.MeshStandardMaterial({
       map: tailBladeTex,
       roughness: 0.46,
-      metalness: 0.18,
+      metalness: 0.20,
     })
   );
 
@@ -680,30 +936,34 @@ export function createLakotaRig(maxAnisotropy: number): HelicopterRig {
   );
   const searchlightBulbMat = trackMat(
     new THREE.MeshStandardMaterial({
-      color: 0xfff8dc,
+      color: 0x5c6d7a,
       emissive: 0xfff0b3,
-      emissiveIntensity: 0.2,
-      roughness: 0.12,
+      emissiveIntensity: 0,
+      roughness: 0.18,
+      metalness: 0.55,
     })
   );
 
-  // === 1. EC145 / UH-72A LAKOTA FUSELAGE (SYMMETRIC PORT + STARBOARD SHELLS) ===
+  // === 1. EC145 / UH-72A LAKOTA FUSELAGE (COMPACT ROUNDED NOSE + SYMMETRIC PORT/STARBOARD SHELLS) ===
   const cabinStations: HullStation[] = [
-    { z: -4.28, yCenter: 1.18, halfWidth: 0.18, halfHeightTop: 0.16, halfHeightBot: 0.14, roundness: 2.0 },
-    { z: -4.02, yCenter: 1.24, halfWidth: 0.56, halfHeightTop: 0.36, halfHeightBot: 0.30, roundness: 2.1 },
-    { z: -3.52, yCenter: 1.38, halfWidth: 0.86, halfHeightTop: 0.58, halfHeightBot: 0.46, roundness: 2.2 },
-    { z: -2.85, yCenter: 1.48, halfWidth: 1.02, halfHeightTop: 0.78, halfHeightBot: 0.68, roundness: 2.38 },
-    { z: -1.80, yCenter: 1.50, halfWidth: 1.06, halfHeightTop: 0.84, halfHeightBot: 0.80, roundness: 2.48 },
-    { z: -0.40, yCenter: 1.50, halfWidth: 1.06, halfHeightTop: 0.84, halfHeightBot: 0.82, roundness: 2.48 },
-    { z: 0.85, yCenter: 1.52, halfWidth: 1.02, halfHeightTop: 0.82, halfHeightBot: 0.76, roundness: 2.42 },
-    { z: 1.65, yCenter: 1.64, halfWidth: 0.86, halfHeightTop: 0.72, halfHeightBot: 0.62, roundness: 2.3 },
-    { z: 2.25, yCenter: 1.84, halfWidth: 0.58, halfHeightTop: 0.52, halfHeightBot: 0.44, roundness: 2.15 },
-    { z: 2.75, yCenter: 2.06, halfWidth: 0.28, halfHeightTop: 0.30, halfHeightBot: 0.26, roundness: 2.0 },
+    { z: -4.08, yCenter: 1.24, halfWidth: 0.14, halfHeightTop: 0.12, halfHeightBot: 0.11, roundness: 2.0 },
+    { z: -3.98, yCenter: 1.26, halfWidth: 0.42, halfHeightTop: 0.28, halfHeightBot: 0.24, roundness: 2.05 },
+    { z: -3.80, yCenter: 1.32, halfWidth: 0.68, halfHeightTop: 0.44, halfHeightBot: 0.36, roundness: 2.12 },
+    { z: -3.54, yCenter: 1.40, halfWidth: 0.86, halfHeightTop: 0.58, halfHeightBot: 0.48, roundness: 2.20 },
+    { z: -3.18, yCenter: 1.46, halfWidth: 0.98, halfHeightTop: 0.72, halfHeightBot: 0.62, roundness: 2.30 },
+    { z: -2.72, yCenter: 1.50, halfWidth: 1.04, halfHeightTop: 0.81, halfHeightBot: 0.74, roundness: 2.40 },
+    { z: -2.10, yCenter: 1.51, halfWidth: 1.06, halfHeightTop: 0.84, halfHeightBot: 0.80, roundness: 2.46 },
+    { z: -1.10, yCenter: 1.51, halfWidth: 1.06, halfHeightTop: 0.84, halfHeightBot: 0.82, roundness: 2.48 },
+    { z: 0.15, yCenter: 1.51, halfWidth: 1.05, halfHeightTop: 0.84, halfHeightBot: 0.81, roundness: 2.46 },
+    { z: 1.00, yCenter: 1.54, halfWidth: 1.00, halfHeightTop: 0.80, halfHeightBot: 0.74, roundness: 2.40 },
+    { z: 1.72, yCenter: 1.66, halfWidth: 0.82, halfHeightTop: 0.68, halfHeightBot: 0.58, roundness: 2.28 },
+    { z: 2.28, yCenter: 1.86, halfWidth: 0.54, halfHeightTop: 0.48, halfHeightBot: 0.42, roundness: 2.15 },
+    { z: 2.75, yCenter: 2.08, halfWidth: 0.28, halfHeightTop: 0.28, halfHeightBot: 0.26, roundness: 2.02 },
   ];
 
   for (const side of ['starboard', 'port'] as const) {
     const mat = side === 'starboard' ? stbdMat : portMat;
-    bodyGroup.add(new THREE.Mesh(trackGeo(buildHalfLoftGeometry(cabinStations, side, 22, true, true)), mat));
+    bodyGroup.add(new THREE.Mesh(trackGeo(buildHalfLoftGeometry(cabinStations, side, 26, true, true)), mat));
   }
 
   // === 2. TWIN-TURBINE UPPER COWLING + SIDE EXHAUST NOZZLES ===
@@ -799,95 +1059,74 @@ export function createLakotaRig(maxAnisotropy: number): HelicopterRig {
     bodyGroup.add(endplate);
   }
 
-  // === 4. PANORAMIC WINDSHIELD, ANTENNAS & SYMMETRIC WIRE-STRIKE CUTTERS ===
+  // === 4. FLUSH CURVED WINDSHIELD CENTER MULLION & SLIM WIRE-STRIKE ANTENNAS ===
+  // All protruding flat BoxGeometry glass slabs removed — the panoramic curved windshield
+  // is integrated directly into the smooth lofted hull with #9AB0C0 reflective PBR glass.
   const cockpitExternalGroup = new THREE.Group();
   bodyGroup.add(cockpitExternalGroup);
 
-  const mainWindshield = new THREE.Mesh(
-    trackGeo(new THREE.BoxGeometry(1.36, 0.72, 0.05)),
-    glassMat
-  );
-  mainWindshield.position.set(0, 1.82, -3.56);
-  mainWindshield.rotation.x = -0.78;
-  cockpitExternalGroup.add(mainWindshield);
-
+  const mullionPts: THREE.Vector3[] = [];
+  for (let i = 0; i <= 5; i++) {
+    const st = cabinStations[i];
+    const p = evalSuperEllipse(st, 0, new THREE.Vector3());
+    mullionPts.push(new THREE.Vector3(0, p.y + 0.004, p.z - 0.004));
+  }
+  const mullionCurve = new THREE.CatmullRomCurve3(mullionPts);
   const centerMullion = new THREE.Mesh(
-    trackGeo(new THREE.BoxGeometry(0.06, 0.82, 0.06)),
+    trackGeo(new THREE.TubeGeometry(mullionCurve, 16, 0.018, 6, false)),
     darkCharcoalMat
   );
-  centerMullion.position.set(0, 1.82, -3.57);
-  centerMullion.rotation.x = -0.78;
   cockpitExternalGroup.add(centerMullion);
 
-  for (const side of [-1, 1]) {
-    const cheekGlass = new THREE.Mesh(
-      trackGeo(new THREE.BoxGeometry(0.05, 0.62, 0.82)),
-      glassMat
-    );
-    cheekGlass.position.set(side * 0.84, 1.66, -3.42);
-    cheekGlass.rotation.y = side * -0.34;
-    cheekGlass.rotation.z = side * 0.24;
-    cockpitExternalGroup.add(cheekGlass);
-
-    const framePillar = new THREE.Mesh(
-      trackGeo(new THREE.BoxGeometry(0.065, 0.76, 0.065)),
-      darkCharcoalMat
-    );
-    framePillar.position.set(side * 0.66, 1.80, -3.52);
-    framePillar.rotation.x = -0.75;
-    framePillar.rotation.z = side * 0.14;
-    cockpitExternalGroup.add(framePillar);
-  }
-
-  // Prominent UH-72A Upper Brow Antenna + Lower Chin Antenna / Wire-Strike Cutters
+  // Slim UH-72A Upper Brow Antenna + Lower Chin Wire-Strike Cutter (tucked snugly on hull)
   const upperCutter = new THREE.Mesh(
-    trackGeo(new THREE.BoxGeometry(0.035, 0.42, 0.10)),
+    trackGeo(new THREE.BoxGeometry(0.024, 0.28, 0.068)),
     skidMat
   );
-  upperCutter.position.set(0, 2.34, -3.12);
-  upperCutter.rotation.x = 0.56;
+  upperCutter.position.set(0, 2.34, -2.76);
+  upperCutter.rotation.x = 0.62;
   bodyGroup.add(upperCutter);
 
   const lowerCutter = new THREE.Mesh(
-    trackGeo(new THREE.BoxGeometry(0.035, 0.36, 0.10)),
+    trackGeo(new THREE.BoxGeometry(0.024, 0.24, 0.068)),
     skidMat
   );
-  lowerCutter.position.set(0, 0.84, -3.72);
-  lowerCutter.rotation.x = -0.62;
+  lowerCutter.position.set(0, 0.87, -3.44);
+  lowerCutter.rotation.x = -0.58;
   bodyGroup.add(lowerCutter);
 
   // Dorsal tactical whip/blade antennas on cabin roof & tailboom
   for (const az of [0.85, 3.95]) {
     const ant = new THREE.Mesh(
-      trackGeo(new THREE.BoxGeometry(0.025, 0.30, 0.11)),
+      trackGeo(new THREE.BoxGeometry(0.024, 0.28, 0.10)),
       skidMat
     );
-    ant.position.set(0, az < 2 ? 2.88 : 2.46, az);
+    ant.position.set(0, az < 2 ? 2.86 : 2.45, az);
     ant.rotation.x = -0.22;
     bodyGroup.add(ant);
   }
 
-  // === 5. TUBULAR LANDING SKIDS (FLUSH AT LOCAL Y = 0.00) ===
+  // === 5. TUBULAR LANDING SKIDS (SHORTENED FRONT TIP, FLUSH AT LOCAL Y = 0.00) ===
   const skidTubeR = 0.046;
   const skidCenterY = skidTubeR; // Bottom touches exactly y = 0.00!
   for (const side of [-1, 1]) {
-    const skidX = side * 1.06;
+    const skidX = side * 1.04;
 
-    // Main horizontal skid runner (z = -2.95 to +1.35)
+    // Main horizontal skid runner (z = -2.56 to +1.34)
     const runner = new THREE.Mesh(
-      trackGeo(new THREE.CylinderGeometry(skidTubeR, skidTubeR, 4.30, 12)),
+      trackGeo(new THREE.CylinderGeometry(skidTubeR, skidTubeR, 3.90, 12)),
       skidMat
     );
     runner.rotation.x = Math.PI / 2;
-    runner.position.set(skidX, skidCenterY, -0.80);
+    runner.position.set(skidX, skidCenterY, -0.61);
     bodyGroup.add(runner);
 
-    // Swept upturned front ski tip curve
+    // Compact upturned front ski tip curve (tucked cleanly beneath the rounded nose)
     const tipCurve = new THREE.CatmullRomCurve3([
-      new THREE.Vector3(skidX, skidCenterY, -2.92),
-      new THREE.Vector3(skidX, skidCenterY + 0.08, -3.38),
-      new THREE.Vector3(skidX, skidCenterY + 0.34, -3.76),
-      new THREE.Vector3(skidX, skidCenterY + 0.58, -3.96),
+      new THREE.Vector3(skidX, skidCenterY, -2.54),
+      new THREE.Vector3(skidX, skidCenterY + 0.07, -2.92),
+      new THREE.Vector3(skidX, skidCenterY + 0.23, -3.22),
+      new THREE.Vector3(skidX, skidCenterY + 0.40, -3.38),
     ]);
     bodyGroup.add(
       new THREE.Mesh(trackGeo(new THREE.TubeGeometry(tipCurve, 12, skidTubeR, 10, false)), skidMat)
@@ -898,34 +1137,34 @@ export function createLakotaRig(maxAnisotropy: number): HelicopterRig {
       trackGeo(new THREE.SphereGeometry(skidTubeR, 8, 8)),
       skidMat
     );
-    aftCap.position.set(skidX, skidCenterY, 1.35);
+    aftCap.position.set(skidX, skidCenterY, 1.34);
     bodyGroup.add(aftCap);
 
     // Front & Rear angled vertical support struts up into cabin belly
-    for (const strutZ of [-2.25, 0.55]) {
+    for (const strutZ of [-2.02, 0.56]) {
       const strut = new THREE.Mesh(
-        trackGeo(new THREE.CylinderGeometry(0.04, 0.046, 0.86, 10)),
+        trackGeo(new THREE.CylinderGeometry(0.04, 0.046, 0.84, 10)),
         skidMat
       );
       strut.position.set(skidX - side * 0.14, 0.42, strutZ);
       strut.rotation.z = side * 0.32;
-      strut.rotation.x = strutZ < 0 ? 0.14 : -0.10;
+      strut.rotation.x = strutZ < 0 ? 0.12 : -0.10;
       bodyGroup.add(strut);
     }
 
     // Boarding foot step plate on skid side
     const stepPlate = new THREE.Mesh(
-      trackGeo(new THREE.BoxGeometry(0.14, 0.03, 1.08)),
+      trackGeo(new THREE.BoxGeometry(0.14, 0.03, 1.04)),
       titaniumMat
     );
-    stepPlate.position.set(skidX - side * 0.08, 0.36, -0.85);
+    stepPlate.position.set(skidX - side * 0.08, 0.36, -0.78);
     bodyGroup.add(stepPlate);
   }
 
   // Cross-tubes beneath fuselage connecting port & starboard skid struts
-  for (const crossZ of [-2.18, 0.52]) {
+  for (const crossZ of [-1.96, 0.52]) {
     const crossTube = new THREE.Mesh(
-      trackGeo(new THREE.CylinderGeometry(0.038, 0.038, 1.72, 10)),
+      trackGeo(new THREE.CylinderGeometry(0.038, 0.038, 1.68, 10)),
       skidMat
     );
     crossTube.rotation.z = Math.PI / 2;
@@ -933,30 +1172,30 @@ export function createLakotaRig(maxAnisotropy: number): HelicopterRig {
     bodyGroup.add(crossTube);
   }
 
-  // === 6. ARTICULATED NOSE SEARCHLIGHT GIMBAL + SPOTLIGHT + CONE ===
-  const gimbalMountPos = new THREE.Vector3(0.32, 0.72, -3.38);
+  // === 6. DISCREET TUCKED NOSE SEARCHLIGHT GIMBAL + SPOTLIGHT + CONE ===
+  const gimbalMountPos = new THREE.Vector3(0.28, 0.78, -2.88);
   const searchlightGimbal = new THREE.Group();
   searchlightGimbal.position.copy(gimbalMountPos);
   bodyGroup.add(searchlightGimbal);
 
   const gimbalBase = new THREE.Mesh(
-    trackGeo(new THREE.CylinderGeometry(0.11, 0.14, 0.16, 10)),
+    trackGeo(new THREE.CylinderGeometry(0.055, 0.072, 0.08, 10)),
     skidMat
   );
-  gimbalBase.position.y = 0.08;
+  gimbalBase.position.y = 0.05;
   searchlightGimbal.add(gimbalBase);
 
-  const gimbalHousingGeo = trackGeo(new THREE.CylinderGeometry(0.12, 0.16, 0.28, 12));
+  const gimbalHousingGeo = trackGeo(new THREE.CylinderGeometry(0.062, 0.082, 0.15, 12));
   gimbalHousingGeo.rotateX(-Math.PI / 2);
   const gimbalHousing = new THREE.Mesh(gimbalHousingGeo, skidMat);
-  gimbalHousing.position.set(0, 0, 0.04);
+  gimbalHousing.position.set(0, 0, 0.02);
   searchlightGimbal.add(gimbalHousing);
 
   const searchBulb = new THREE.Mesh(
-    trackGeo(new THREE.SphereGeometry(0.12, 10, 8)),
+    trackGeo(new THREE.SphereGeometry(0.058, 10, 8)),
     searchlightBulbMat
   );
-  searchBulb.position.set(0, 0, 0.19);
+  searchBulb.position.set(0, 0, 0.09);
   searchlightGimbal.add(searchBulb);
 
   const searchlight = new THREE.SpotLight(0xfffaf0, 0, 520, SEARCHLIGHT_SPOT_ANGLE, 0.25, 0.5);
@@ -1333,7 +1572,7 @@ export function createLakotaRig(maxAnisotropy: number): HelicopterRig {
     }
   });
 
-  const cockpitCamLocalPos = new THREE.Vector3(0, 1.72, -3.48);
+  const cockpitCamLocalPos = new THREE.Vector3(0, 1.72, -3.32);
 
   return {
     helicopterId: 'lakota',

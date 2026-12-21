@@ -393,8 +393,8 @@ export const FLEET_CATALOG: HelicopterSpec[] = [
     tagline:
       'Helicóptero utilitário bimotor de reconhecimento e apoio tático com esquis tubulares, rotor traseiro elevado e pintura fosca militar.',
     perkSummary: '+30% Resgate & Reconhecimento · Bimotor ágil e estável',
-    liveryPrimary: '#36393c',
-    liverySecondary: '#2e3134',
+    liveryPrimary: '#525654',
+    liverySecondary: '#4b4f4d',
     liveryAccent: '#facc15',
     stats: {
       speed: 78,
