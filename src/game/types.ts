@@ -439,6 +439,15 @@ export interface TelemetryState {
   frameTimeMs: number;
 }
 
+export interface TouchFlightInput {
+  collective: number; // -1 (descend) .. +1 (climb)
+  strafe: number; // -1 (left) .. +1 (right)
+  throttle: number; // -1 (brake/reverse) .. +1 (forward)
+  yaw: number; // -1 (turn right) .. +1 (turn left)
+  boost: boolean; // Max power / jet afterburner
+  dumpWater: boolean; // Hold water dump (equivalent to KeyF)
+}
+
 export interface PlayerFlightTuning {
   rollSensitivity: number;
   yawSensitivity: number;

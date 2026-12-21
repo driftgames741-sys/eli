@@ -20,10 +20,11 @@ import { HUD } from './components/HUD';
 import { StatsAchievementsModal } from './components/StatsAchievementsModal';
 import { TacticalMapModal } from './components/TacticalMapModal';
 import { TitleScreen } from './components/TitleScreen';
+import { TouchControls } from './components/TouchControls';
 import { createEmptyCareerStats } from './game/CareerStats';
 import { createDefaultUpgrades, DEFAULT_COMPANY_NAME } from './game/FleetData';
 import { DEFAULT_FLIGHT_TUNING } from './game/FlightTuning';
-import { HelicopterEngine } from './game/HelicopterEngine';
+import { detectMobileTouchDevice, HelicopterEngine } from './game/HelicopterEngine';
 import type {
   FlightTuningSettings,
   GamePhase,
@@ -34,6 +35,7 @@ import type {
   MinimapStaticData,
   PartnerId,
   TelemetryState,
+  TouchFlightInput,
   UpgradeId,
 } from './game/types';
 
@@ -124,6 +126,17 @@ export default function App() {
   const [showStatsModal, setShowStatsModal] = useState<boolean>(false);
   const [showFlightSettings, setShowFlightSettings] = useState<boolean>(false);
   const [notification, setNotification] = useState<HudNotification | null>(null);
+  const [isMobileDevice] = useState<boolean>(() => detectMobileTouchDevice());
+  const [touchControlsEnabled, setTouchControlsEnabled] = useState<boolean>(() => {
+    try {
+      const saved = window.localStorage.getItem('rotor_ops_touch_controls');
+      if (saved === '1') return true;
+      if (saved === '0') return false;
+    } catch {
+      // Ignore storage access errors
+    }
+    return detectMobileTouchDevice();
+  });
 
   useEffect(() => {
     const mount = canvasMountRef.current;
@@ -372,6 +385,41 @@ export default function App() {
     engineRef.current?.returnPartnersToBase(ids);
   }, []);
 
+  const handleTouchInput = useCallback((partial: Partial<TouchFlightInput>) => {
+    engineRef.current?.setTouchInput(partial);
+  }, []);
+
+  const handleOrbitDrag = useCallback((dx: number, dy: number) => {
+    engineRef.current?.orbitCameraBy(dx, dy);
+  }, []);
+
+  const handleZoomOrbit = useCallback((scaleFactor: number) => {
+    engineRef.current?.zoomOrbitBy(scaleFactor);
+  }, []);
+
+  const handleToggleOrbitCamera = useCallback(() => {
+    engineRef.current?.toggleOrbitCamera();
+  }, []);
+
+  const handleContextAction = useCallback(() => {
+    engineRef.current?.triggerContextAction();
+  }, []);
+
+  const handleToggleTouchControls = useCallback(() => {
+    setTouchControlsEnabled((prev) => {
+      const next = !prev;
+      if (!next) {
+        engineRef.current?.resetTouchInput();
+      }
+      try {
+        window.localStorage.setItem('rotor_ops_touch_controls', next ? '1' : '0');
+      } catch {
+        // Ignore storage errors
+      }
+      return next;
+    });
+  }, []);
+
   return (
     <main className="relative w-screen h-screen overflow-hidden bg-[#091428]">
       {/* Isolated WebGL Canvas Container — never re-rendered by HUD state */}
@@ -415,8 +463,35 @@ export default function App() {
           onOpenFullMap={handleOpenFullMap}
           onTogglePause={handleTogglePause}
           onResetToBase={handleResetToBase}
+          touchControlsEnabled={touchControlsEnabled}
+          onToggleTouchControls={handleToggleTouchControls}
         />
       )}
+
+      {/* Mobile / Touch Virtual Joysticks & Quick Action Overlay */}
+      {phase === 'playing' &&
+        touchControlsEnabled &&
+        !showTacticalMap &&
+        !showStatsModal &&
+        !showFlightSettings && (
+          <TouchControls
+            telemetry={telemetry}
+            onTouchInput={handleTouchInput}
+            onOrbitDrag={handleOrbitDrag}
+            onZoomOrbit={handleZoomOrbit}
+            onToggleEngine={handleToggleEngine}
+            onToggleFlightAssist={handleToggleFlightAssist}
+            onToggleOrbitCamera={handleToggleOrbitCamera}
+            onToggleSearchlight={handleToggleSearchlight}
+            onToggleWingmenSpotlight={handleToggleWingmenSpotlight}
+            onOpenHangar={handleOpenHangar}
+            onOpenFullMap={handleOpenFullMap}
+            onToggleDuty={handleToggleDuty}
+            onContextAction={handleContextAction}
+            onTogglePause={handleTogglePause}
+            onHideTouch={handleToggleTouchControls}
+          />
+        )}
 
       {/* Full Tactical Island Map Overlay (Key Tab or Minimap Click) */}
       {phase === 'playing' && showTacticalMap && (
@@ -507,13 +582,19 @@ export default function App() {
                 <div className="flex items-center justify-between text-[11px] font-mono-tech">
                   <span className="text-slate-300">Gráficos / LOD</span>
                   <span className="text-[10px] text-slate-400">
-                    {telemetry.graphicsQuality === 'ultra'
-                      ? '1.25x · Máx. LOD · Sem Sombras'
-                      : telemetry.graphicsQuality === 'high'
-                        ? '1.25x · PBR · Sem Sombras'
+                    {isMobileDevice
+                      ? telemetry.graphicsQuality === 'ultra' || telemetry.graphicsQuality === 'high'
+                        ? '1.5x máx. mobile · Sem Sombras'
                         : telemetry.graphicsQuality === 'medium'
-                          ? '1.15x · Eco · Sem Sombras'
-                          : '1.0x · Leve · Sem Sombras'}
+                          ? '1.2x mobile · Eco · Sem Sombras'
+                          : '1.0x mobile · Leve · Sem Sombras'
+                      : telemetry.graphicsQuality === 'ultra'
+                        ? '1.25x · Máx. LOD · Sem Sombras'
+                        : telemetry.graphicsQuality === 'high'
+                          ? '1.25x · PBR · Sem Sombras'
+                          : telemetry.graphicsQuality === 'medium'
+                            ? '1.15x · Eco · Sem Sombras'
+                            : '1.0x · Leve · Sem Sombras'}
                   </span>
                 </div>
                 <div className="grid grid-cols-4 gap-1 bg-slate-950/90 p-0.5 rounded-md border border-slate-800">
@@ -570,6 +651,43 @@ export default function App() {
                     className={`px-2 py-0.5 rounded text-[10px] font-bold transition-colors cursor-pointer border ${
                       !telemetry.infiniteMoney
                         ? 'bg-amber-500/25 text-amber-300 border-amber-400/50'
+                        : 'text-slate-400 hover:text-slate-200 border-transparent'
+                    }`}
+                  >
+                    OFF
+                  </button>
+                </div>
+              </div>
+
+              <div className="pt-2 border-t border-slate-800/90 flex items-center justify-between gap-2 text-[11px] font-mono-tech">
+                <span className="text-slate-300">
+                  Controles Touch{' '}
+                  <span className="text-slate-500">
+                    ({touchControlsEnabled ? 'Mobile ON' : 'Oculto'})
+                  </span>
+                </span>
+                <div className="grid grid-cols-2 gap-1 bg-slate-950/90 p-0.5 rounded-md border border-slate-800 shrink-0">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      if (!touchControlsEnabled) handleToggleTouchControls();
+                    }}
+                    className={`px-2 py-0.5 rounded text-[10px] font-bold transition-colors cursor-pointer border ${
+                      touchControlsEnabled
+                        ? 'bg-sky-500/25 text-sky-300 border-sky-400/50'
+                        : 'text-slate-400 hover:text-slate-200 border-transparent'
+                    }`}
+                  >
+                    ON
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      if (touchControlsEnabled) handleToggleTouchControls();
+                    }}
+                    className={`px-2 py-0.5 rounded text-[10px] font-bold transition-colors cursor-pointer border ${
+                      !touchControlsEnabled
+                        ? 'bg-slate-700/60 text-slate-200 border-slate-500/50'
                         : 'text-slate-400 hover:text-slate-200 border-transparent'
                     }`}
                   >

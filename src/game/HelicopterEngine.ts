@@ -80,10 +80,19 @@ import type {
   SearchlightMode,
   TelemetryState,
   TimeOfDayPeriod,
+  TouchFlightInput,
   TreeCollider,
   UpgradeId,
   WeatherMode,
 } from './types';
+
+export function detectMobileTouchDevice(): boolean {
+  if (typeof window === 'undefined') return false;
+  const coarse = window.matchMedia?.('(pointer: coarse)').matches ?? false;
+  const hasTouch = 'ontouchstart' in window || navigator.maxTouchPoints > 0;
+  const smallWidth = Math.min(window.innerWidth, window.innerHeight) <= 820;
+  return coarse || (hasTouch && window.innerWidth <= 1024) || smallWidth;
+}
 
 const PLAYER_TREE_GRID_CELL = 70;
 function playerTreeCellKey(cx: number, cz: number): number {
@@ -344,6 +353,7 @@ export class HelicopterEngine {
   private callbacks: EngineCallbacks;
 
   private isSoftwareGl: boolean;
+  private isMobileDevice: boolean;
   private graphicsQuality: GraphicsQuality;
   private renderer: THREE.WebGLRenderer;
   private scene: THREE.Scene;
@@ -558,6 +568,14 @@ export class HelicopterEngine {
   private isScoopingWater = false;
   private isDumpingWater = false;
   private mouseDumpHeld = false;
+  private touchInput: TouchFlightInput = {
+    collective: 0,
+    strafe: 0,
+    throttle: 0,
+    yaw: 0,
+    boost: false,
+    dumpWater: false,
+  };
   private waterEmitAccum = 0;
   private scoopSplashTimer = 0;
   private scoopNotified = false;
@@ -652,7 +670,8 @@ export class HelicopterEngine {
     this.callbacks = callbacks;
     this.audio = new AudioEngine();
     this.isSoftwareGl = detectSoftwareWebGL();
-    this.graphicsQuality = 'high';
+    this.isMobileDevice = detectMobileTouchDevice();
+    this.graphicsQuality = this.isMobileDevice ? 'medium' : 'high';
     try {
       const savedQ = window.localStorage.getItem('rotor_ops_graphics_quality');
       if (savedQ === 'ultra' || savedQ === 'high' || savedQ === 'medium' || savedQ === 'low') {
@@ -1262,6 +1281,7 @@ export class HelicopterEngine {
     this.persistProgress();
     this.keys.clear();
     this.mouseDumpHeld = false;
+    this.resetTouchInput();
     this.orbitDragging = false;
     this.camTransitionElapsed = -1;
     this.cameraMode = 'chase';
@@ -1328,8 +1348,82 @@ export class HelicopterEngine {
   private getTargetPixelRatio(quality: GraphicsQuality): number {
     if (this.isSoftwareGl || quality === 'low') return 1.0;
     const dpr = window.devicePixelRatio || 1;
+    if (this.isMobileDevice) {
+      if (quality === 'medium') return Math.max(1.0, Math.min(dpr, 1.2));
+      return Math.max(1.0, Math.min(dpr, 1.5));
+    }
     if (quality === 'medium') return Math.max(1.0, Math.min(dpr, 1.15));
     return Math.max(1.0, Math.min(dpr, 1.25));
+  }
+
+  public setTouchInput(partial: Partial<TouchFlightInput>): void {
+    const clampAxis = (v: number): number => {
+      if (!Number.isFinite(v)) return 0;
+      const clamped = Math.max(-1, Math.min(1, v));
+      return Math.abs(clamped) < 0.06 ? 0 : clamped;
+    };
+    if (partial.collective !== undefined) this.touchInput.collective = clampAxis(partial.collective);
+    if (partial.strafe !== undefined) this.touchInput.strafe = clampAxis(partial.strafe);
+    if (partial.throttle !== undefined) this.touchInput.throttle = clampAxis(partial.throttle);
+    if (partial.yaw !== undefined) this.touchInput.yaw = clampAxis(partial.yaw);
+    if (partial.boost !== undefined) this.touchInput.boost = Boolean(partial.boost);
+    if (partial.dumpWater !== undefined) this.touchInput.dumpWater = Boolean(partial.dumpWater);
+  }
+
+  public resetTouchInput(): void {
+    this.touchInput.collective = 0;
+    this.touchInput.strafe = 0;
+    this.touchInput.throttle = 0;
+    this.touchInput.yaw = 0;
+    this.touchInput.boost = false;
+    this.touchInput.dumpWater = false;
+  }
+
+  public orbitCameraBy(deltaX: number, deltaY: number): void {
+    if (this.phase !== 'playing') return;
+    if (this.cameraMode !== 'orbit') {
+      this.cameraMode = 'orbit';
+      this.heli.setCockpitView(false);
+      this.emitTelemetry();
+    }
+    this.orbitAzimuthOffset -= deltaX * 0.0068;
+    this.orbitPolarAngle = THREE.MathUtils.clamp(this.orbitPolarAngle + deltaY * 0.0058, -1.46, 1.5);
+  }
+
+  public zoomOrbitBy(scaleFactor: number): void {
+    if (this.phase !== 'playing' || !Number.isFinite(scaleFactor) || scaleFactor <= 0) return;
+    if (this.cameraMode !== 'orbit') return;
+    this.orbitDistTarget = THREE.MathUtils.clamp(this.orbitDistTarget * scaleFactor, 7.5, 185);
+  }
+
+  public toggleOrbitCamera(): void {
+    if (this.phase !== 'playing') return;
+    this.orbitDragging = false;
+    this.mouseDumpHeld = false;
+    this.cameraMode = this.cameraMode === 'orbit' ? 'chase' : 'orbit';
+    this.heli.setCockpitView(false);
+    this.audio.playChime('click');
+    this.emitTelemetry();
+  }
+
+  public triggerContextAction(): void {
+    if (this.phase !== 'playing') return;
+    this.audio.unlock();
+    if (this.isJetActive()) {
+      this.toggleBucket(); // toggles retractable landing gear on F-16C jet
+      return;
+    }
+    const slingState = this.slingLoad.getTelemetry(this.pos.x, this.pos.z);
+    const winchState = this.specialMissions.getWinchTelemetry(this.pos.x, this.pos.z);
+    if (slingState && (slingState.inHookZone || slingState.phase === 'CARRYING')) {
+      this.toggleWinch();
+      return;
+    }
+    if (winchState && (winchState.inHoverZone || winchState.winchStatus !== 'STOWED')) {
+      this.toggleWinch();
+      return;
+    }
+    this.toggleBucket();
   }
 
   public setGraphicsQuality(quality: GraphicsQuality): void {
@@ -1487,6 +1581,7 @@ export class HelicopterEngine {
     this.phase = 'hangar';
     this.keys.clear();
     this.mouseDumpHeld = false;
+    this.resetTouchInput();
     this.audio.updateWaterSound('none');
     this.audio.updateWeatherSound(this.weather, false);
     this.audio.updateFlightSound(0, 0, false);
@@ -1649,6 +1744,7 @@ export class HelicopterEngine {
     this.phase = this.phase === 'paused' ? 'playing' : 'paused';
     this.keys.clear();
     this.mouseDumpHeld = false;
+    this.resetTouchInput();
     this.orbitDragging = false;
     this.audio.updateWaterSound('none');
     this.audio.updateWeatherSound(this.weather, this.phase === 'playing');
@@ -1668,6 +1764,7 @@ export class HelicopterEngine {
       this.flightSettingsOpenedFromPause = this.phase === 'paused';
       this.keys.clear();
       this.mouseDumpHeld = false;
+      this.resetTouchInput();
       this.orbitDragging = false;
       if (this.phase === 'playing') {
         this.phase = 'paused';
@@ -1687,6 +1784,7 @@ export class HelicopterEngine {
     this.flightSettingsOpen = false;
     this.keys.clear();
     this.mouseDumpHeld = false;
+    this.resetTouchInput();
     this.orbitDragging = false;
     const openedFromPause = this.flightSettingsOpenedFromPause;
     this.flightSettingsOpenedFromPause = false;
@@ -3025,6 +3123,7 @@ export class HelicopterEngine {
   private handleBlur(): void {
     this.keys.clear();
     this.mouseDumpHeld = false;
+    this.resetTouchInput();
     this.orbitDragging = false;
   }
 
@@ -3044,6 +3143,9 @@ export class HelicopterEngine {
     kind: 'dust' | 'spark' | 'spray' | 'snow'
   ): void {
     let spawned = 0;
+    const qualityMult =
+      this.graphicsQuality === 'low' ? 0.45 : this.graphicsQuality === 'medium' ? 0.72 : 1.0;
+    const maxSpawn = Math.max(1, Math.round(count * qualityMult));
     const mat =
       kind === 'spark'
         ? this.particleMatSpark
@@ -3053,7 +3155,7 @@ export class HelicopterEngine {
             ? this.particleMatSnow
             : this.particleMatDust;
 
-    for (let i = 0; i < this.particles.length && spawned < count; i++) {
+    for (let i = 0; i < this.particles.length && spawned < maxSpawn; i++) {
       const p = this.particles[i];
       if (p.life > 0) continue;
       p.mesh.material = mat;
@@ -3490,22 +3592,31 @@ export class HelicopterEngine {
 
     const wHeld = this.keys.has('KeyW');
     const sHeld = this.keys.has('KeyS');
-    const pitchIn = (wHeld ? 1 : 0) - (sHeld ? 1 : 0);
-    const yawIn = (this.keys.has('KeyA') ? 1 : 0) - (this.keys.has('KeyD') ? 1 : 0);
-    const strafeIn =
+    const kbPitch = (wHeld ? 1 : 0) - (sHeld ? 1 : 0);
+    const kbYaw = (this.keys.has('KeyA') ? 1 : 0) - (this.keys.has('KeyD') ? 1 : 0);
+    const kbStrafe =
       (this.keys.has('ArrowRight') || this.keys.has('KeyX') ? 1 : 0) -
       (this.keys.has('ArrowLeft') || this.keys.has('KeyQ') || this.keys.has('KeyZ') ? 1 : 0);
     const shiftHeld = this.keys.has('ShiftLeft') || this.keys.has('ShiftRight');
     const ctrlHeld = this.keys.has('ControlLeft') || this.keys.has('ControlRight');
 
+    // Unified keyboard + virtual analog touch inputs (zero physics duplication)
+    const pitchIn = THREE.MathUtils.clamp(kbPitch + this.touchInput.throttle, -1, 1);
+    const yawIn = THREE.MathUtils.clamp(kbYaw + this.touchInput.yaw, -1, 1);
+    const strafeIn = THREE.MathUtils.clamp(kbStrafe + this.touchInput.strafe, -1, 1);
+    const forwardActive = wHeld || this.touchInput.throttle > 0.12;
+    const boostHeld = shiftHeld || this.touchInput.boost;
+
     // Clearly separated vertical flight states:
-    // 1. Ctrl / ArrowDown -> smooth steady descent toward ground/water
-    // 2. Shift alone (without W) / Space / ArrowUp -> smooth steady climb
-    // 3. W + Shift -> forward max power cruise with stabilized level altitude (vy -> 0)
+    // 1. Ctrl / ArrowDown / left touch stick down -> smooth steady descent toward ground/water
+    // 2. Shift alone (without W) / Space / ArrowUp / left touch stick up -> smooth steady climb
+    // 3. W + Shift (or forward + Boost toggle) -> forward max power cruise with stabilized level altitude (vy -> 0)
     const descendHeld = ctrlHeld || this.keys.has('ArrowDown');
-    const climbHeld =
+    const kbClimbHeld =
       !descendHeld && (this.keys.has('Space') || this.keys.has('ArrowUp') || (shiftHeld && !wHeld));
-    const climbIn = (climbHeld ? 1 : 0) - (descendHeld ? 1 : 0);
+    const kbClimb = (kbClimbHeld ? 1 : 0) - (descendHeld ? 1 : 0);
+    const climbIn = THREE.MathUtils.clamp(kbClimb + this.touchInput.collective, -1, 1);
+    const climbHeld = climbIn > 0.12;
 
     const hasFuel = this.fuel > 0.05;
     if (!hasFuel && (this.engineStatus === 'RUNNING' || this.engineStatus === 'STARTING')) {
@@ -3548,7 +3659,7 @@ export class HelicopterEngine {
       (this.engineStatus === 'RUNNING' ||
         (this.engineStatus === 'STARTING' && this.rotorRpm >= 0.88));
 
-    const maxPowerRequested = !this.isLanded && canFly && wHeld && shiftHeld;
+    const maxPowerRequested = !this.isLanded && canFly && forwardActive && boostHeld;
     this.maxPowerActive = maxPowerRequested;
     this.maxPowerBlend = THREE.MathUtils.damp(
       this.maxPowerBlend,
@@ -3582,7 +3693,7 @@ export class HelicopterEngine {
         this.landedPad = null;
         this.vel.y = 0;
       } else {
-        if ((climbHeld || wHeld) && !canFly && this.engineLockedToastCooldown <= 0) {
+        if ((climbHeld || forwardActive) && !canFly && this.engineLockedToastCooldown <= 0) {
           this.engineLockedToastCooldown = 3.2;
           if (this.engineStatus === 'STARTING') {
             this.pushNotification(
@@ -4061,21 +4172,29 @@ export class HelicopterEngine {
   }
 
   private stepJetFlightPhysics(dt: number): void {
-    const wHeld = this.keys.has('KeyW');
-    const sHeld = this.keys.has('KeyS');
-    const shiftHeld = this.keys.has('ShiftLeft') || this.keys.has('ShiftRight');
+    const wHeld = this.keys.has('KeyW') || this.touchInput.throttle > 0.12;
+    const sHeld = this.keys.has('KeyS') || this.touchInput.throttle < -0.12;
+    const shiftHeld = this.keys.has('ShiftLeft') || this.keys.has('ShiftRight') || this.touchInput.boost;
     const ctrlHeld = this.keys.has('ControlLeft') || this.keys.has('ControlRight');
     const brakeHeld = sHeld || ctrlHeld;
 
     const pitchUpHeld =
       this.keys.has('Space') ||
       this.keys.has('ArrowUp') ||
-      (!this.isLanded && !this.jetRollingOnGround && shiftHeld && !wHeld);
-    const pitchDownHeld = this.keys.has('ArrowDown');
-    const steerIn =
+      this.touchInput.collective > 0.2 ||
+      (!this.isLanded &&
+        !this.jetRollingOnGround &&
+        (this.keys.has('ShiftLeft') || this.keys.has('ShiftRight')) &&
+        !wHeld);
+    const pitchDownHeld = this.keys.has('ArrowDown') || this.touchInput.collective < -0.2;
+    const kbSteer =
       (this.keys.has('KeyA') || this.keys.has('ArrowLeft') || this.keys.has('KeyQ') || this.keys.has('KeyZ') ? 1 : 0) -
       (this.keys.has('KeyD') || this.keys.has('ArrowRight') || this.keys.has('KeyX') ? 1 : 0);
-    const clampedSteer = THREE.MathUtils.clamp(steerIn, -1, 1);
+    const clampedSteer = THREE.MathUtils.clamp(
+      kbSteer + this.touchInput.yaw - this.touchInput.strafe * 0.72,
+      -1,
+      1
+    );
 
     const hasFuel = this.fuel > 0.05;
     if (!hasFuel && (this.engineStatus === 'RUNNING' || this.engineStatus === 'STARTING')) {
@@ -4560,7 +4679,8 @@ export class HelicopterEngine {
     const phys = this.activeSpec.physics;
     const waterCapUpgradeMult = 1 + this.upgrades.aux_tank * 0.18;
     const drainRate = 26 / (phys.waterCapacityMult * waterCapUpgradeMult);
-    const dumpRequested = this.keys.has('KeyF') || this.mouseDumpHeld;
+    const dumpRequested =
+      this.keys.has('KeyF') || this.mouseDumpHeld || this.touchInput.dumpWater;
 
     // === FIREKITE HEAVY FIRE BOMBER: Integrated Ventral Belly Water Tank (ocean, lake & sinuous forest rivers) ===
     if (phys.hasIntegratedTank) {

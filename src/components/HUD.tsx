@@ -18,6 +18,7 @@ import {
   RotateCcw,
   Siren,
   SlidersHorizontal,
+  Smartphone,
   Snowflake,
   Sun,
   Sunset,
@@ -64,6 +65,8 @@ interface HUDProps {
   onOpenFullMap: () => void;
   onTogglePause: () => void;
   onResetToBase: () => void;
+  touchControlsEnabled: boolean;
+  onToggleTouchControls: () => void;
 }
 
 const RADIO_STATION_NAMES: Record<RadioStation, string> = {
@@ -131,6 +134,8 @@ export function HUD({
   onOpenFullMap,
   onTogglePause,
   onResetToBase,
+  touchControlsEnabled,
+  onToggleTouchControls,
 }: HUDProps) {
   const [editingCompany, setEditingCompany] = useState(false);
   const [companyDraft, setCompanyDraft] = useState(telemetry.companyName);
@@ -192,7 +197,7 @@ export function HUD({
               : Sun;
 
   return (
-    <div className="fixed inset-0 z-10 pointer-events-none select-none p-2 sm:p-2.5 flex flex-col justify-between">
+    <div className="fixed inset-0 z-10 pointer-events-none select-none safe-area-hud flex flex-col justify-between">
       {/* === TOP-DOWN PRECISION LANDING / WATER DROP RETICLE === */}
       {telemetry.cameraMode === 'topdown' && (
         <div className="fixed inset-0 flex items-center justify-center pointer-events-none">
@@ -385,8 +390,12 @@ export function HUD({
 
       {/* === TOP ROW: COMPANY + WEATHER + FM RADIO (LEFT) | FIRE/TOAST (CENTER) | RADAR (RIGHT) === */}
       <div className="flex items-start justify-between gap-2">
-        {/* TOP-LEFT: Compact Company, Money, Hangar, Clock/Weather/FM, XP, Duty */}
-        <div className="pointer-events-auto bg-slate-950/82 border border-slate-700/60 rounded-lg p-2 sm:p-2.5 shadow-md w-[228px] sm:w-[258px] max-w-[46vw]">
+        {/* TOP-LEFT: Compact Company, Money, Hangar, Clock/Weather/FM, XP, Duty (hidden when touch mode uses its top quick bar) */}
+        <div
+          className={`pointer-events-auto bg-slate-950/82 border border-slate-700/60 rounded-lg p-2 sm:p-2.5 shadow-md w-[228px] sm:w-[258px] max-w-[46vw] ${
+            touchControlsEnabled ? 'hidden' : 'block'
+          }`}
+        >
           <div className="flex items-center justify-between gap-1.5">
             {editingCompany ? (
               <form
@@ -616,7 +625,11 @@ export function HUD({
         </div>
 
         {/* TOP-CENTER: Compact Fire Emergency Tracker + Transient Radio Toast */}
-        <div className="flex-1 min-w-0 flex flex-col items-center gap-1.5 pt-0.5">
+        <div
+          className={`flex-1 min-w-0 flex flex-col items-center gap-1.5 ${
+            touchControlsEnabled ? 'pt-[62px] pr-2' : 'pt-0.5'
+          }`}
+        >
           {telemetry.activeFire && (
             <div className="bg-slate-950/84 border border-orange-500/65 rounded-lg px-2.5 py-1.5 shadow-md w-full max-w-[270px]">
               <div className="flex items-center justify-between gap-2">
@@ -896,7 +909,7 @@ export function HUD({
       </div>
 
       {/* === BOTTOM ROW: TELEMETRY + BAMBI BUCKET + SEARCHLIGHT (LEFT) & CONTROLS (RIGHT) === */}
-      <div className="flex items-end justify-between gap-2">
+      <div className={`items-end justify-between gap-2 ${touchControlsEnabled ? 'hidden' : 'flex'}`}>
         {/* BOTTOM-LEFT: Compact Aviation Telemetry */}
         <div className="pointer-events-auto bg-slate-950/82 border border-slate-700/60 rounded-lg p-2 sm:p-2.5 shadow-md w-[228px] sm:w-[258px] max-w-[52vw]">
           <div className="grid grid-cols-[1.3fr_0.95fr_0.85fr] gap-1.5 pb-1.5 border-b border-slate-800/80">
@@ -1357,6 +1370,20 @@ export function HUD({
                 aria-label="Retornar à Base Aérea"
               >
                 <RotateCcw className="w-3 h-3" />
+              </button>
+
+              <button
+                type="button"
+                onClick={onToggleTouchControls}
+                className={`p-1 rounded transition-colors cursor-pointer ${
+                  touchControlsEnabled
+                    ? 'bg-sky-500/25 text-sky-300 border border-sky-400/50'
+                    : 'bg-slate-800/85 hover:bg-slate-700 text-slate-300 hover:text-white'
+                }`}
+                title="Ativar/Desativar Controles Virtuais Touch (Mobile)"
+                aria-label="Alternar controles touch"
+              >
+                <Smartphone className="w-3 h-3" />
               </button>
 
               <button
